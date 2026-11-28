@@ -698,7 +698,7 @@ MIT licenses
     balanced-match 1.0.2 MIT see:licenses/balanced-match-MIT
     bignumber.js 9.1.2 MIT see:licenses/bignumber.js-MIT
     bn.js 5.2.1 MIT see:licenses/bn.js-MIT
-    brace-expansion 1.1.11 MIT see:licenses/brace-expansion-MIT
+    brace-expansion 1.1.21 MIT see:licenses/brace-expansion-MIT
     braces 3.0.2 MIT see:licenses/braces-3.0.2-MIT
     braces 3.0.3 MIT see:licenses/braces-MIT
     braces 2.3.1 MIT see:licenses/braces-2.3.1-MIT
@@ -840,7 +840,7 @@ MIT licenses
     min-dom 4.1.0 MIT see:licenses/min-dom-MIT
     minimalistic-crypto-utils 1.0.1 MIT see:licenses/minimalistic-crypto-utils-MIT
     mocha 8.4.0 MIT see:licenses/mocha-MIT
-    moment 2.30.1 MIT see:licenses/moment-MIT
+    moment 2.31.0 MIT see:licenses/moment-MIT
     ms 2.1.2 MIT see:licenses/ms-MIT
     nanoid 3.1.31 MIT see:licenses/nanoid-MIT
     node-fetch 2.6.7 MIT see:licenses/node-fetch-MIT
