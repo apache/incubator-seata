@@ -18,9 +18,9 @@ name: "build"
 
 on:
   push:
-    branches: [ 2.x, develop, master ]
+    branches: [ 2.x, develop, master, "*.*.*" ]
   pull_request:
-    branches: [ 2.x, develop, master ]
+    branches: [ 2.x, develop, master, "*.*.*" ]
     types: [opened, reopened, synchronize]
     paths-ignore:
       - '**.md'
@@ -81,6 +81,9 @@ jobs:
         with:
           distribution: 'zulu'
           java-version: ${{ matrix.java }}
+      - name: "Test distribution server launcher"
+        if: matrix.java == '17'
+        run: bash distribution/src/test/bin/seata-server-test.sh
       # step 4
       - name: "Print maven version"
         run: ./mvnw -version
