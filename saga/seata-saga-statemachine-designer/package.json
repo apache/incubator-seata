@@ -56,7 +56,7 @@
   },
   "overrides": {
     "js-yaml": "^4.3.1",
-    "qs": "^6.14.2",
+    "qs": "6.16.1",
     "lodash": "^4.17.23",
     "flatted": "3.4.2",
     "minimatch": "3.1.4",
@@ -65,6 +65,13 @@
     "@peculiar/x509": "1.14.0",
     "feelers": "1.4.0",
     "domify": "2.0.0",
-    "uuid": "11.1.1"
+    "uuid": "11.1.1",
+    "brace-expansion": "1.1.21",
+    "fast-uri": "3.1.9",
+    "launch-editor": "2.14.2",
+    "shell-quote": "1.11.0",
+    "source-map-js": "1.2.2",
+    "proxy-addr": "2.0.8",
+    "compression": "1.8.2"
   }
 }
