@@ -90,6 +90,7 @@ class SessionHolderRecoveryUnitTest extends BaseSpringBootTest {
     void beginRecoveryDistinguishesNewLeaderTransactionsAndReacquiresBranchLocks() throws Exception {
         GlobalSession session = mock(GlobalSession.class);
         BranchSession branch = mock(BranchSession.class);
+        when(branch.lock()).thenReturn(true);
         when(session.getStatus()).thenReturn(GlobalStatus.Begin);
         when(session.getSortedBranches()).thenReturn(Collections.singletonList(branch));
         when(session.getBranchSessions()).thenReturn(Collections.singletonList(branch));
@@ -103,6 +104,10 @@ class SessionHolderRecoveryUnitTest extends BaseSpringBootTest {
         when(session.getStatus()).thenReturn(GlobalStatus.Rollbacking);
         SessionHolder.reload(Collections.singletonList(session), SessionMode.RAFT, true);
         verify(branch).setLockStatus(LockStatus.Rollbacking);
+        when(branch.lock()).thenReturn(false);
+        assertThrows(
+                org.apache.seata.common.exception.StoreException.class,
+                () -> SessionHolder.reload(Collections.singletonList(session), SessionMode.RAFT, true));
         doThrow(new TransactionException("lock failed")).when(branch).lock();
         assertThrows(
                 ShouldNeverHappenException.class,
