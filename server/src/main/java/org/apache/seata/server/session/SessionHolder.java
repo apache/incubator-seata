@@ -37,6 +37,7 @@ import org.apache.seata.server.cluster.raft.context.SeataClusterContext;
 import org.apache.seata.server.lock.LockManager;
 import org.apache.seata.server.lock.LockerManagerFactory;
 import org.apache.seata.server.lock.distributed.DistributedLockerFactory;
+import org.apache.seata.server.storage.file.DefaultFileStoreRuntime;
 import org.apache.seata.server.storage.file.FileStoreProviderFactory;
 import org.apache.seata.server.storage.file.spi.FileLockStore;
 import org.apache.seata.server.storage.file.spi.FileStoreContext;
@@ -147,6 +148,10 @@ public class SessionHolder {
                 lockManagerInstalled = LockerManagerFactory.install(lockMode);
             }
             LOCK_MANAGER_INSTALLED = lockManagerInstalled;
+            if (runtime instanceof DefaultFileStoreRuntime) {
+                ((DefaultFileStoreRuntime) runtime)
+                        .bindLockManager(LockerManagerFactory.getLockManager(), fileLockMode);
+            }
             initFileMode(runtime);
         } catch (RuntimeException | Error startupFailure) {
             rollbackFailedFileInitialization(startupFailure, runtime, lockManagerInstalled);

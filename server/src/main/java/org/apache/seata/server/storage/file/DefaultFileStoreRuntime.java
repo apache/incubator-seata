@@ -18,12 +18,18 @@ package org.apache.seata.server.storage.file;
 
 import org.apache.seata.common.exception.StoreException;
 import org.apache.seata.core.exception.TransactionException;
+import org.apache.seata.server.lock.LockManager;
 import org.apache.seata.server.session.GlobalSession;
 import org.apache.seata.server.session.Reloadable;
 import org.apache.seata.server.session.SessionManager;
+import org.apache.seata.server.storage.file.lock.FileLockManager;
+import org.apache.seata.server.storage.file.spi.FileLockManagerCleanup;
 import org.apache.seata.server.storage.file.spi.FileLockStore;
 import org.apache.seata.server.storage.file.spi.FileStoreRuntime;
 import org.apache.seata.server.storage.file.spi.SessionRecoveryConsumer;
+
+import java.util.Collection;
+import java.util.function.Consumer;
 
 public class DefaultFileStoreRuntime implements FileStoreRuntime {
 
@@ -31,6 +37,17 @@ public class DefaultFileStoreRuntime implements FileStoreRuntime {
     private final FileLockStore lockStore;
     private State state = State.OPEN;
     private boolean recoveryComplete;
+    private Consumer<Collection<GlobalSession>> legacyCleanup;
+    private boolean externalLockManager;
+
+    /** Binds cleanup to the selected FILE provider without taking ownership of durable external locks. */
+    public synchronized void bindLockManager(LockManager manager, boolean fileLocks) {
+        requireOpen();
+        externalLockManager = !fileLocks || manager.getClass() != FileLockManager.class;
+        legacyCleanup = fileLocks && manager instanceof FileLockManagerCleanup
+                ? ((FileLockManagerCleanup) manager)::closeFileLocks
+                : null;
+    }
 
     DefaultFileStoreRuntime(SessionManager sessionManager, FileLockStore lockStore) {
         this.sessionManager = sessionManager;
@@ -82,8 +99,13 @@ public class DefaultFileStoreRuntime implements FileStoreRuntime {
         state = State.CLOSING;
         Throwable failure = null;
         try {
-            // Release only sessions owned by this runtime, never the shared process-wide lock map.
-            for (GlobalSession session : sessionManager.allSessions()) {
+            // Legacy providers explicitly retain or opt into their own cleanup policy.
+            Collection<GlobalSession> sessions = sessionManager.allSessions();
+            if (legacyCleanup != null) {
+                legacyCleanup.accept(sessions);
+            }
+            for (GlobalSession session :
+                    externalLockManager ? java.util.Collections.<GlobalSession>emptyList() : sessions) {
                 try {
                     if (!lockStore.releaseGlobalLock(session)) {
                         throw new StoreException("Could not release file locks for " + session.getXid());

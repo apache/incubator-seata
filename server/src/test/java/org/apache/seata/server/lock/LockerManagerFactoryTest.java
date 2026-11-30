@@ -194,6 +194,97 @@ class LockerManagerFactoryTest {
         assertTypedInitRejected(new Class<?>[] {FileLockStore.class}, new Object[0]);
     }
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.MethodSource("runtimeProviders")
+    void testRuntimeStoreBindingContract(Class<? extends FileLockManager> provider, boolean cached) throws Exception {
+        java.nio.file.Path dir = java.nio.file.Files.createTempDirectory("legacy-singleton");
+        java.nio.file.Path service = dir.resolve("META-INF/services/" + LockManager.class.getName());
+        java.nio.file.Files.createDirectories(service.getParent());
+        java.nio.file.Files.write(service, provider.getName().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        org.apache.seata.common.loader.EnhancedServiceLoader.unload(LockManager.class);
+        try (java.net.URLClassLoader loader = new java.net.URLClassLoader(
+                new java.net.URL[] {dir.toUri().toURL()}, getClass().getClassLoader())) {
+            if (cached) {
+                org.apache.seata.common.loader.EnhancedServiceLoader.load(LockManager.class, "file", loader);
+            } else {
+                // Load definitions without constructing a singleton with its no-argument constructor.
+                Assertions.assertThrows(
+                        RuntimeException.class,
+                        () -> org.apache.seata.common.loader.EnhancedServiceLoader.load(
+                                LockManager.class, "missing", loader));
+            }
+            FileLockStore store = mock(FileLockStore.class);
+            if (provider == TypedPrototype.class) {
+                Assertions.assertTrue(LockerManagerFactory.init(
+                        LockMode.FILE, new Class<?>[] {FileLockStore.class}, new Object[] {store}));
+                Assertions.assertSame(
+                        store, ((FileLockManager) LockerManagerFactory.getLockManager()).getFileLockStore());
+            } else {
+                StoreException failure = Assertions.assertThrows(
+                        StoreException.class,
+                        () -> LockerManagerFactory.init(
+                                LockMode.FILE, new Class<?>[] {FileLockStore.class}, new Object[] {store}));
+                Assertions.assertTrue(failure.getMessage().contains("prototype"));
+                Assertions.assertNull(lockManagerField().get(null));
+                LockerManagerFactory.init(LockMode.FILE);
+                Assertions.assertInstanceOf(provider, LockerManagerFactory.getLockManager());
+            }
+        } finally {
+            LockerManagerFactory.destroy();
+            org.apache.seata.common.loader.EnhancedServiceLoader.unload(LockManager.class);
+            java.nio.file.Files.delete(service);
+            java.nio.file.Files.delete(service.getParent());
+            java.nio.file.Files.delete(service.getParent().getParent());
+            java.nio.file.Files.delete(dir);
+        }
+    }
+
+    @org.apache.seata.common.loader.LoadLevel(name = "file", order = 100)
+    public static class LegacySingleton extends FileLockManager {
+        public LegacySingleton() {}
+    }
+
+    static java.util.stream.Stream<org.junit.jupiter.params.provider.Arguments> runtimeProviders() {
+        return java.util.stream.Stream.of(
+                        LegacySingleton.class, TypedSingleton.class, WrongPrototype.class, TypedPrototype.class)
+                .flatMap(provider -> java.util.stream.Stream.of(
+                        org.junit.jupiter.params.provider.Arguments.of(provider, false),
+                        org.junit.jupiter.params.provider.Arguments.of(provider, true)));
+    }
+
+    @org.apache.seata.common.loader.LoadLevel(name = "file", order = 100)
+    public static class TypedSingleton extends FileLockManager {
+        public TypedSingleton() {}
+
+        public TypedSingleton(FileLockStore store) {
+            super(store);
+        }
+    }
+
+    @org.apache.seata.common.loader.LoadLevel(
+            name = "file",
+            order = 100,
+            scope = org.apache.seata.common.loader.Scope.PROTOTYPE)
+    public static class WrongPrototype extends FileLockManager {
+        public WrongPrototype() {}
+
+        public WrongPrototype(FileLockStore ignored) {
+            super();
+        }
+    }
+
+    @org.apache.seata.common.loader.LoadLevel(
+            name = "file",
+            order = 100,
+            scope = org.apache.seata.common.loader.Scope.PROTOTYPE)
+    public static class TypedPrototype extends FileLockManager {
+        public TypedPrototype() {}
+
+        public TypedPrototype(FileLockStore store) {
+            super(store);
+        }
+    }
+
     private static void assertTypedInitRejected(Class<?>[] argumentTypes, Object[] arguments) throws Exception {
         Field field = lockManagerField();
         Assertions.assertAll(

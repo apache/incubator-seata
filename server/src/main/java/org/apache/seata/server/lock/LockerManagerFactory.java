@@ -18,7 +18,11 @@ package org.apache.seata.server.lock;
 
 import org.apache.seata.common.exception.StoreException;
 import org.apache.seata.common.loader.EnhancedServiceLoader;
+import org.apache.seata.common.loader.LoadLevel;
+import org.apache.seata.common.loader.Scope;
 import org.apache.seata.common.store.LockMode;
+import org.apache.seata.server.storage.file.spi.FileLockStore;
+import org.apache.seata.server.storage.file.spi.FileLockStoreAware;
 import org.apache.seata.server.store.StoreConfig;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -94,8 +98,36 @@ public class LockerManagerFactory {
                 return false;
             }
             LOGGER.info("use lock store mode: {}", resolvedLockMode.getName());
-            LOCK_MANAGER =
-                    EnhancedServiceLoader.load(LockManager.class, resolvedLockMode.getName(), argumentTypes, arguments);
+            boolean runtimeBinding = resolvedLockMode == LockMode.FILE
+                    && argumentTypes.length == 1
+                    && argumentTypes[0] == FileLockStore.class;
+            LockManager candidate;
+            try {
+                candidate = EnhancedServiceLoader.load(
+                        LockManager.class, resolvedLockMode.getName(), argumentTypes, arguments);
+            } catch (RuntimeException failure) {
+                if (runtimeBinding) {
+                    throw new StoreException(
+                            failure,
+                            "Non-default FILE engines require a prototype LockManager with "
+                                    + "a FileLockStore constructor and FileLockStoreAware binding; legacy providers remain "
+                                    + "supported by store.file.engine=default");
+                }
+                throw failure;
+            }
+            if (runtimeBinding) {
+                LoadLevel level = candidate.getClass().getAnnotation(LoadLevel.class);
+                if (level == null
+                        || level.scope() != Scope.PROTOTYPE
+                        || !(candidate instanceof FileLockStoreAware)
+                        || ((FileLockStoreAware) candidate).getFileLockStore() != arguments[0]) {
+                    throw new StoreException(
+                            "Cannot install " + candidate.getClass().getName()
+                                    + ": non-default FILE engines require a prototype FileLockStoreAware manager bound "
+                                    + "to the supplied store; cached singleton providers cannot be reused");
+                }
+            }
+            LOCK_MANAGER = candidate;
             return true;
         }
     }

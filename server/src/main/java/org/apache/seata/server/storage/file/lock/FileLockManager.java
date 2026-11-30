@@ -24,6 +24,7 @@ import org.apache.seata.server.lock.AbstractLockManager;
 import org.apache.seata.server.session.BranchSession;
 import org.apache.seata.server.session.GlobalSession;
 import org.apache.seata.server.storage.file.spi.FileLockStore;
+import org.apache.seata.server.storage.file.spi.FileLockStoreAware;
 
 /**
  * The type file lock manager.
@@ -31,7 +32,7 @@ import org.apache.seata.server.storage.file.spi.FileLockStore;
  */
 // Each runtime needs a fresh facade; a cached instance would retain the previous lock store.
 @LoadLevel(name = "file", scope = Scope.PROTOTYPE)
-public class FileLockManager extends AbstractLockManager {
+public class FileLockManager extends AbstractLockManager implements FileLockStoreAware {
 
     private final FileLockStore lockStore;
 
@@ -44,6 +45,11 @@ public class FileLockManager extends AbstractLockManager {
             throw new IllegalArgumentException("lockStore must not be null");
         }
         this.lockStore = lockStore;
+    }
+
+    @Override
+    public FileLockStore getFileLockStore() {
+        return lockStore;
     }
 
     @Override

@@ -518,6 +518,76 @@ class SessionHolderFileStoreRuntimeTest {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void testDefaultRuntimeClosesActiveLegacyProviderLocks(boolean failRecovery) throws Exception {
+        System.setProperty(ConfigurationKeys.STORE_FILE_ENGINE, "default");
+        ConfigurationCache.clear();
+        FileSessionManager sessions = new FileSessionManager("legacy-active");
+        GlobalSession global = new GlobalSession("app", "group", "tx", 60000);
+        global.setStatus(GlobalStatus.Begin);
+        BranchSession first = new BranchSession(BranchType.AT);
+        first.setXid(global.getXid());
+        first.setBranchId(1);
+        global.add(first);
+        BranchSession second = new BranchSession(BranchType.AT);
+        second.setXid(global.getXid());
+        second.setBranchId(2);
+        global.add(second);
+        sessions.addGlobalSession(global);
+        OwnedLegacyManager manager = new OwnedLegacyManager();
+        manager.failSecond = failRecovery;
+        org.apache.seata.server.storage.file.DefaultFileStoreProvider provider =
+                new org.apache.seata.server.storage.file.DefaultFileStoreProvider() {
+                    @Override
+                    protected SessionManager createSessionManager(
+                            org.apache.seata.server.storage.file.spi.FileStoreContext context) {
+                        return sessions;
+                    }
+                };
+        try (MockedStatic<FileStoreProviderFactory> providers = Mockito.mockStatic(FileStoreProviderFactory.class);
+                MockedStatic<EnhancedServiceLoader> loader =
+                        Mockito.mockStatic(EnhancedServiceLoader.class, Mockito.CALLS_REAL_METHODS)) {
+            providers
+                    .when(() -> FileStoreProviderFactory.getProvider("default"))
+                    .thenReturn(provider);
+            loader.when(() -> EnhancedServiceLoader.load(LockManager.class, "file"))
+                    .thenReturn(manager);
+            if (failRecovery) {
+                Assertions.assertThrows(StoreException.class, () -> SessionHolder.init(SessionMode.FILE));
+            } else {
+                SessionHolder.init(SessionMode.FILE);
+                Assertions.assertEquals(2, manager.active.size());
+                SessionHolder.destroy();
+            }
+            Assertions.assertEquals(1, manager.closed);
+            Assertions.assertTrue(manager.active.isEmpty());
+            assertFileModeReferencesCleared();
+            SessionHolder.destroy();
+            Assertions.assertEquals(1, manager.closed);
+        }
+    }
+
+    public static class OwnedLegacyManager extends LegacyLockManager
+            implements org.apache.seata.server.storage.file.spi.FileLockManagerCleanup {
+        private final java.util.Set<BranchSession> active = new java.util.HashSet<>();
+        private boolean failSecond;
+        private int closed;
+
+        @Override
+        public boolean acquireLock(BranchSession branch, boolean autoCommit, boolean skipCheckLock) {
+            return !(failSecond && branch.getBranchId() == 2) && active.add(branch);
+        }
+
+        @Override
+        public void closeFileLocks(java.util.Collection<GlobalSession> sessions) {
+            closed++;
+            for (GlobalSession session : sessions) {
+                active.removeAll(session.getBranchSessions());
+            }
+        }
+    }
+
     @LoadLevel(name = "file", order = 100, scope = Scope.PROTOTYPE)
     public static class LegacySessionManager extends FileSessionManager {
         private String openedName;

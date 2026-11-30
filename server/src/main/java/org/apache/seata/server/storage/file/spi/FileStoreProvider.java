@@ -24,10 +24,17 @@ package org.apache.seata.server.storage.file.spi;
  * Session and lock modes remain independently selectable.
  *
  * <p>Opting into a non-default engine with FILE locks requires the selected file lock manager to
- * accept a {@link FileLockStore} constructor argument. The built-in file lock manager supports both
+ * accept a {@link FileLockStore} constructor argument, implement {@link FileLockStoreAware}, and use
+ * prototype scope. Singleton providers are rejected even when already cached by the loader. The built-in file lock manager supports both
  * constructors. Existing custom lock managers can stay on the default engine unchanged, or add the
- * typed constructor and delegate operations to the supplied store when adopting a new engine.
+ * typed constructor, expose the exact binding, use prototype scope, and delegate operations to the
+ * supplied store when adopting a new engine.
  * The typed manager must not be initialized before its runtime is opened.
+ *
+ * <p>Legacy providers retain ownership of their locks, including durable locks. Providers needing
+ * default-runtime shutdown assistance may implement {@link FileLockManagerCleanup}; the callback is
+ * invoked for their sessions before the session manager is destroyed, including startup rollback.
+ * Mixed DB/Redis lock modes do not receive FILE cleanup callbacks.
  */
 public interface FileStoreProvider {
 

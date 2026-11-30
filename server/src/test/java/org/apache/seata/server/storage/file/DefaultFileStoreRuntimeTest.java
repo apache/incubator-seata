@@ -170,6 +170,87 @@ class DefaultFileStoreRuntimeTest {
         Mockito.verify(sessions, Mockito.times(1)).destroy();
     }
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void testLegacyProviderOwnsActiveLocksDuringCloseAndPartialRecovery(boolean failRecovery) throws Exception {
+        FileSessionManager sessions = new FileSessionManager("legacy");
+        GlobalSession global = new GlobalSession("app", "group", "tx", 60000);
+        BranchSession branch = branch(8101, "t:1");
+        global.add(branch);
+        sessions.addGlobalSession(global);
+        FileLockStore unusedDefaultStore = Mockito.mock(FileLockStore.class);
+        LegacyTransientLocks manager = new LegacyTransientLocks();
+        DefaultFileStoreRuntime runtime = new DefaultFileStoreRuntime(sessions, unusedDefaultStore);
+        runtime.bindLockManager(manager, true);
+        Runnable recovery = () -> runtime.recover(restored -> {
+            manager.acquireLock(branch);
+            if (failRecovery) {
+                throw new IllegalStateException("partial recovery");
+            }
+        });
+        if (failRecovery) {
+            Assertions.assertThrows(IllegalStateException.class, recovery::run);
+        } else {
+            recovery.run();
+        }
+        Assertions.assertTrue(manager.active.contains(branch));
+        runtime.close();
+        runtime.close();
+        Assertions.assertTrue(manager.active.isEmpty());
+        Assertions.assertEquals(1, manager.closed);
+        Mockito.verifyNoInteractions(unusedDefaultStore);
+        // Same provider can acquire and release again after its runtime has closed.
+        Assertions.assertTrue(manager.acquireLock(branch));
+        Assertions.assertTrue(manager.releaseLock(branch));
+    }
+
+    @Test
+    void testUnchangedLegacyProviderKeepsItsOwnDurableLocks() throws Exception {
+        FileSessionManager sessions = new FileSessionManager("durable");
+        GlobalSession global = new GlobalSession("app", "group", "tx", 60000);
+        sessions.addGlobalSession(global);
+        FileLockStore store = Mockito.mock(FileLockStore.class);
+        org.apache.seata.server.lock.LockManager legacy = Mockito.mock(org.apache.seata.server.lock.LockManager.class);
+        DefaultFileStoreRuntime runtime = new DefaultFileStoreRuntime(sessions, store);
+        runtime.bindLockManager(legacy, true);
+        runtime.close();
+        Mockito.verifyNoInteractions(legacy, store);
+    }
+
+    @Test
+    void testMixedModeDoesNotInvokeFileCleanup() {
+        FileSessionManager sessions = new FileSessionManager("mixed");
+        LegacyTransientLocks manager = new LegacyTransientLocks();
+        DefaultFileStoreRuntime runtime = new DefaultFileStoreRuntime(sessions, Mockito.mock(FileLockStore.class));
+        runtime.bindLockManager(manager, false);
+        runtime.close();
+        Assertions.assertEquals(0, manager.closed);
+    }
+
+    public static class LegacyTransientLocks extends FileLockManager
+            implements org.apache.seata.server.storage.file.spi.FileLockManagerCleanup {
+        private final java.util.Set<BranchSession> active = new java.util.HashSet<>();
+        private int closed;
+
+        @Override
+        public boolean acquireLock(BranchSession branch) {
+            return active.add(branch);
+        }
+
+        @Override
+        public boolean releaseLock(BranchSession branch) {
+            return active.remove(branch);
+        }
+
+        @Override
+        public void closeFileLocks(java.util.Collection<GlobalSession> sessions) {
+            closed++;
+            for (GlobalSession session : sessions) {
+                active.removeAll(session.getBranchSessions());
+            }
+        }
+    }
+
     private static BranchSession branch(long transaction, String key) {
         BranchSession branch = new BranchSession(BranchType.AT);
         branch.setTransactionId(transaction);
