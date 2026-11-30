@@ -67,7 +67,8 @@ public class MetricsCollector {
             writer.println("Success Rate (%)," + String.format(Locale.ROOT, "%.2f", metrics.getSuccessRate()));
             writer.println("Committed Rate (%)," + String.format(Locale.ROOT, "%.2f", metrics.getCommittedRate()));
             writer.println("Compensated Rate (%)," + String.format(Locale.ROOT, "%.2f", metrics.getCompensatedRate()));
-            writer.println("End-State Success Rate (%)," + String.format(Locale.ROOT, "%.2f", metrics.getEndStateSuccessRate()));
+            writer.println("End-State Success Rate (%),"
+                    + String.format(Locale.ROOT, "%.2f", metrics.getEndStateSuccessRate()));
             writer.println("Average TPS," + String.format(Locale.ROOT, "%.2f", metrics.getAverageTps()));
             writer.println("Elapsed Time (s)," + metrics.getElapsedTimeSeconds());
 
