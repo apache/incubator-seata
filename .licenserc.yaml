@@ -42,8 +42,13 @@ header:
     # Vendored Font Awesome CSS retains its upstream MIT license header.
     - 'console/src/main/resources/static/console-fe/public/css/font-awesome.css'
     - 'console/src/main/resources/META-INF/licenses/font-awesome-MIT'
+    - 'console/src/main/resources/META-INF/licenses/normalize.css-MIT'
     - '**/org/apache/seata/sqlparser/antlr/**/*.g4'
+    - 'console/src/main/resources/static/console-fe/public/css/bootstrap.css'
+    - 'console/src/main/resources/static/console-fe/public/css/font-awesome.css'
+    - 'saga/seata-saga-statemachine-designer/src/render/PathMap.js'
     - 'distribution/licenses/**'
+    - 'sqlparser/seata-sqlparser-antlr/src/main/appended-resources/META-INF/LICENSE'
     - 'distribution/LICENSE'
     - 'distribution/LICENSE-*'
     - 'distribution/NOTICE'
