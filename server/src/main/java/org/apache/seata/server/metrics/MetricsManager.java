@@ -90,8 +90,7 @@ public class MetricsManager implements Disposable {
                 subscriber = new MetricsSubscriber(registry);
                 EventBusManager.get().register(subscriber);
                 // An SPI instance can survive a restart with different port settings.
-                if (config.getInt(METRICS_PREFIX + METRICS_EXPORTER_PROMETHEUS_PORT, DEFAULT_PROMETHEUS_PORT)
-                        == -1) {
+                if (config.getInt(METRICS_PREFIX + METRICS_EXPORTER_PROMETHEUS_PORT, DEFAULT_PROMETHEUS_PORT) == -1) {
                     prometheusOnTcPort = exporters.stream()
                             .anyMatch(exporter -> exporter instanceof PrometheusExporter
                                     && ((PrometheusExporter) exporter).usesTcPort());
