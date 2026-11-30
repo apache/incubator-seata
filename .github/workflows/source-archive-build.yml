@@ -41,6 +41,8 @@ jobs:
         with:
           distribution: temurin
           java-version: '25'
+      - name: Test binary license verifier
+        run: python3 -B -m unittest discover -s script/release -p 'test_*.py'
       - name: Assemble source archive
         shell: bash
         run: |
@@ -77,6 +79,8 @@ jobs:
           tar -tzf "${archives[0]}" > "$RUNNER_TEMP/seata-binary-contents.txt"
           grep -E '/seata-server/target/seata-server.jar$' "$RUNNER_TEMP/seata-binary-contents.txt"
           grep -E '/seata-namingserver/target/seata-namingserver.jar$' "$RUNNER_TEMP/seata-binary-contents.txt"
+          python3 -B script/release/verify_binary_licenses.py "${archives[0]}" \
+            --json "$RUNNER_TEMP/seata-binary-license-evidence.json"
       - name: Upload build diagnostics
         if: always()
         uses: actions/upload-artifact@v4
@@ -85,4 +89,5 @@ jobs:
           path: |
             ${{ runner.temp }}/seata-source-build.log
             ${{ runner.temp }}/seata-binary-contents.txt
+            ${{ runner.temp }}/seata-binary-license-evidence.json
           if-no-files-found: ignore
