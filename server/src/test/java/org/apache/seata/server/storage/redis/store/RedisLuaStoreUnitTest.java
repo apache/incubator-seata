@@ -30,7 +30,13 @@ import redis.clients.jedis.*;
 import redis.clients.jedis.exceptions.JedisDataException;
 import redis.clients.jedis.exceptions.JedisNoScriptException;
 
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.*;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -94,6 +100,16 @@ class RedisLuaStoreUnitTest extends BaseSpringBootTest {
         verify(jedis).evalsha(eq("sha"), argThat(k -> k.contains("SEATA_BRANCH_7")), argThat(a -> a.get(0)
                 .equals("branch")));
         assertTrue(store.deleteGlobalTransactionDO(global()));
+        verify(jedis)
+                .evalsha(
+                        "sha",
+                        Arrays.asList(
+                                "SEATA_GLOBAL_42",
+                                "SEATA_STATUS_" + GlobalStatus.Committing.getCode(),
+                                "xid",
+                                "SEATA_BEGIN_TRANSACTIONS",
+                                "status"),
+                        Arrays.asList("global", "host:8091:42", String.valueOf(GlobalStatus.Committing.getCode())));
         assertTrue(store.deleteBranchTransactionDO(branch()));
         verify(jedis)
                 .evalsha(
@@ -176,7 +192,8 @@ class RedisLuaStoreUnitTest extends BaseSpringBootTest {
                                 "SEATA_GLOBAL_42",
                                 "SEATA_STATUS_" + GlobalStatus.Begin.getCode(),
                                 "xid",
-                                "SEATA_BEGIN_TRANSACTIONS"),
+                                "SEATA_BEGIN_TRANSACTIONS",
+                                "status"),
                         Arrays.asList("global", "host:8091:42", String.valueOf(GlobalStatus.Begin.getCode())));
         verify(pipeline)
                 .evalsha(
@@ -185,7 +202,8 @@ class RedisLuaStoreUnitTest extends BaseSpringBootTest {
                                 "SEATA_GLOBAL_43",
                                 "SEATA_STATUS_" + GlobalStatus.Committed.getCode(),
                                 "xid",
-                                "SEATA_BEGIN_TRANSACTIONS"),
+                                "SEATA_BEGIN_TRANSACTIONS",
+                                "status"),
                         Arrays.asList("global", "host:8091:43", String.valueOf(GlobalStatus.Committed.getCode())));
 
         // Evicted script triggers reload via LuaParser.jedisEvalSha and pipelined retry for remaining items
@@ -221,12 +239,68 @@ class RedisLuaStoreUnitTest extends BaseSpringBootTest {
         // When script SHA is absent, fall back to superclass pipeline deletion
         scripts.clear();
         clearInvocations(jedis, pipeline);
-        when(pipeline.syncAndReturnAll()).thenReturn(Collections.singletonList(s1.getXid()));
+        Transaction transaction = mock(Transaction.class);
+        when(jedis.multi()).thenReturn(transaction);
+        when(pipeline.syncAndReturnAll())
+                .thenReturn(Collections.singletonList(
+                        Arrays.asList(s1.getXid(), String.valueOf(GlobalStatus.Begin.getCode()))));
+        when(transaction.exec()).thenReturn(Collections.singletonList(1L));
         assertTrue(store.removeGlobalSessions(Collections.singletonList(s1)));
-        verify(pipeline).hget("SEATA_GLOBAL_42", "xid");
-        verify(pipeline).del("SEATA_GLOBAL_42");
-        verify(pipeline).zrem("SEATA_BEGIN_TRANSACTIONS", "SEATA_GLOBAL_42");
-        verify(pipeline).sync();
+        verify(jedis).watch("SEATA_GLOBAL_42");
+        verify(pipeline).hmget("SEATA_GLOBAL_42", "xid", "status");
+        verify(transaction).lrem("SEATA_STATUS_1", 0, s1.getXid());
+        verify(transaction).del("SEATA_GLOBAL_42");
+        verify(transaction).zrem("SEATA_BEGIN_TRANSACTIONS", "SEATA_GLOBAL_42");
+        verify(transaction).exec();
+    }
+
+    @Test
+    void deleteGlobalLuaScriptReadsPersistedStatusAndCleansMissingIndexes() throws IOException {
+        Path luaPath = Paths.get("src/main/resources/lua/redisStore/deleteTransactionDO.lua");
+        if (!Files.exists(luaPath)) {
+            luaPath = Paths.get("server/src/main/resources/lua/redisStore/deleteTransactionDO.lua");
+        }
+        assertTrue(Files.exists(luaPath), "deleteTransactionDO.lua should exist in main resources");
+        String deleteScript = Files.readAllLines(luaPath, StandardCharsets.UTF_8).stream()
+                .filter(line -> !line.trim().startsWith("--"))
+                .collect(Collectors.joining(" "))
+                .replaceAll("\\s+", " ");
+
+        assertFalse(deleteScript.contains("--"));
+        assertTrue(deleteScript.contains("KEYS[5]"));
+        assertTrue(deleteScript.contains("redis.call('HMGET', branchOrGlobalKey, redisKeyXID, statusField)"));
+        assertTrue(deleteScript.contains("'SEATA_STATUS_' .. tostring(persistedStatus)"));
+        assertTrue(deleteScript.contains("redis.call('LREM', actualListKey, 0, targetXid)"));
+        assertTrue(deleteScript.contains(
+                "if (xid and string.len(tostring(xid)) > 0) then redis.call('LREM', listKey, 0, xid); end"));
+        assertTrue(
+                deleteScript.contains(
+                        "if (callerStatus == 1 or callerStatus == 0) then redis.call('ZREM', REDIS_SEATA_BEGIN_TRANSACTIONS_KEY, branchOrGlobalKey); end"));
+        assertTrue(
+                deleteScript.contains(
+                        "if (actualStatus == 1 or actualStatus == 0 or callerStatus == 1 or callerStatus == 0) then redis.call('ZREM', REDIS_SEATA_BEGIN_TRANSACTIONS_KEY, branchOrGlobalKey); end"));
+        assertTrue(deleteScript.contains(
+                "if (type == 'branch') then local existedXid = redis.call('HGET', branchOrGlobalKey, redisKeyXID);"));
+
+        GlobalTransactionDO asyncCommittingDO = global();
+        asyncCommittingDO.setStatus(GlobalStatus.AsyncCommitting.getCode());
+        List<String> expectedKeys = Arrays.asList(
+                "SEATA_GLOBAL_42",
+                "SEATA_STATUS_" + GlobalStatus.AsyncCommitting.getCode(),
+                "xid",
+                "SEATA_BEGIN_TRANSACTIONS",
+                "status");
+        List<String> expectedArgs = Arrays.asList(
+                "global", asyncCommittingDO.getXid(), String.valueOf(GlobalStatus.AsyncCommitting.getCode()));
+
+        assertTrue(store.deleteGlobalTransactionDO(asyncCommittingDO));
+        verify(jedis).evalsha("sha", expectedKeys, expectedArgs);
+
+        Pipeline pipeline = mock(Pipeline.class);
+        when(jedis.pipelined()).thenReturn(pipeline);
+        when(pipeline.syncAndReturnAll()).thenReturn(Collections.singletonList("true"));
+        assertTrue(store.deleteGlobalTransactionDOs(Collections.singletonList(asyncCommittingDO)));
+        verify(pipeline).evalsha("sha", expectedKeys, expectedArgs);
     }
 
     @Test

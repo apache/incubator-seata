@@ -378,7 +378,12 @@ public class RedisLuaTransactionStoreManager extends RedisTransactionStoreManage
     private List<String> buildDeleteGlobalLuaKeys(GlobalTransactionDO globalTransactionDO) {
         String globalKey = buildGlobalKeyByTransactionId(globalTransactionDO.getTransactionId());
         String globalStatus = buildGlobalStatus(globalTransactionDO.getStatus());
-        return Arrays.asList(globalKey, globalStatus, REDIS_KEY_GLOBAL_XID, REDIS_SEATA_BEGIN_TRANSACTIONS_KEY);
+        return Arrays.asList(
+                globalKey,
+                globalStatus,
+                REDIS_KEY_GLOBAL_XID,
+                REDIS_SEATA_BEGIN_TRANSACTIONS_KEY,
+                REDIS_KEY_GLOBAL_STATUS);
     }
 
     private List<String> buildDeleteGlobalLuaArgs(GlobalTransactionDO globalTransactionDO) {

@@ -23,6 +23,7 @@
 -- KEYS[2] listKey
 -- KEYS[3] REDIS_KEY_BRANCH_XID/REDIS_KEY_GLOBAL_XID
 -- KEYS[4] REDIS_SEATA_BEGIN_TRANSACTIONS_KEY (only type is global)
+-- KEYS[5] REDIS_KEY_GLOBAL_STATUS (only type is global)
 -- ARGV[1] type: global or branch
 -- ARGV[2] globalTransactionDO xid (only type is global)
 -- ARGV[3] globalTransactionDO status (only type is global)
@@ -34,24 +35,42 @@ local redisKeyXID = KEYS[3];
 
 local type = ARGV[1];
 
-local existedXid = redis.call('HGET', branchOrGlobalKey, redisKeyXID);
-
-if (not existedXid or string.len(tostring(existedXid)) == 0)
-then
-    return 'true';
-end
-
 if (type == 'branch') then
+    local existedXid = redis.call('HGET', branchOrGlobalKey, redisKeyXID);
+    if (not existedXid or string.len(tostring(existedXid)) == 0) then
+        return 'true';
+    end
     redis.call('LREM', listKey, 0, branchOrGlobalKey);
     redis.call('DEL', branchOrGlobalKey);
 elseif (type == 'global') then
-    local xid = ARGV[2];
-    local status = tonumber(ARGV[3]);
     local REDIS_SEATA_BEGIN_TRANSACTIONS_KEY = KEYS[4];
-    redis.call('LREM', listKey, 0, xid);
+    local statusField = KEYS[5] or 'status';
+    local xid = ARGV[2];
+    local callerStatus = tonumber(ARGV[3]);
+    local values = redis.call('HMGET', branchOrGlobalKey, redisKeyXID, statusField);
+    local existedXid = values[1];
+    local persistedStatusRaw = values[2];
+    if (not existedXid or string.len(tostring(existedXid)) == 0) then
+        if (xid and string.len(tostring(xid)) > 0) then
+            redis.call('LREM', listKey, 0, xid);
+        end
+        if (callerStatus == 1 or callerStatus == 0) then
+            redis.call('ZREM', REDIS_SEATA_BEGIN_TRANSACTIONS_KEY, branchOrGlobalKey);
+        end
+        return 'true';
+    end
+    local persistedStatus = tonumber(persistedStatusRaw);
+    local actualListKey = listKey;
+    local actualStatus = callerStatus;
+    if (persistedStatus) then
+        actualListKey = 'SEATA_STATUS_' .. tostring(persistedStatus);
+        actualStatus = persistedStatus;
+    end
+    local targetXid = tostring(existedXid);
+    redis.call('LREM', actualListKey, 0, targetXid);
     redis.call('DEL', branchOrGlobalKey);
     -- GlobalStatus.Begin or GlobalStatus.UnKnown
-    if (status == 1 or status == 0) then
+    if (actualStatus == 1 or actualStatus == 0 or callerStatus == 1 or callerStatus == 0) then
         redis.call('ZREM', REDIS_SEATA_BEGIN_TRANSACTIONS_KEY, branchOrGlobalKey);
     end
 end
