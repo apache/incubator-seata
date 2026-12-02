@@ -53,6 +53,8 @@ public class DataSourceProxy extends AbstractDataSourceProxy implements Resource
 
     private static final String DEFAULT_RESOURCE_GROUP_ID = "DEFAULT";
 
+    private static final String OCEANBASE_COMPATIBILITY_MODE_SQL = "SHOW VARIABLES LIKE 'ob_compatibility_mode'";
+
     private String resourceGroupId;
 
     private String jdbcUrl;
@@ -107,9 +109,13 @@ public class DataSourceProxy extends AbstractDataSourceProxy implements Resource
         try (Connection connection = dataSource.getConnection()) {
             jdbcUrl = connection.getMetaData().getURL();
             dbType = JdbcUtils.getDbType(jdbcUrl);
-            if (JdbcConstants.ORACLE.equals(dbType)) {
+            if (JdbcConstants.OCEANBASE.equals(dbType)) {
                 userName = connection.getMetaData().getUserName();
-            } else if (JdbcConstants.MYSQL.equals(dbType)) {
+                resolveOceanBaseCompatibilityMode(connection);
+            } else if (JdbcConstants.ORACLE.equals(dbType) || JdbcConstants.OCEANBASE_ORACLE.equals(dbType)) {
+                userName = connection.getMetaData().getUserName();
+            }
+            if (JdbcConstants.MYSQL.equals(dbType)) {
                 validMySQLVersion(connection);
                 checkDerivativeProduct();
             }
@@ -127,6 +133,21 @@ public class DataSourceProxy extends AbstractDataSourceProxy implements Resource
         TableMetaCacheFactory.registerTableMeta(this);
         // Set the default branch type to 'AT' in the RootContext.
         RootContext.setDefaultBranchType(this.getBranchType());
+    }
+
+    private void resolveOceanBaseCompatibilityMode(Connection connection) throws SQLException {
+        try (PreparedStatement preparedStatement = connection.prepareStatement(OCEANBASE_COMPATIBILITY_MODE_SQL);
+                ResultSet resultSet = preparedStatement.executeQuery()) {
+            if (!resultSet.next()) {
+                throw new SQLException("OceanBase compatibility mode is unavailable");
+            }
+            String compatibilityMode = resultSet.getString(2);
+            if (JdbcConstants.MYSQL.equalsIgnoreCase(compatibilityMode)) {
+                dbType = JdbcConstants.MYSQL;
+            } else if (!JdbcConstants.ORACLE.equalsIgnoreCase(compatibilityMode)) {
+                throw new SQLException("Unsupported OceanBase compatibility mode: " + compatibilityMode);
+            }
+        }
     }
 
     /**

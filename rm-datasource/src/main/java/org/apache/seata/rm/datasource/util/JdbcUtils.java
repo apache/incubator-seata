@@ -22,12 +22,14 @@ import org.apache.seata.rm.BaseDataSourceResource;
 import org.apache.seata.rm.DefaultResourceManager;
 import org.apache.seata.sqlparser.SqlParserType;
 import org.apache.seata.sqlparser.util.DbTypeParser;
+import org.apache.seata.sqlparser.util.JdbcConstants;
 
 import javax.sql.DataSource;
 import javax.sql.XAConnection;
 import javax.sql.XADataSource;
 import java.math.BigInteger;
 import java.sql.Connection;
+import java.sql.DatabaseMetaData;
 import java.sql.Driver;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
@@ -66,11 +68,14 @@ public final class JdbcUtils {
             BaseDataSourceResource dataSourceResource, DataSource dataSource, String resourceGroupId) {
         dataSourceResource.setResourceGroupId(resourceGroupId);
         try (Connection connection = dataSource.getConnection()) {
-            String jdbcUrl = connection.getMetaData().getURL();
-            dataSourceResource.setResourceId(buildResourceId(jdbcUrl));
+            DatabaseMetaData metaData = connection.getMetaData();
+            String jdbcUrl = metaData.getURL();
+            String dbType = JdbcUtils.getDbType(jdbcUrl);
+            String userName = isOceanBase(dbType) ? metaData.getUserName() : null;
+            dataSourceResource.setResourceId(buildResourceId(jdbcUrl, dbType, userName));
             String driverClassName = com.alibaba.druid.util.JdbcUtils.getDriverClassName(jdbcUrl);
             dataSourceResource.setDriver(loadDriver(driverClassName));
-            dataSourceResource.setDbType(JdbcUtils.getDbType(jdbcUrl));
+            dataSourceResource.setDbType(dbType);
         } catch (SQLException e) {
             throw new IllegalStateException("can not init DataSourceResource with " + dataSource, e);
         }
@@ -83,11 +88,14 @@ public final class JdbcUtils {
         try {
             XAConnection xaConnection = dataSource.getXAConnection();
             try (Connection connection = xaConnection.getConnection()) {
-                String jdbcUrl = connection.getMetaData().getURL();
-                dataSourceResource.setResourceId(buildResourceId(jdbcUrl));
+                DatabaseMetaData metaData = connection.getMetaData();
+                String jdbcUrl = metaData.getURL();
+                String dbType = JdbcUtils.getDbType(jdbcUrl);
+                String userName = isOceanBase(dbType) ? metaData.getUserName() : null;
+                dataSourceResource.setResourceId(buildResourceId(jdbcUrl, dbType, userName));
                 String driverClassName = com.alibaba.druid.util.JdbcUtils.getDriverClassName(jdbcUrl);
                 dataSourceResource.setDriver(loadDriver(driverClassName));
-                dataSourceResource.setDbType(JdbcUtils.getDbType(jdbcUrl));
+                dataSourceResource.setDbType(dbType);
             } finally {
                 if (xaConnection != null) {
                     xaConnection.close();
@@ -104,6 +112,27 @@ public final class JdbcUtils {
             return jdbcUrl.substring(0, jdbcUrl.indexOf('?'));
         }
         return jdbcUrl;
+    }
+
+    /**
+     * Build a resource ID and include the OceanBase login identity. Different OceanBase tenants can expose the same
+     * host, port and schema, so the JDBC URL alone is not a unique resource identifier.
+     *
+     * @param jdbcUrl JDBC URL
+     * @param dbType database type
+     * @param userName database login identity, including the tenant when supplied by the driver
+     * @return resource ID
+     */
+    public static String buildResourceId(String jdbcUrl, String dbType, String userName) {
+        String resourceId = buildResourceId(jdbcUrl);
+        if (isOceanBase(dbType) && userName != null && !userName.isEmpty()) {
+            return resourceId + "/" + userName;
+        }
+        return resourceId;
+    }
+
+    private static boolean isOceanBase(String dbType) {
+        return JdbcConstants.OCEANBASE.equals(dbType) || JdbcConstants.OCEANBASE_ORACLE.equals(dbType);
     }
 
     public static Driver loadDriver(String driverClassName) throws SQLException {

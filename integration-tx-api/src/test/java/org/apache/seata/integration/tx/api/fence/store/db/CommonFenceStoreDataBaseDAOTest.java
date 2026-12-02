@@ -21,6 +21,7 @@ import org.apache.seata.common.exception.DataAccessException;
 import org.apache.seata.common.exception.StoreException;
 import org.apache.seata.integration.tx.api.fence.exception.CommonFenceException;
 import org.apache.seata.integration.tx.api.fence.store.CommonFenceDO;
+import org.apache.seata.integration.tx.api.fence.store.db.sql.CommonFenceStoreSqls;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -118,6 +119,77 @@ public class CommonFenceStoreDataBaseDAOTest {
         assertTrue(xids.contains("xid2"));
         verify(statement).setTimestamp(1, new Timestamp(1000L));
         verify(statement).setInt(2, 10);
+    }
+
+    @Test
+    public void testQueryEndStatusXidsByDateWithOceanBaseOracleMode() throws SQLException {
+        Connection connection = mock(Connection.class);
+        DatabaseMetaData metaData = mock(DatabaseMetaData.class);
+        PreparedStatement compatibilityModeStatement = mock(PreparedStatement.class);
+        PreparedStatement queryStatement = mock(PreparedStatement.class);
+        ResultSet compatibilityModeResultSet = mock(ResultSet.class);
+        ResultSet queryResultSet = mock(ResultSet.class);
+        when(connection.getMetaData()).thenReturn(metaData);
+        when(metaData.getURL()).thenReturn("jdbc:oceanbase://example.invalid:2881/test");
+        when(connection.prepareStatement("SHOW VARIABLES LIKE 'ob_compatibility_mode'"))
+                .thenReturn(compatibilityModeStatement);
+        when(compatibilityModeStatement.executeQuery()).thenReturn(compatibilityModeResultSet);
+        when(compatibilityModeResultSet.next()).thenReturn(true);
+        when(compatibilityModeResultSet.getString(2)).thenReturn("ORACLE");
+        when(connection.prepareStatement(CommonFenceStoreSqls.getQueryEndStatusSQLByDate(
+                        DefaultValues.DEFAULT_COMMON_FENCE_LOG_TABLE_NAME, true)))
+                .thenReturn(queryStatement);
+        when(queryStatement.executeQuery()).thenReturn(queryResultSet);
+        when(queryResultSet.next()).thenReturn(false);
+
+        assertTrue(dao.queryEndStatusXidsByDate(connection, new Date(1000L), 10).isEmpty());
+
+        verify(queryStatement).setTimestamp(1, new Timestamp(1000L));
+        verify(queryStatement).setInt(2, 10);
+    }
+
+    @Test
+    public void testQueryEndStatusXidsByDateWithOceanBaseMysqlMode() throws SQLException {
+        Connection connection = mock(Connection.class);
+        DatabaseMetaData metaData = mock(DatabaseMetaData.class);
+        PreparedStatement compatibilityModeStatement = mock(PreparedStatement.class);
+        PreparedStatement queryStatement = mock(PreparedStatement.class);
+        ResultSet compatibilityModeResultSet = mock(ResultSet.class);
+        ResultSet queryResultSet = mock(ResultSet.class);
+        when(connection.getMetaData()).thenReturn(metaData);
+        when(metaData.getURL()).thenReturn("jdbc:oceanbase://example.invalid:2881/test");
+        when(connection.prepareStatement("SHOW VARIABLES LIKE 'ob_compatibility_mode'"))
+                .thenReturn(compatibilityModeStatement);
+        when(compatibilityModeStatement.executeQuery()).thenReturn(compatibilityModeResultSet);
+        when(compatibilityModeResultSet.next()).thenReturn(true);
+        when(compatibilityModeResultSet.getString(2)).thenReturn("MYSQL");
+        when(connection.prepareStatement(CommonFenceStoreSqls.getQueryEndStatusSQLByDate(
+                        DefaultValues.DEFAULT_COMMON_FENCE_LOG_TABLE_NAME, false)))
+                .thenReturn(queryStatement);
+        when(queryStatement.executeQuery()).thenReturn(queryResultSet);
+        when(queryResultSet.next()).thenReturn(false);
+
+        assertTrue(dao.queryEndStatusXidsByDate(connection, new Date(1000L), 10).isEmpty());
+
+        verify(queryStatement).setTimestamp(1, new Timestamp(1000L));
+        verify(queryStatement).setInt(2, 10);
+    }
+
+    @Test
+    public void testQueryEndStatusXidsByDateRejectsUnknownOceanBaseMode() throws SQLException {
+        Connection connection = mock(Connection.class);
+        DatabaseMetaData metaData = mock(DatabaseMetaData.class);
+        PreparedStatement compatibilityModeStatement = mock(PreparedStatement.class);
+        ResultSet compatibilityModeResultSet = mock(ResultSet.class);
+        when(connection.getMetaData()).thenReturn(metaData);
+        when(metaData.getURL()).thenReturn("jdbc:oceanbase://example.invalid:2881/test");
+        when(connection.prepareStatement("SHOW VARIABLES LIKE 'ob_compatibility_mode'"))
+                .thenReturn(compatibilityModeStatement);
+        when(compatibilityModeStatement.executeQuery()).thenReturn(compatibilityModeResultSet);
+        when(compatibilityModeResultSet.next()).thenReturn(true);
+        when(compatibilityModeResultSet.getString(2)).thenReturn("UNKNOWN");
+
+        assertThrows(DataAccessException.class, () -> dao.queryEndStatusXidsByDate(connection, new Date(1000L), 10));
     }
 
     @Test

@@ -18,6 +18,7 @@ package org.apache.seata.sqlparser.druid.oceanbase;
 
 import com.alibaba.druid.sql.ast.SQLExpr;
 import com.alibaba.druid.sql.ast.SQLStatement;
+import com.alibaba.druid.sql.ast.expr.SQLBinaryOpExpr;
 import com.alibaba.druid.sql.ast.expr.SQLIdentifierExpr;
 import com.alibaba.druid.sql.ast.expr.SQLMethodInvokeExpr;
 import com.alibaba.druid.sql.ast.expr.SQLNullExpr;
@@ -26,6 +27,7 @@ import com.alibaba.druid.sql.ast.expr.SQLValuableExpr;
 import com.alibaba.druid.sql.ast.expr.SQLVariantRefExpr;
 import com.alibaba.druid.sql.ast.statement.SQLExprTableSource;
 import com.alibaba.druid.sql.ast.statement.SQLInsertStatement;
+import com.alibaba.druid.sql.dialect.mysql.ast.statement.MySqlInsertStatement;
 import com.alibaba.druid.sql.dialect.oracle.visitor.OracleOutputVisitor;
 import org.apache.seata.common.util.CollectionUtils;
 import org.apache.seata.sqlparser.SQLInsertRecognizer;
@@ -61,6 +63,10 @@ public class OceanBaseInsertRecognizer extends BaseOceanBaseRecognizer implement
 
     @Override
     public SQLType getSQLType() {
+        if (ast instanceof MySqlInsertStatement
+                && CollectionUtils.isNotEmpty(((MySqlInsertStatement) ast).getDuplicateKeyUpdate())) {
+            return SQLType.INSERT_ON_DUPLICATE_UPDATE;
+        }
         return SQLType.INSERT;
     }
 
@@ -148,7 +154,23 @@ public class OceanBaseInsertRecognizer extends BaseOceanBaseRecognizer implement
 
     @Override
     public List<String> getDuplicateKeyUpdate() {
-        return null;
+        if (!(ast instanceof MySqlInsertStatement)) {
+            return null;
+        }
+        List<SQLExpr> columnSQLExprs = ((MySqlInsertStatement) ast).getDuplicateKeyUpdate();
+        if (columnSQLExprs.isEmpty()) {
+            return null;
+        }
+        List<String> list = new ArrayList<>(columnSQLExprs.size());
+        for (SQLExpr exprLeft : columnSQLExprs) {
+            SQLExpr expr = ((SQLBinaryOpExpr) exprLeft).getLeft();
+            if (expr instanceof SQLIdentifierExpr) {
+                list.add(((SQLIdentifierExpr) expr).getName());
+            } else {
+                wrapSQLParsingException(expr);
+            }
+        }
+        return list;
     }
 
     @Override

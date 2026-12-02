@@ -16,15 +16,23 @@
  */
 package org.apache.seata.rm.datasource.xa;
 
+import com.oceanbase.jdbc.OceanBaseConnection;
+import com.oceanbase.jdbc.jdbc2.optional.JDBC4MysqlXAConnection;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 
+import javax.sql.DataSource;
 import javax.sql.XAConnection;
 import javax.sql.XADataSource;
 import java.sql.Connection;
 import java.sql.DatabaseMetaData;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.sql.SQLException;
+
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.withSettings;
 
 /**
  * Tests for DataSourceProxyXANative
@@ -54,5 +62,41 @@ public class DataSourceProxyXANativeTest {
         Assertions.assertSame(xaConnection, xaConnectionFromProxy);
         Connection connectionFromProxy = ((ConnectionProxyXA) connFromDataSourceProxyXANative).getWrappedConnection();
         Assertions.assertSame(connection, connectionFromProxy);
+    }
+
+    @Test
+    public void testOceanBaseUsesCompatibleXAConnectionAndTenantResourceId() throws SQLException {
+        String jdbcUrl = "jdbc:oceanbase://localhost:2881/test?useSSL=false";
+        String userName = "app_user@app_tenant#cluster";
+        DatabaseMetaData metaData = mock(DatabaseMetaData.class);
+        Mockito.when(metaData.getURL()).thenReturn(jdbcUrl);
+        Mockito.when(metaData.getUserName()).thenReturn(userName);
+
+        OceanBaseConnection connection = mock(OceanBaseConnection.class);
+        Mockito.when(connection.getMetaData()).thenReturn(metaData);
+        Mockito.when(connection.getAutoCommit()).thenReturn(true);
+        Mockito.when(connection.unwrap(Connection.class)).thenReturn(connection);
+        PreparedStatement compatibilityStatement = mock(PreparedStatement.class);
+        ResultSet compatibilityResult = mock(ResultSet.class);
+        Mockito.when(connection.prepareStatement("SHOW VARIABLES LIKE 'ob_compatibility_mode'"))
+                .thenReturn(compatibilityStatement);
+        Mockito.when(compatibilityStatement.executeQuery()).thenReturn(compatibilityResult);
+        Mockito.when(compatibilityResult.next()).thenReturn(true);
+        Mockito.when(compatibilityResult.getString(2)).thenReturn("MYSQL");
+
+        XAConnection initializationXAConnection = mock(XAConnection.class);
+        Mockito.when(initializationXAConnection.getConnection()).thenReturn(connection);
+        XADataSource xaDataSource = mock(XADataSource.class, withSettings().extraInterfaces(DataSource.class));
+        Mockito.when(xaDataSource.getXAConnection()).thenReturn(initializationXAConnection);
+        Mockito.when(((DataSource) xaDataSource).getConnection()).thenReturn(connection);
+
+        DataSourceProxyXANative proxy = new DataSourceProxyXANative(xaDataSource);
+        ConnectionProxyXA result = (ConnectionProxyXA) proxy.getConnection();
+
+        Assertions.assertEquals("jdbc:oceanbase://localhost:2881/test/" + userName, proxy.getResourceId());
+        Assertions.assertInstanceOf(JDBC4MysqlXAConnection.class, result.getWrappedXAConnection());
+        Assertions.assertSame(connection, result.getWrappedConnection());
+        Mockito.verify(xaDataSource).getXAConnection();
+        Mockito.verify((DataSource) xaDataSource).getConnection();
     }
 }

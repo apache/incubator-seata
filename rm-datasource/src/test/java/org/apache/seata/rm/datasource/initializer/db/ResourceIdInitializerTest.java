@@ -42,6 +42,12 @@ public class ResourceIdInitializerTest {
                 OracleResourceIdInitializer.class,
                 ResourceIdInitializerRegistry.getInitializer(JdbcConstants.ORACLE, proxy));
         assertInstanceOf(
+                OceanBaseResourceIdInitializer.class,
+                ResourceIdInitializerRegistry.getInitializer(JdbcConstants.OCEANBASE, proxy));
+        assertInstanceOf(
+                OceanBaseResourceIdInitializer.class,
+                ResourceIdInitializerRegistry.getInitializer(JdbcConstants.OCEANBASE_ORACLE, proxy));
+        assertInstanceOf(
                 MysqlResourceIdInitializer.class,
                 ResourceIdInitializerRegistry.getInitializer(JdbcConstants.MYSQL, proxy));
         assertInstanceOf(
@@ -55,6 +61,16 @@ public class ResourceIdInitializerTest {
         assertInstanceOf(
                 OscarResourceIdInitializer.class,
                 ResourceIdInitializerRegistry.getInitializer(JdbcConstants.OSCAR, proxy));
+    }
+
+    @Test
+    public void testOceanBaseJdbcUrlUsesTenantAwareInitializerInMysqlMode() {
+        DataSourceProxy proxy = mock(DataSourceProxy.class);
+        when(proxy.getJdbcUrl()).thenReturn("jdbc:oceanbase://example.invalid:2881/seata");
+
+        assertInstanceOf(
+                OceanBaseResourceIdInitializer.class,
+                ResourceIdInitializerRegistry.getInitializer(JdbcConstants.MYSQL, proxy));
     }
 
     @Test
@@ -123,6 +139,15 @@ public class ResourceIdInitializerTest {
                 "jdbc:oracle:thin:@127.0.0.1:1521:orcl?remarksReporting=true",
                 "SEATA",
                 "jdbc:oracle:thin:@127.0.0.1:1521:orcl/SEATA");
+    }
+
+    @Test
+    public void testOceanBaseInitializerIncludesTenantUserAndStripsQueryString() {
+        assertResourceId(
+                new OceanBaseResourceIdInitializer(),
+                "jdbc:oceanbase://example.invalid:2881/seata?useSSL=false",
+                "test_user@test_tenant#test_cluster",
+                "jdbc:oceanbase://example.invalid:2881/seata/test_user@test_tenant#test_cluster");
     }
 
     @Test
