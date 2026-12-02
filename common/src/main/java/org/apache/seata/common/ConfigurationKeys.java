@@ -1205,6 +1205,11 @@ public interface ConfigurationKeys {
     String ENABLE_PARALLEL_HANDLE_BRANCH_KEY = SERVER_PREFIX + "enableParallelHandleBranch";
 
     /**
+     * The constant SERVER_ENABLE_TRY_OTHER_APP_FOR_BRANCH.
+     */
+    String SERVER_ENABLE_TRY_OTHER_APP_FOR_BRANCH = SERVER_PREFIX + "enableTryOtherAppForBranch";
+
+    /**
      * The constant RM_APPLICATION_DATA_SIZE_ERROR
      */
     String RM_APPLICATION_DATA_SIZE_LIMIT = CLIENT_RM_PREFIX + "applicationDataLimit";

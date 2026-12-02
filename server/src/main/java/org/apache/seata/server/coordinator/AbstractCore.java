@@ -67,6 +67,7 @@ public abstract class AbstractCore implements Core {
     private static final Configuration CONFIG = ConfigurationFactory.getInstance();
     private int appDataErrSize;
     private boolean throwDataSizeExp;
+    private boolean tryOtherAppForBranch;
 
     protected RemotingServer remotingServer;
 
@@ -79,6 +80,7 @@ public abstract class AbstractCore implements Core {
                 ConfigurationKeys.SERVER_APPLICATION_DATA_SIZE_LIMIT,
                 DefaultValues.DEFAULT_APPLICATION_DATA_SIZE_LIMIT);
         this.throwDataSizeExp = CONFIG.getBoolean(ConfigurationKeys.SERVER_APPLICATION_DATA_SIZE_CHECK, false);
+        this.tryOtherAppForBranch = CONFIG.getBoolean(ConfigurationKeys.SERVER_ENABLE_TRY_OTHER_APP_FOR_BRANCH, false);
     }
 
     public abstract BranchType getHandleBranchType();
@@ -218,7 +220,10 @@ public abstract class AbstractCore implements Core {
             throws IOException, TimeoutException {
 
         BranchCommitResponse response = (BranchCommitResponse) remotingServer.sendSyncRequest(
-                branchSession.getResourceId(), branchSession.getClientId(), request, branchSession.isAT());
+                branchSession.getResourceId(),
+                branchSession.getClientId(),
+                request,
+                branchSession.isAT() || tryOtherAppForBranch);
         return response.getBranchStatus();
     }
 
@@ -248,7 +253,10 @@ public abstract class AbstractCore implements Core {
             throws IOException, TimeoutException {
 
         BranchRollbackResponse response = (BranchRollbackResponse) remotingServer.sendSyncRequest(
-                branchSession.getResourceId(), branchSession.getClientId(), request, branchSession.isAT());
+                branchSession.getResourceId(),
+                branchSession.getClientId(),
+                request,
+                branchSession.isAT() || tryOtherAppForBranch);
         return response.getBranchStatus();
     }
 
