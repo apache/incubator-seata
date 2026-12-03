@@ -17,6 +17,7 @@
 package org.apache.seata.discovery.registry.nacos;
 
 import org.apache.seata.common.util.ReflectionUtil;
+import org.apache.seata.config.ConfigurationFactory;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
@@ -28,6 +29,7 @@ import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
+import java.lang.reflect.Field;
 import java.net.HttpURLConnection;
 import java.net.InetSocketAddress;
 import java.net.URL;
@@ -72,7 +74,14 @@ public class NacosRegistryServiceIntegrationTest {
     private static NacosRegistryServiceImpl registryService;
 
     @BeforeAll
-    public static void init() {
+    public static void init() throws Exception {
+        // reset the static state first: other test classes of this module replace the static
+        // NamingService with mocks and their cleanup may silently fail to restore it, which
+        // would route every call of this class into a mock instead of the real server
+        resetStaticState();
+        // reload the file configuration for the same reason: it may have been replaced by a
+        // mock returning bogus registry parameters
+        ConfigurationFactory.reload();
         System.setProperty("serverAddr", "127.0.0.1:8848");
         System.setProperty("service.vgroupMapping." + TX_SERVICE_GROUP, CLUSTER_NAME);
         registryService = NacosRegistryServiceImpl.getInstance();
@@ -85,17 +94,30 @@ public class NacosRegistryServiceIntegrationTest {
         } finally {
             System.clearProperty("serverAddr");
             System.clearProperty("service.vgroupMapping." + TX_SERVICE_GROUP);
-            // reset the static state so other test classes in this module start from scratch
-            ReflectionUtil.setFieldValue(registryService, "naming", null);
-            ReflectionUtil.setFieldValue(registryService, "instance", null);
-            ReflectionUtil.setFieldValue(registryService, "useSLBWay", false);
-            ConcurrentMap<String, ?> listenerServiceMap =
-                    ReflectionUtil.getFieldValue(registryService, "LISTENER_SERVICE_MAP");
-            listenerServiceMap.clear();
-            ConcurrentMap<String, ?> clusterAddressMap =
-                    ReflectionUtil.getFieldValue(registryService, "CLUSTER_ADDRESS_MAP");
-            clusterAddressMap.clear();
+            resetStaticState();
         }
+    }
+
+    private static void resetStaticState() throws Exception {
+        setStaticFieldValue("naming", null);
+        setStaticFieldValue("namingMaintain", null);
+        setStaticFieldValue("instance", null);
+        setStaticFieldValue("useSLBWay", Boolean.FALSE);
+        staticFieldMap("LISTENER_SERVICE_MAP").clear();
+        staticFieldMap("CLUSTER_ADDRESS_MAP").clear();
+    }
+
+    private static void setStaticFieldValue(String fieldName, Object value) throws Exception {
+        Field field = NacosRegistryServiceImpl.class.getDeclaredField(fieldName);
+        field.setAccessible(true);
+        field.set(null, value);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static ConcurrentMap<String, Object> staticFieldMap(String fieldName) throws Exception {
+        Field field = NacosRegistryServiceImpl.class.getDeclaredField(fieldName);
+        field.setAccessible(true);
+        return (ConcurrentMap<String, Object>) field.get(null);
     }
 
     @Test
