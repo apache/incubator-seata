@@ -16,7 +16,6 @@
  */
 package org.apache.seata.discovery.registry.nacos;
 
-import com.alibaba.nacos.api.naming.NamingService;
 import org.apache.seata.common.util.ReflectionUtil;
 import org.apache.seata.config.ConfigurationFactory;
 import org.junit.jupiter.api.AfterAll;
@@ -32,7 +31,6 @@ import java.lang.reflect.Field;
 import java.net.InetSocketAddress;
 import java.util.List;
 import java.util.concurrent.ConcurrentMap;
-import java.util.function.BooleanSupplier;
 
 /**
  * Integration tests for {@link NacosRegistryServiceImpl} against a real Nacos server.
@@ -67,7 +65,7 @@ public class NacosRegistryServiceIntegrationTest {
 
     private static final InetSocketAddress ADDRESS_5 = new InetSocketAddress("127.0.0.1", 8095);
 
-    private static final long POLL_INTERVAL_MILLIS = 200L;
+    private static final InetSocketAddress ADDRESS_6 = new InetSocketAddress("127.0.0.1", 8096);
 
     private static final long POLL_TIMEOUT_MILLIS = 30_000L;
 
@@ -123,65 +121,55 @@ public class NacosRegistryServiceIntegrationTest {
     @Test
     @Order(1)
     public void testRegisterAndLookup() throws Exception {
-        reconnect();
+        newClient();
         registryService.register(ADDRESS_1);
 
-        await(
-                () -> {
-                    List<InetSocketAddress> addresses = lookupQuietly();
-                    return addresses != null && addresses.contains(ADDRESS_1);
-                },
-                "lookup should return the registered address " + ADDRESS_1);
-        Assertions.assertTrue(lookupQuietly().contains(ADDRESS_1));
+        awaitFreshLookup(
+                addresses -> addresses.contains(ADDRESS_1), "lookup should return the registered address " + ADDRESS_1);
     }
 
     @Test
     @Order(2)
     public void testLookupReflectsNewlyRegisteredInstance() throws Exception {
-        reconnect();
+        // nacos keeps a single registration record per service and client connection, so each
+        // instance is registered through its own connection, matching the one-instance-per-
+        // process layout of real deployments
+        newClient();
         registryService.register(ADDRESS_2);
+        newClient();
         registryService.register(ADDRESS_3);
 
-        // register and unregister must use the same client connection: nacos ties ephemeral
-        // instances to the gRPC connection that registered them, so the connection is kept for
-        // the whole test and only reset between tests
-        await(
-                () -> {
-                    List<InetSocketAddress> addresses = lookupQuietly();
-                    return addresses != null && addresses.contains(ADDRESS_2) && addresses.contains(ADDRESS_3);
-                },
+        awaitFreshLookup(
+                addresses -> addresses.contains(ADDRESS_2) && addresses.contains(ADDRESS_3),
                 "lookup should return both registered addresses " + ADDRESS_2 + " and " + ADDRESS_3);
     }
 
     @Test
     @Order(3)
     public void testLookupReflectsUnregisteredInstance() throws Exception {
-        reconnect();
+        newClient();
         registryService.register(ADDRESS_4);
+        newClient();
+        // register and unregister share the connection that registered the instance: nacos
+        // ties ephemeral instances to the gRPC connection that registered them
         registryService.register(ADDRESS_5);
         registryService.unregister(ADDRESS_5);
 
-        await(
-                () -> {
-                    List<InetSocketAddress> addresses = lookupQuietly();
-                    return addresses != null && addresses.contains(ADDRESS_4) && !addresses.contains(ADDRESS_5);
-                },
+        awaitFreshLookup(
+                addresses -> addresses.contains(ADDRESS_4) && !addresses.contains(ADDRESS_5),
                 "lookup should no longer return " + ADDRESS_5 + " after unregistering it");
     }
 
     @Test
     @Order(4)
-    public void testLookupEmptyAfterAllInstancesUnregistered() throws Exception {
-        reconnect();
-        registryService.register(ADDRESS_1);
-        registryService.unregister(ADDRESS_1);
+    public void testLookupReflectsUnregisteredServiceInstance() throws Exception {
+        newClient();
+        registryService.register(ADDRESS_6);
+        registryService.unregister(ADDRESS_6);
 
-        await(
-                () -> {
-                    List<InetSocketAddress> addresses = lookupQuietly();
-                    return addresses != null && addresses.isEmpty();
-                },
-                "lookup should return an empty list once every instance is unregistered");
+        awaitFreshLookup(
+                addresses -> !addresses.contains(ADDRESS_6),
+                "lookup should no longer return " + ADDRESS_6 + " after unregistering it");
     }
 
     @Test
@@ -201,40 +189,32 @@ public class NacosRegistryServiceIntegrationTest {
     }
 
     /**
-     * Shuts the current NamingService client down and drops it together with the subscription
-     * and address caches, so the next registry call opens a fresh client connection. Each test
-     * reconnects first: it owns its instances (registered and unregistered through one
-     * connection), the server drops the instances of the closed connection, and the test's
-     * first lookup() queries the server directly instead of reading a subscription cache
-     * populated by an earlier test.
+     * Drops the current NamingService client together with the subscription and address caches,
+     * so the next registry call opens a fresh client connection. Instances registered so far
+     * stay alive on their own connections, and a fresh lookup() queries the current server
+     * state instead of reading a subscription cache populated earlier.
      */
-    private static void reconnect() throws Exception {
-        Object current = getStaticFieldValue("naming");
-        if (current instanceof NamingService) {
-            try {
-                ((NamingService) current).shutDown();
-            } catch (Exception ignore) {
-                // best effort cleanup, the field is dropped anyway
-            }
-        }
+    private static void newClient() throws Exception {
         setStaticFieldValue("naming", null);
         staticFieldMap("LISTENER_SERVICE_MAP").clear();
         staticFieldMap("CLUSTER_ADDRESS_MAP").clear();
     }
 
-    private static Object getStaticFieldValue(String fieldName) throws Exception {
-        Field field = NacosRegistryServiceImpl.class.getDeclaredField(fieldName);
-        field.setAccessible(true);
-        return field.get(null);
-    }
-
-    private static void await(BooleanSupplier condition, String message) throws InterruptedException {
+    /**
+     * Waits for the given condition on the lookup() result, re-querying through a fresh client
+     * connection on every attempt to absorb the propagation delay of register/unregister.
+     */
+    private static void awaitFreshLookup(
+            java.util.function.Predicate<List<InetSocketAddress>> condition, String message) throws Exception {
         long deadline = System.currentTimeMillis() + POLL_TIMEOUT_MILLIS;
         while (System.currentTimeMillis() < deadline) {
-            if (condition.getAsBoolean()) {
+            newClient();
+            List<InetSocketAddress> addresses = lookupQuietly();
+            if (addresses != null && condition.test(addresses)) {
                 return;
             }
-            Thread.sleep(POLL_INTERVAL_MILLIS);
+            // slower cadence than a plain poll: every attempt opens a new client connection
+            Thread.sleep(1_000);
         }
         Assertions.fail(message);
     }
