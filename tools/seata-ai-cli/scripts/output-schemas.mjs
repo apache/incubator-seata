@@ -27,13 +27,20 @@ export function outputs(registry) {
   const record = { type: "object" };
   const profileInput = registry.find((s) => s.id === "profile.create")
     .invocation.properties.input.properties.config;
+  const management = profileInput.properties.management;
+  const { ca_ref, ...publicManagement } = management.properties;
+  const identity = {
+    name: profileInput.properties.name,
+    environment: profileInput.properties.environment,
+    profile_id: text,
+    revision: { type: "integer", minimum: 1 },
+  };
   const profile = {
     ...profileInput,
-    additionalProperties: true,
     properties: {
       ...profileInput.properties,
-      profile_id: text,
-      revision: { type: "integer", minimum: 1 },
+      ...identity,
+      management: { ...management, properties: publicManagement },
       trust: obj({
         state: { enum: ["accepted", "unverified"] },
         accepted_target_digest: nullableText,
@@ -110,7 +117,7 @@ export function outputs(registry) {
       }),
     }),
     "profile.list": obj({
-      profiles: array(profile),
+      profiles: array({ ...obj(identity), additionalProperties: false }),
       current_profile: nullableText,
     }),
     "profile.get": obj({ profile }),

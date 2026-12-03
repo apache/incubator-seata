@@ -15,7 +15,7 @@
 import { type Obj, object, str, digest } from "../protocol/value.js";
 import { CliError } from "../protocol/error.js";
 import { StateStore } from "../adapter/statestore/client.js";
-import { type Invocation } from "../command/registry.js";
+import { type Invocation, validate } from "../command/registry.js";
 import { profileProxy, proxyUrl } from "../adapter/transport/proxy.js";
 
 export function endpoint(
@@ -116,23 +116,24 @@ export function profileConfig(
       "trust_required",
       "Production profiles require HTTPS.",
     );
-  const target_digest = digest({ management, target, environment, policy });
-  const trust: Obj = {
-    state: accepted ? "accepted" : "unverified",
-    accepted_target_digest: accepted ? target_digest : null,
-  };
+  return profileRecord(str(input.name), { management, target, environment, policy }, accepted);
+}
+
+function profileRecord(name: string, settings: Obj, accepted: boolean, previousTrust?: Obj) {
+  const target_digest = digest(settings);
+  const trust = accepted
+    ? { state: "accepted", accepted_target_digest: target_digest }
+    : previousTrust ?? { state: "unverified", accepted_target_digest: null };
   return {
-    config: {
-      name: str(input.name),
-      environment,
-      management,
-      target,
-      policy,
-      trust,
-    },
+    config: { name, ...settings, trust },
     target_digest,
     trust_digest: digest(trust),
   };
+}
+function checkedRecord(inv: Invocation, record: ReturnType<typeof profileConfig>) {
+  const { trust, ...config } = record.config;
+  validate({ ...inv, command: "profile.create", input: { config } });
+  return record;
 }
 export async function localCommand(
   inv: Invocation,
@@ -143,13 +144,13 @@ export async function localCommand(
     switch (inv.command) {
       case "profile.create": {
         const config = profileConfig(object(inv.input.config), inv.input.accept_target === true);
-        return await store.call("profile.create", config, signal);
+        return await store.call("profile.create", checkedRecord(inv, config), signal);
       }
       case "profile.update": {
         const old = object(
           (
             await store.call(
-              "profile.get",
+              "configForUpdate",
               { name: inv.input.name ?? null },
               signal,
             )
@@ -157,22 +158,22 @@ export async function localCommand(
         );
         if (old.revision !== inv.input.expected_revision)
           throw new CliError("conflict", "state_changed", "Profile revision changed.");
-        const merged = {
-          name: old.name,
+        const settings = object({
           environment: old.environment,
           management: old.management,
           target: old.target,
           policy: old.policy,
-          ...object(inv.input.patch),
-        };
-        const config = profileConfig(
-          object(merged),
-          inv.input.accept_target === true,
-        );
+        });
+        const patch = object(inv.input.patch);
+        const accepted = inv.input.accept_target === true;
+        const renameOnly = typeof patch.name === "string" && Object.keys(patch).length === 1;
+        const config = renameOnly
+          ? profileRecord(str(patch.name), settings, accepted, object(old.trust))
+          : profileConfig(object({ ...settings, name: old.name, ...patch }), accepted);
         return await store.call(
           "profile.update",
           {
-            ...config,
+            ...checkedRecord(inv, config),
             name: inv.input.name ?? null,
             profile_id: old.profile_id ?? null,
             expected_revision: inv.input.expected_revision ?? null,

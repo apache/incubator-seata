@@ -16,6 +16,7 @@ CREATE TABLE store_meta (
   singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
   state_store_id TEXT NOT NULL UNIQUE,
   schema_version INTEGER NOT NULL CHECK (schema_version = 1),
+  profile_revision INTEGER NOT NULL DEFAULT 0 CHECK (profile_revision BETWEEN 0 AND 2147483647),
   created_at TEXT NOT NULL
 );
 

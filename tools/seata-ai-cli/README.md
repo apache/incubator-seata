@@ -61,8 +61,14 @@ node dist/cli.js profile get --name prod
 ```
 
 Pass the revision returned by `profile get` as `--expected-revision` to
-`profile update` or `profile delete`. A stale revision leaves the profile
-unchanged. Selecting or deleting a profile only changes local state.
+`profile update` or `profile delete`. Each creation or update gets a new number
+from the store. Recreating a name does not make an old revision valid again;
+changes to other profiles leave this profile's revision untouched.
+Renaming a profile preserves its target and trust status.
+
+`profile list` returns the name, ID, environment and revision of each profile,
+with the current selection from the same snapshot. Use `profile get` for details.
+The local CA reference stays in private storage and is omitted from CLI responses.
 
 Run `npm test` for the protocol tests. With Python 3.11 or newer, install the
 dependencies in `test/requirements.txt` and run `npm run check` to include
