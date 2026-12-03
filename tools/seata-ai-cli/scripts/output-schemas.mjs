@@ -13,7 +13,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-export function outputs() {
+export function outputs(registry) {
   const text = { type: "string" };
   const strings = { type: "array", items: text };
   const obj = (properties) => ({
@@ -25,6 +25,34 @@ export function outputs() {
   const nullableText = { type: ["string", "null"] };
   const array = (items) => ({ type: "array", items });
   const record = { type: "object" };
+  const profileInput = registry.find((s) => s.id === "profile.create")
+    .invocation.properties.input.properties.config;
+  const management = profileInput.properties.management;
+  const { ca_ref, ...publicManagement } = management.properties;
+  const identity = {
+    name: profileInput.properties.name,
+    environment: profileInput.properties.environment,
+    profile_id: text,
+    revision: { type: "integer", minimum: 1 },
+  };
+  const profile = {
+    ...profileInput,
+    properties: {
+      ...profileInput.properties,
+      ...identity,
+      management: { ...management, properties: publicManagement },
+      trust: obj({
+        state: { enum: ["accepted", "unverified"] },
+        accepted_target_digest: nullableText,
+      }),
+    },
+    required: [
+      ...profileInput.required,
+      "profile_id",
+      "revision",
+      "trust",
+    ],
+  };
   const status = { enum: ["available", "unavailable", "degraded", "not_evaluated"] };
   return {
     "system.version": obj({
@@ -87,6 +115,19 @@ export function outputs() {
         dedup_scope: { const: "not_available" },
         causality: { const: "unproven" },
       }),
+    }),
+    "profile.list": obj({
+      profiles: array({ ...obj(identity), additionalProperties: false }),
+      current_profile: nullableText,
+    }),
+    "profile.get": obj({ profile }),
+    "profile.create": obj({ profile, trust: profile.properties.trust }),
+    "profile.update": obj({
+      profile,
+    }),
+    "profile.use": obj({ current_profile: text }),
+    "profile.delete": obj({
+      deleted_profile_id: text,
     }),
   };
 }

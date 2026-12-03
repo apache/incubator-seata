@@ -17,8 +17,10 @@ import { registry, specFor, outputSchemas, type Invocation } from "../command/re
 import { type Obj, str } from "../protocol/value.js";
 import { renderHelp } from "../help/render.js";
 import { CliError } from "../protocol/error.js";
+import { inspectStorage } from "../capability/storage.js";
+import { localCommand } from "./profile.js";
 
-export function dispatch(inv: Invocation, signal: AbortSignal): Obj {
+export async function dispatch(inv: Invocation, signal: AbortSignal): Promise<Obj> {
   signal.throwIfAborted();
   switch (inv.command) {
     case "system.version": {
@@ -30,7 +32,7 @@ export function dispatch(inv: Invocation, signal: AbortSignal): Obj {
           implementation: "typescript",
         },
         contract_revision: "R9",
-        state_store_id: null,
+        state_store_id: (await inspectStorage(signal)).id,
       };
     }
     case "system.help": {
@@ -60,6 +62,8 @@ export function dispatch(inv: Invocation, signal: AbortSignal): Obj {
     case "system.capabilities": {
       const list = inv.input.command_id ? [specFor(str(inv.input.command_id))] : registry;
       const observedAt = new Date().toISOString();
+      const { status: storage } = await inspectStorage(signal);
+      signal.throwIfAborted();
       return {
         commands: list.map(spec => ({
           command_id: spec.id,
@@ -67,8 +71,8 @@ export function dispatch(inv: Invocation, signal: AbortSignal): Obj {
           confirmation: spec.confirmation,
           schema_version: spec.schema_version,
           backends: spec.backends,
-          status: "available",
-          reason_code: "local_implementation",
+          status: spec.id.startsWith("profile.") && storage === "unavailable" ? "unavailable" : "available",
+          reason_code: spec.id.startsWith("profile.") && storage === "unavailable" ? "private_storage_unavailable" : "local_implementation",
           observed_at: observedAt,
           scope: "local",
           source: "command_registry",
@@ -76,7 +80,7 @@ export function dispatch(inv: Invocation, signal: AbortSignal): Obj {
         runtime: {
           authenticated: "not_evaluated",
           management_reachable: "not_evaluated",
-          storage_safe: "unavailable",
+          storage_safe: storage,
           compatibility_evidence: "not_evaluated",
           production_writes: false,
           server_mutations: "disabled",
@@ -96,6 +100,13 @@ export function dispatch(inv: Invocation, signal: AbortSignal): Obj {
         },
       };
     }
+    case "profile.list":
+    case "profile.get":
+    case "profile.create":
+    case "profile.update":
+    case "profile.use":
+    case "profile.delete":
+      return await localCommand(inv, signal);
     default:
       throw new CliError("validation", "unknown_command", "Unknown executable command.");
   }
