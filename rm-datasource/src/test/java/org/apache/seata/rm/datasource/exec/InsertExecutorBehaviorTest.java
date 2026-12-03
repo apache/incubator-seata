@@ -30,6 +30,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 
 import java.sql.Connection;
 import java.sql.ResultSet;
+import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.*;
@@ -111,6 +112,21 @@ class InsertExecutorBehaviorTest {
         assertEquals(Collections.singletonList(12), executor.getGeneratedKeys());
         when(keys.next()).thenReturn(false);
         assertThrows(NotSupportYetException.class, () -> executor.getGeneratedKeys("id"));
+    }
+
+    @Test
+    void generatedKeysSupportQualifiedOceanBaseColumnLabels() throws Exception {
+        ResultSet keys = mock(ResultSet.class);
+        ResultSetMetaData metadata = mock(ResultSetMetaData.class);
+        when(statement.getGeneratedKeys()).thenReturn(keys);
+        when(keys.next()).thenReturn(true, false);
+        when(keys.getObject("ID")).thenThrow(new SQLException("invalid column name"));
+        when(keys.getMetaData()).thenReturn(metadata);
+        when(metadata.getColumnCount()).thenReturn(1);
+        when(metadata.getColumnLabel(1)).thenReturn("\"TEST\".\"ORDER_TBL\".\"ID\"");
+        when(keys.getObject(1)).thenReturn(13);
+
+        assertEquals(Collections.singletonList(13), executor.getGeneratedKeys("ID"));
     }
 
     @Test

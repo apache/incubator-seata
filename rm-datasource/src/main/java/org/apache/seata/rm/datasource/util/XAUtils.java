@@ -29,6 +29,8 @@ import javax.transaction.xa.XAException;
 import java.lang.reflect.Constructor;
 import java.sql.Connection;
 import java.sql.Driver;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -40,6 +42,10 @@ public class XAUtils {
 
     private static final String MARIADB_3X_XA_CONNECTION_CLASS = "org.mariadb.jdbc.MariaDbPooledConnection";
     private static final String MARIADB_PRE3X_XA_CONNECTION_CLASS = "org.mariadb.jdbc.MariaXaConnection";
+    private static final String OCEANBASE_COMPATIBILITY_MODE_SQL = "SHOW VARIABLES LIKE 'ob_compatibility_mode'";
+    private static final String OCEANBASE_MYSQL_XA_CONNECTION_CLASS =
+            "com.oceanbase.jdbc.jdbc2.optional.JDBC4MysqlXAConnection";
+    private static final String OCEANBASE_ORACLE_XA_CONNECTION_CLASS = "com.oceanbase.jdbc.OceanBaseXaConnection";
 
     public static String getDbType(String jdbcUrl, String driverClassName) {
         return JdbcUtils.getDbType(jdbcUrl, driverClassName);
@@ -76,6 +82,11 @@ public class XAUtils {
                         }
                     case JdbcConstants.POSTGRESQL:
                         return PGUtils.createXAConnection(physicalConn);
+                    case JdbcConstants.OCEANBASE:
+                        return createOceanBaseXAConnection(physicalConn);
+                    case JdbcConstants.OCEANBASE_ORACLE:
+                        return createXAConnection(
+                                physicalConn, OCEANBASE_ORACLE_XA_CONNECTION_CLASS, JdbcConstants.OCEANBASE_ORACLE);
                     case JdbcConstants.KINGBASE:
                         return createXAConnection(physicalConn, "com.kingbase8.xa.KBXAConnection", dbType);
                     case JdbcConstants.OSCAR:
@@ -88,6 +99,26 @@ public class XAUtils {
             } catch (Exception xae) {
                 throw new SQLException("create xaConnection error", xae);
             }
+        }
+    }
+
+    private static XAConnection createOceanBaseXAConnection(Connection physicalConnection)
+            throws XAException, SQLException {
+        try (PreparedStatement statement = physicalConnection.prepareStatement(OCEANBASE_COMPATIBILITY_MODE_SQL);
+                ResultSet resultSet = statement.executeQuery()) {
+            if (!resultSet.next()) {
+                throw new SQLException("OceanBase compatibility mode is unavailable");
+            }
+            String compatibilityMode = resultSet.getString(2);
+            if (JdbcConstants.MYSQL.equalsIgnoreCase(compatibilityMode)) {
+                return createXAConnection(
+                        physicalConnection, OCEANBASE_MYSQL_XA_CONNECTION_CLASS, JdbcConstants.OCEANBASE);
+            }
+            if (JdbcConstants.ORACLE.equalsIgnoreCase(compatibilityMode)) {
+                return createXAConnection(
+                        physicalConnection, OCEANBASE_ORACLE_XA_CONNECTION_CLASS, JdbcConstants.OCEANBASE_ORACLE);
+            }
+            throw new SQLException("Unsupported OceanBase compatibility mode: " + compatibilityMode);
         }
     }
 
@@ -126,6 +157,10 @@ public class XAUtils {
                     } else {
                         return xaConnectionClass.getConstructor(Connection.class);
                     }
+                case JdbcConstants.OCEANBASE:
+                case JdbcConstants.OCEANBASE_ORACLE:
+                    Class<?> oceanBaseConnectionClass = Class.forName("com.oceanbase.jdbc.OceanBaseConnection");
+                    return xaConnectionClass.getConstructor(oceanBaseConnectionClass);
                 case JdbcConstants.KINGBASE:
                     Class<?> kingbaseConnectionClass = Class.forName("com.kingbase8.core.BaseConnection");
                     return xaConnectionClass.getConstructor(kingbaseConnectionClass);
@@ -155,6 +190,15 @@ public class XAUtils {
                 case JdbcConstants.ORACLE:
                     result.add(params[0]);
                     return result;
+                case JdbcConstants.OCEANBASE:
+                case JdbcConstants.OCEANBASE_ORACLE:
+                    Class<?> oceanBaseConnectionClass = Class.forName("com.oceanbase.jdbc.OceanBaseConnection");
+                    Connection connection = (Connection) params[0];
+                    if (!oceanBaseConnectionClass.isInstance(connection)) {
+                        connection = connection.unwrap(oceanBaseConnectionClass.asSubclass(Connection.class));
+                    }
+                    result.add(oceanBaseConnectionClass.cast(connection));
+                    return (List<T>) result;
                 case JdbcConstants.KINGBASE:
                     result.add(params[0]);
                     return result;
@@ -170,6 +214,7 @@ public class XAUtils {
                         result.add(dmConnectionClass.cast(params[0]));
                         return (List<T>) result;
                     }
+                    throw new SQLException("xa reflect not support dbType: " + dbType);
                 default:
                     throw new SQLException("xa reflect not support dbType: " + dbType);
             }

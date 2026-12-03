@@ -39,6 +39,7 @@ import org.slf4j.LoggerFactory;
 
 import java.sql.Connection;
 import java.sql.ResultSet;
+import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
@@ -270,7 +271,7 @@ public abstract class BaseInsertExecutor<T, S extends Statement> extends Abstrac
         ResultSet genKeys = statementProxy.getGeneratedKeys();
         List<Object> pkValues = new ArrayList<>();
         while (genKeys.next()) {
-            Object v = StringUtils.isEmpty(pkKey) ? genKeys.getObject(1) : genKeys.getObject(pkKey);
+            Object v = getGeneratedKey(genKeys, pkKey);
             pkValues.add(v);
         }
         if (pkValues.isEmpty()) {
@@ -282,6 +283,44 @@ public abstract class BaseInsertExecutor<T, S extends Statement> extends Abstrac
             LOGGER.warn("Fail to reset ResultSet cursor. can not get primary key value");
         }
         return pkValues;
+    }
+
+    private Object getGeneratedKey(ResultSet generatedKeys, String pkKey) throws SQLException {
+        if (StringUtils.isEmpty(pkKey)) {
+            return generatedKeys.getObject(1);
+        }
+        try {
+            return generatedKeys.getObject(pkKey);
+        } catch (SQLException columnLookupException) {
+            ResultSetMetaData metadata = generatedKeys.getMetaData();
+            for (int i = 1; i <= metadata.getColumnCount(); i++) {
+                if (isSameColumn(metadata.getColumnLabel(i), pkKey)) {
+                    return generatedKeys.getObject(i);
+                }
+            }
+            throw columnLookupException;
+        }
+    }
+
+    private boolean isSameColumn(String columnLabel, String columnName) {
+        if (columnLabel == null) {
+            return false;
+        }
+        int separator = columnLabel.lastIndexOf('.');
+        String unqualifiedLabel = separator < 0 ? columnLabel : columnLabel.substring(separator + 1);
+        return unwrapIdentifier(unqualifiedLabel).equalsIgnoreCase(unwrapIdentifier(columnName));
+    }
+
+    private String unwrapIdentifier(String identifier) {
+        String value = identifier.trim();
+        if (value.length() > 1) {
+            char first = value.charAt(0);
+            char last = value.charAt(value.length() - 1);
+            if ((first == '"' && last == '"') || (first == '`' && last == '`') || (first == '[' && last == ']')) {
+                return value.substring(1, value.length() - 1);
+            }
+        }
+        return value;
     }
 
     /**

@@ -170,16 +170,18 @@ class ExecuteTemplateBehaviorTest {
         StatementProxy statement = mock(StatementProxy.class);
         ConnectionProxy connection = mock(ConnectionProxy.class);
         when(statement.getConnectionProxy()).thenReturn(connection);
-        when(connection.getDbType()).thenReturn("oracle");
         StatementCallback callback = mock(StatementCallback.class);
         try (MockedStatic<RootContext> context = mockStatic(RootContext.class)) {
             context.when(RootContext::getBranchType).thenReturn(BranchType.AT);
-            for (SQLType type : Arrays.asList(SQLType.UPDATE_JOIN, SQLType.INSERT_ON_DUPLICATE_UPDATE)) {
-                SQLRecognizer recognizer = mock(SQLRecognizer.class);
-                when(recognizer.getSQLType()).thenReturn(type);
-                assertThrows(
-                        NotSupportYetException.class,
-                        () -> ExecuteTemplate.execute(Collections.singletonList(recognizer), statement, callback));
+            for (String dbType : Arrays.asList("oracle", "oceanbase")) {
+                when(connection.getDbType()).thenReturn(dbType);
+                for (SQLType type : Arrays.asList(SQLType.UPDATE_JOIN, SQLType.INSERT_ON_DUPLICATE_UPDATE)) {
+                    SQLRecognizer recognizer = mock(SQLRecognizer.class);
+                    when(recognizer.getSQLType()).thenReturn(type);
+                    assertThrows(
+                            NotSupportYetException.class,
+                            () -> ExecuteTemplate.execute(Collections.singletonList(recognizer), statement, callback));
+                }
             }
             verifyNoInteractions(callback);
         }

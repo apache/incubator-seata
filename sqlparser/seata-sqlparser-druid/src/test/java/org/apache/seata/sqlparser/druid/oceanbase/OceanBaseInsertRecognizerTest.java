@@ -44,6 +44,16 @@ public class OceanBaseInsertRecognizerTest {
     }
 
     @Test
+    public void testRecognizeInsertOnDuplicateKeyUpdate() {
+        String sql = "insert into t(id, name) values (?, ?) on duplicate key update name = values(name)";
+        List<SQLStatement> asts = SQLUtils.parseStatements(sql, DB_TYPE);
+
+        OceanBaseInsertRecognizer recognizer = new OceanBaseInsertRecognizer(sql, asts.get(0));
+        Assertions.assertEquals(SQLType.INSERT_ON_DUPLICATE_UPDATE, recognizer.getSQLType());
+        Assertions.assertEquals(Collections.singletonList("name"), recognizer.getDuplicateKeyUpdate());
+    }
+
+    @Test
     public void testGetTableAlias() {
         String sql = "insert into t(id) values (?)";
         List<SQLStatement> asts = SQLUtils.parseStatements(sql, DB_TYPE);

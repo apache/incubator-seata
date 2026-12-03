@@ -18,6 +18,9 @@ package org.apache.seata.rm.datasource.util;
 
 import com.alibaba.druid.util.MySqlUtils;
 import com.alibaba.druid.util.PGUtils;
+import com.oceanbase.jdbc.OceanBaseConnection;
+import com.oceanbase.jdbc.OceanBaseXaConnection;
+import com.oceanbase.jdbc.jdbc2.optional.JDBC4MysqlXAConnection;
 import org.apache.seata.rm.BaseDataSourceResource;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -30,6 +33,8 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import javax.sql.XAConnection;
 import java.sql.Connection;
 import java.sql.Driver;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 
 import static org.apache.seata.sqlparser.util.JdbcConstants.*;
@@ -74,6 +79,51 @@ public class XAUtilsTest {
             XAConnection result = XAUtils.createXAConnection(mockConnection, mockDataSourceResource);
             assertSame(mockXAConnection, result);
         }
+    }
+
+    @Test
+    public void testCreateXAConnectionOceanBase() throws SQLException {
+        when(mockDataSourceResource.getDbType()).thenReturn(OCEANBASE);
+        OceanBaseConnection oceanBaseConnection = mockOceanBaseConnection("MYSQL");
+
+        XAConnection result = XAUtils.createXAConnection(oceanBaseConnection, mockDataSourceResource);
+
+        assertInstanceOf(JDBC4MysqlXAConnection.class, result);
+        assertSame(oceanBaseConnection, result.getConnection());
+    }
+
+    @Test
+    public void testCreateXAConnectionOceanBaseOracle() throws SQLException {
+        when(mockDataSourceResource.getDbType()).thenReturn(OCEANBASE_ORACLE);
+        OceanBaseConnection oceanBaseConnection = new OceanBaseConnection();
+
+        XAConnection result = XAUtils.createXAConnection(oceanBaseConnection, mockDataSourceResource);
+
+        assertInstanceOf(OceanBaseXaConnection.class, result);
+        assertSame(oceanBaseConnection, result.getConnection());
+    }
+
+    @Test
+    public void testCreateXAConnectionDetectsOceanBaseOracleMode() throws SQLException {
+        when(mockDataSourceResource.getDbType()).thenReturn(OCEANBASE);
+        OceanBaseConnection oceanBaseConnection = mockOceanBaseConnection("ORACLE");
+
+        XAConnection result = XAUtils.createXAConnection(oceanBaseConnection, mockDataSourceResource);
+
+        assertInstanceOf(OceanBaseXaConnection.class, result);
+        assertSame(oceanBaseConnection, result.getConnection());
+    }
+
+    private OceanBaseConnection mockOceanBaseConnection(String compatibilityMode) throws SQLException {
+        OceanBaseConnection connection = mock(OceanBaseConnection.class);
+        PreparedStatement statement = mock(PreparedStatement.class);
+        ResultSet resultSet = mock(ResultSet.class);
+        when(connection.prepareStatement("SHOW VARIABLES LIKE 'ob_compatibility_mode'"))
+                .thenReturn(statement);
+        when(statement.executeQuery()).thenReturn(resultSet);
+        when(resultSet.next()).thenReturn(true);
+        when(resultSet.getString(2)).thenReturn(compatibilityMode);
+        return connection;
     }
 
     private void testCreateXAConnectionForDbType(String dbType, String connectionClass, String xaConnectionClass) {

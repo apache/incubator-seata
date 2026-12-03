@@ -49,6 +49,7 @@ public class JdbcUtilsTest {
     private static final String ORACLE_URL = "jdbc:oracle:thin:@localhost:1521:orcl";
     private static final String POSTGRESQL_URL = "jdbc:postgresql://localhost:5432/test";
     private static final String H2_URL = "jdbc:h2:mem:test";
+    private static final String OCEANBASE_URL = "jdbc:oceanbase://localhost:2881/test";
 
     private MockedStatic<DefaultResourceManager> mockedResourceManager;
     private DefaultResourceManager resourceManager;
@@ -128,6 +129,21 @@ public class JdbcUtilsTest {
         String urlWithMultiple = "jdbc:mysql://localhost:3306/test?param1=value1?param2=value2";
         String resourceId = JdbcUtils.buildResourceId(urlWithMultiple);
         assertEquals(MYSQL_URL, resourceId, "Should remove from first question mark");
+    }
+
+    @Test
+    public void testBuildOceanBaseResourceIdIncludesTenantIdentity() {
+        String resourceId =
+                JdbcUtils.buildResourceId(OCEANBASE_URL + "?useSSL=false", "oceanbase", "app_user@app_tenant#cluster");
+
+        assertEquals(OCEANBASE_URL + "/app_user@app_tenant#cluster", resourceId);
+    }
+
+    @Test
+    public void testBuildNonOceanBaseResourceIdDoesNotIncludeUserName() {
+        String resourceId = JdbcUtils.buildResourceId(MYSQL_URL_WITH_PARAMS, "mysql", "app_user");
+
+        assertEquals(MYSQL_URL, resourceId);
     }
 
     @Test

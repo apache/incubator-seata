@@ -99,6 +99,26 @@ class OceanBaseTableMetaCacheBehaviorTest {
     }
 
     @Test
+    void doesNotTreatUniqueIndexContainingExtraColumnsAsPrimaryKey() throws Exception {
+        DatabaseMetaData metadata = mock(DatabaseMetaData.class);
+        ResultSet columns = rows(row("COLUMN_NAME", "ID"), row("COLUMN_NAME", "OTHER"));
+        ResultSet indexes = rows(
+                row("INDEX_NAME", "UNIQUE_SUPERSET", "COLUMN_NAME", "ID", "NON_UNIQUE", false),
+                row("INDEX_NAME", "UNIQUE_SUPERSET", "COLUMN_NAME", "OTHER", "NON_UNIQUE", false));
+        ResultSet primary = rows(row("PK_NAME", "SYS_PK", "COLUMN_NAME", "ID"));
+        when(metadata.getColumns(anyString(), anyString(), anyString(), anyString()))
+                .thenReturn(columns);
+        when(metadata.getIndexInfo(isNull(), anyString(), anyString(), eq(false), eq(true)))
+                .thenReturn(indexes);
+        when(metadata.getPrimaryKeys(isNull(), anyString(), anyString())).thenReturn(primary);
+
+        TableMeta result = cache.resultSetMetaToSchema(metadata, "app.orders");
+
+        assertEquals(
+                IndexType.UNIQUE, result.getAllIndexes().get("UNIQUE_SUPERSET").getIndextype());
+    }
+
+    @Test
     void duplicateColumnsAndMissingIndexesCloseAllResultSets() throws Exception {
         DatabaseMetaData metadata = mock(DatabaseMetaData.class);
         ResultSet columns = rows(row("COLUMN_NAME", "ID"), row("COLUMN_NAME", "ID"));

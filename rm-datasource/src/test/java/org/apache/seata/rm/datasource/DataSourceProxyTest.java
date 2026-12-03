@@ -33,6 +33,9 @@ import org.mockito.Mockito;
 import javax.sql.DataSource;
 import java.lang.reflect.Field;
 import java.sql.Connection;
+import java.sql.DatabaseMetaData;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -89,6 +92,65 @@ public class DataSourceProxyTest {
         undoLogManagerFactoryMockedStatic.close();
 
         assertThat(throwable).hasMessageContaining("table not exist");
+    }
+
+    @Test
+    public void testOceanBaseCompatibilityModeRouting() throws SQLException {
+        DataSourceProxy mysqlProxy = createOceanBaseDataSourceProxy("MYSQL");
+        Assertions.assertEquals(org.apache.seata.sqlparser.util.JdbcConstants.MYSQL, mysqlProxy.getDbType());
+        Assertions.assertEquals(
+                "jdbc:oceanbase://example.invalid:2881/test/test_user@test_tenant", mysqlProxy.getResourceId());
+
+        DataSourceProxy oracleProxy = createOceanBaseDataSourceProxy("ORACLE");
+        Assertions.assertEquals(org.apache.seata.sqlparser.util.JdbcConstants.OCEANBASE, oracleProxy.getDbType());
+        Assertions.assertEquals(
+                "jdbc:oceanbase://example.invalid:2881/test/test_user@test_tenant", oracleProxy.getResourceId());
+    }
+
+    @Test
+    public void testUnsupportedOceanBaseCompatibilityModeFailsFast() {
+        IllegalStateException exception = Assertions.assertThrows(
+                IllegalStateException.class, () -> createOceanBaseDataSourceProxy("POSTGRESQL"));
+
+        assertThat(exception).hasRootCauseMessage("Unsupported OceanBase compatibility mode: POSTGRESQL");
+    }
+
+    private DataSourceProxy createOceanBaseDataSourceProxy(String compatibilityMode) throws SQLException {
+        DataSource dataSource = mock(DataSource.class);
+        Connection connection = mock(Connection.class);
+        DatabaseMetaData metaData = mock(DatabaseMetaData.class);
+        PreparedStatement modeStatement = mock(PreparedStatement.class);
+        PreparedStatement variablesStatement = mock(PreparedStatement.class);
+        ResultSet modeResult = mock(ResultSet.class);
+        ResultSet variablesResult = mock(ResultSet.class);
+
+        when(dataSource.getConnection()).thenReturn(connection);
+        when(connection.getMetaData()).thenReturn(metaData);
+        when(metaData.getURL()).thenReturn("jdbc:oceanbase://example.invalid:2881/test?useSSL=false");
+        when(metaData.getUserName()).thenReturn("test_user@test_tenant");
+        when(connection.prepareStatement("SHOW VARIABLES LIKE 'ob_compatibility_mode'"))
+                .thenReturn(modeStatement);
+        when(modeStatement.executeQuery()).thenReturn(modeResult);
+        when(modeResult.next()).thenReturn(true);
+        when(modeResult.getString(2)).thenReturn(compatibilityMode);
+        when(connection.prepareStatement("SHOW VARIABLES")).thenReturn(variablesStatement);
+        when(variablesStatement.executeQuery()).thenReturn(variablesResult);
+        when(variablesResult.next()).thenReturn(false);
+
+        MySQLUndoLogManager undoLogManager = mock(MySQLUndoLogManager.class);
+        when(undoLogManager.hasUndoLogTable(connection)).thenReturn(true);
+        DefaultResourceManager resourceManager = mock(DefaultResourceManager.class);
+        try (MockedStatic<UndoLogManagerFactory> undoFactory = Mockito.mockStatic(UndoLogManagerFactory.class);
+                MockedStatic<DefaultResourceManager> resourceManagerFactory =
+                        Mockito.mockStatic(DefaultResourceManager.class);
+                MockedStatic<TableMetaCacheFactory> tableMetaFactory =
+                        Mockito.mockStatic(TableMetaCacheFactory.class)) {
+            undoFactory
+                    .when(() -> UndoLogManagerFactory.getUndoLogManager(anyString()))
+                    .thenReturn(undoLogManager);
+            resourceManagerFactory.when(DefaultResourceManager::get).thenReturn(resourceManager);
+            return new DataSourceProxy(dataSource);
+        }
     }
 
     @Test
@@ -158,6 +220,20 @@ public class DataSourceProxyTest {
                     "dbType=" + dbTypeField.get(proxy));
 
             jdbcUrlField.set(proxy, jdbcUrl);
+        }
+
+        // case: dbType = oceanbase
+        {
+            resourceIdField.set(proxy, null);
+            dbTypeField.set(proxy, org.apache.seata.sqlparser.util.JdbcConstants.OCEANBASE);
+            jdbcUrlField.set(proxy, "jdbc:oceanbase://example.invalid:2881/seata?useSSL=false");
+            userNameField.set(proxy, "test_user@test_tenant#test_cluster");
+            Assertions.assertEquals(
+                    "jdbc:oceanbase://example.invalid:2881/seata/test_user@test_tenant#test_cluster",
+                    proxy.getResourceId(),
+                    "dbType=" + dbTypeField.get(proxy));
+            jdbcUrlField.set(proxy, jdbcUrl);
+            userNameField.set(proxy, username);
         }
 
         // case: dbType = dm

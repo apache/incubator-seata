@@ -16,6 +16,8 @@
  */
 package org.apache.seata.rm.datasource.xa;
 
+import com.oceanbase.jdbc.OceanBaseConnection;
+import com.oceanbase.jdbc.OceanBaseXaResource;
 import org.apache.seata.core.exception.TransactionException;
 import org.apache.seata.core.exception.TransactionExceptionCode;
 import org.apache.seata.core.model.BranchStatus;
@@ -159,6 +161,22 @@ class ConnectionProxyXABehaviorTest {
             assertDoesNotThrow(() -> proxy.rollback());
             proxy.closeForce();
             verify(original, times(2)).close();
+        }
+    }
+
+    @Test
+    void oceanBaseOracleXaResourceUsesLooseCoupling() throws Exception {
+        when(resource.getDbType()).thenReturn("oceanbase");
+        com.oceanbase.jdbc.OceanBaseXaConnection oceanBaseXaConnection =
+                new com.oceanbase.jdbc.OceanBaseXaConnection(new OceanBaseConnection());
+        OceanBaseXaResource oceanBaseXaResource = (OceanBaseXaResource) oceanBaseXaConnection.getXAResource();
+        ConnectionProxyXA oceanBaseProxy = new ConnectionProxyXA(original, oceanBaseXaConnection, resource, xid);
+        oceanBaseProxy.init();
+
+        try (MockedStatic<DefaultResourceManager> managers = mockStatic(DefaultResourceManager.class)) {
+            managers.when(DefaultResourceManager::get).thenReturn(manager);
+            oceanBaseProxy.setAutoCommit(false);
+            assertEquals(SeataXAResource.ORATRANSLOOSE, oceanBaseXaResource.getStartFlag());
         }
     }
 }
