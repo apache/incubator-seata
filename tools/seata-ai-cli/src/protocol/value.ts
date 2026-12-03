@@ -12,6 +12,7 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+import { createHash } from "node:crypto";
 import { CliError } from "./error.js";
 
 export type Json =
@@ -49,6 +50,9 @@ export function canonical(value: Json): string {
   if (typeof value === "number" && !Number.isFinite(value))
     throw new CliError("internal", "contract_violation", "Non-finite number.");
   return JSON.stringify(value);
+}
+export function digest(value: Json): string {
+  return "sha256:" + createHash("sha256").update(canonical(value)).digest("hex");
 }
 /** Parse before conversion: keys are compared after decoding; unsafe integers never round. */
 export function parseJson(
@@ -173,6 +177,14 @@ export function parseJson(
       (Number.isInteger(number) && !Number.isSafeInteger(number))
     )
       return fail("unsafe_integer");
+    if (Number.isInteger(number) && /[.eE]/.test(token)) {
+      const [mantissa, exponent] = token.toLowerCase().split("e");
+      const fraction = mantissa!.split(".")[1] ?? "";
+      const digits = mantissa!.replace(/[-.]/g, "");
+      const scale = fraction.length - Number(exponent ?? 0);
+      if (scale > 0 && /[1-9]/.test(digits.slice(-scale)))
+        return fail("unsafe_integer");
+    }
     return number;
   };
   const result = value(0);
