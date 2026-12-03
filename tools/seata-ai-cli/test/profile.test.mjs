@@ -52,7 +52,7 @@ test("profile selection survives renames; only one writer can use a revision", a
   await run(["profile", "use", "--name", "prod"]);
   const updated = ["profile", "update", "--name", "prod", "--expected-revision", "1", "--patch", '{"name":"prod"}'];
   const results = await Promise.all([run(updated, null), run(updated, null)]);
-  assert.equal(results.filter(r => r.ok).length, 1);
+  assert.equal(results.filter(r => r.ok).length, 1, JSON.stringify(results));
   assert.equal(results.find(r => !r.ok).error.subtype, "state_changed");
   assert.equal((await run(updated, 8)).error.subtype, "state_changed");
   const rename = ["profile", "update", "--name", "prod", "--expected-revision", "2", "--patch", '{"name":"east"}'];

@@ -205,9 +205,12 @@ export class PrivateDirectory {
   }
   checkAuxiliary(): void {
     this.assertCurrent();
-    for (const name of ["state.db-wal", "state.db-shm", "state.db-journal"])
-      if (lstatSync(this.path + "/" + name, { throwIfNoEntry: false }))
-        closeSync(this.file(name, false));
+    for (const name of ["state.db-wal", "state.db-shm", "state.db-journal"]) {
+      const stat = lstatSync(this.path + "/" + name, { throwIfNoEntry: false });
+      if (stat && (!stat.isFile() || stat.uid !== process.getuid?.() ||
+          (stat.mode & 0o077) !== 0 || stat.nlink !== 1))
+        throw new CliError("policy", "store_unsafe", "Unsafe SQLite auxiliary file.");
+    }
   }
   close(): void {
     closeSync(this.fd);
