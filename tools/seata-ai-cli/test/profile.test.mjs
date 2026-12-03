@@ -216,6 +216,25 @@ test("store waits for an exclusive SQLite lock and reports an exhausted lock bud
   } finally { if (db.isOpen) db.close(); }
 });
 
+test("a writer waits across lock retries and updates the profile only once", async t => {
+  const { run, state } = sandbox(t);
+  const { profile } = (await run(["invoke", "--file", fixture])).data;
+  const db = new DatabaseSync(join(state, "state.db"));
+  db.exec("BEGIN IMMEDIATE");
+  const release = setTimeout(() => db.exec("COMMIT"), 6500);
+  try {
+    const result = await run(["profile", "update", "--name", profile.name,
+      "--expected-revision", String(profile.revision), "--patch", '{"name":"renamed"}', "--timeout-ms", "12000"]);
+    assert.equal(result.data.profile.profile_id, profile.profile_id);
+    assert.equal(result.data.profile.revision, profile.revision + 1);
+    const saved = (await run(["profile", "get", "--name", "renamed"])).data.profile;
+    assert.deepEqual(saved, result.data.profile);
+  } finally {
+    clearTimeout(release);
+    db.close();
+  }
+});
+
 test("listing a concurrently renamed selection returns a consistent snapshot", async t => {
   const { run, state } = sandbox(t);
   const { profile } = (await run(["invoke", "--file", fixture])).data;

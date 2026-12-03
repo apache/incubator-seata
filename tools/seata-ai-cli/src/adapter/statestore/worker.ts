@@ -37,6 +37,24 @@ let databaseFd: number | undefined;
 let startupFailure: CliError | undefined;
 let operationDeadline = 0;
 const now = () => new Date().toISOString();
+const lockWait = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
+
+function isLockError(error: unknown): boolean {
+  return error instanceof Error && "errcode" in error && typeof error.errcode === "number" &&
+    [5, 6].includes(error.errcode & 0xff);
+}
+function waitForLock<T>(attempt: () => T): T {
+  for (;;) {
+    try {
+      return attempt();
+    } catch (error) {
+      if (!isLockError(error)) throw error;
+      const remaining = operationDeadline - performance.now();
+      if (remaining > 0) Atomics.wait(lockWait, 0, 0, Math.min(25, remaining));
+      if (performance.now() >= operationDeadline) throw error;
+    }
+  }
+}
 function database(): DatabaseSync {
   if (!db)
     throw new CliError(
@@ -47,9 +65,7 @@ function database(): DatabaseSync {
   return db;
 }
 function row(sql: string, ...args: SQLInputValue[]): Obj | undefined {
-  const result = database()
-    .prepare(sql)
-    .get(...args);
+  const result = waitForLock(() => database().prepare(sql).get(...args));
   if (!result) return undefined;
   const json: Obj = {};
   for (const [k, v] of Object.entries(result)) {
@@ -70,10 +86,11 @@ function run(sql: string, ...args: SQLInputValue[]): void {
 }
 function tx<T>(body: () => T): T {
   budget();
-  database().exec("BEGIN IMMEDIATE");
+  waitForLock(() => database().exec("BEGIN IMMEDIATE"));
   try {
     const result = body();
-    database().exec("COMMIT");
+    budget();
+    waitForLock(() => database().exec("COMMIT"));
     return result;
   } catch (error) {
     try {
@@ -92,25 +109,22 @@ function budget(): void {
       "context_cancelled",
       "StateStore operation deadline expired; inspect durable state.",
     );
-  if (db) db.exec("PRAGMA busy_timeout=" + Math.min(5000, remaining));
 }
 function nextProfileRevision(): number {
-  const revision = row(
+  const revision = database().prepare(
     "UPDATE store_meta SET profile_revision=profile_revision+1 WHERE singleton=1 AND profile_revision<2147483647 RETURNING profile_revision",
-  )?.profile_revision;
+  ).get()?.profile_revision;
   if (typeof revision !== "number")
     throw new CliError("policy", "revision_limit", "Profile revision range exhausted.");
   return revision;
 }
 function schemaFingerprint(): string {
-  return digest(
-    database()
-      .prepare(
-        "SELECT type,name,tbl_name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name",
-      )
-      .all()
-      .map(object),
+  const entries = waitForLock(() =>
+    database().prepare(
+      "SELECT type,name,tbl_name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name",
+    ).all(),
   );
+  return digest(entries.map(object));
 }
 function unrecognizedStore(): CliError {
   return new CliError("policy", "store_unsafe", "Unrecognized or unsupported StateStore.");
@@ -124,8 +138,7 @@ function storeVersion(): 0 | 1 {
   throw unrecognizedStore();
 }
 function storeError(error: unknown): CliError {
-  if (error instanceof Error && "errcode" in error && typeof error.errcode === "number" &&
-      [5, 6].includes(error.errcode & 0xff))
+  if (isLockError(error))
     return new CliError("conflict", "store_busy", "StateStore is busy; another connection holds a lock.");
   return safeError(error);
 }
@@ -135,13 +148,15 @@ function openStore(existing: boolean): void {
   directory = new PrivateDirectory(str(object(workerData).directory), !existing);
   databaseFd = directory.file("state.db", !existing);
   directory.checkAuxiliary();
-  db = new DatabaseSync(directory.path + "/state.db", {
+  const path = directory.path + "/state.db";
+  db = waitForLock(() => new DatabaseSync(path, {
     enableForeignKeyConstraints: true,
     enableDoubleQuotedStringLiterals: false,
     allowExtension: false,
-  });
+  }));
+  db.exec("PRAGMA busy_timeout=0");
   const before = fstatSync(databaseFd),
-    after = statSync(directory.path + "/state.db");
+    after = statSync(path);
   if (before.ino !== after.ino || before.dev !== after.dev)
     throw new CliError(
       "policy",
@@ -195,7 +210,7 @@ function openStore(existing: boolean): void {
   if (row("PRAGMA journal_mode")?.journal_mode !== "wal" &&
       row("PRAGMA journal_mode=WAL")?.journal_mode !== "wal")
     throw new CliError("policy", "store_unsafe", "SQLite WAL mode was not accepted.");
-  db.exec("PRAGMA synchronous=FULL");
+  waitForLock(() => database().exec("PRAGMA synchronous=FULL"));
   if (row("PRAGMA synchronous")?.synchronous !== 2 || row("PRAGMA foreign_keys")?.foreign_keys !== 1)
     throw new CliError("policy", "store_unsafe", "SQLite durability settings were not accepted.");
   directory.checkAuxiliary();
@@ -262,7 +277,7 @@ function op(name: string, args: Obj): Obj {
     case "info":
       return { state_store_id: row("SELECT state_store_id FROM store_meta WHERE singleton=1")?.state_store_id ?? null };
     case "profile.list":
-      return profileList();
+      return waitForLock(profileList);
     case "configForUpdate":
       return { profile: storedProfile(profile(str(args.name))) };
     case "profile.get":
