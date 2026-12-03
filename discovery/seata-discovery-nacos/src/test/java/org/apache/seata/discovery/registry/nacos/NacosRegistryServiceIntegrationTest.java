@@ -16,6 +16,7 @@
  */
 package org.apache.seata.discovery.registry.nacos;
 
+import com.alibaba.nacos.api.naming.NamingService;
 import org.apache.seata.common.util.ReflectionUtil;
 import org.apache.seata.config.ConfigurationFactory;
 import org.junit.jupiter.api.AfterAll;
@@ -27,17 +28,11 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 
-import java.io.BufferedReader;
-import java.io.InputStreamReader;
 import java.lang.reflect.Field;
-import java.net.HttpURLConnection;
 import java.net.InetSocketAddress;
-import java.net.URL;
-import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.concurrent.ConcurrentMap;
 import java.util.function.BooleanSupplier;
-import java.util.stream.Collectors;
 
 /**
  * Integration tests for {@link NacosRegistryServiceImpl} against a real Nacos server.
@@ -60,12 +55,17 @@ public class NacosRegistryServiceIntegrationTest {
 
     private static final String SERVICE_GROUP = "SEATA_GROUP";
 
-    private static final String SERVER_LIST_URL = "http://127.0.0.1:8848/nacos/v1/ns/instance/list?serviceName="
-            + SERVICE_NAME + "&groupName=" + SERVICE_GROUP + "&clusters=" + CLUSTER_NAME;
-
+    // every test uses its own ports so instances left behind by earlier tests
+    // (their client connection is still open) can never affect the assertions
     private static final InetSocketAddress ADDRESS_1 = new InetSocketAddress("127.0.0.1", 8091);
 
     private static final InetSocketAddress ADDRESS_2 = new InetSocketAddress("127.0.0.1", 8092);
+
+    private static final InetSocketAddress ADDRESS_3 = new InetSocketAddress("127.0.0.1", 8093);
+
+    private static final InetSocketAddress ADDRESS_4 = new InetSocketAddress("127.0.0.1", 8094);
+
+    private static final InetSocketAddress ADDRESS_5 = new InetSocketAddress("127.0.0.1", 8095);
 
     private static final long POLL_INTERVAL_MILLIS = 200L;
 
@@ -123,6 +123,7 @@ public class NacosRegistryServiceIntegrationTest {
     @Test
     @Order(1)
     public void testRegisterAndLookup() throws Exception {
+        reconnect();
         registryService.register(ADDRESS_1);
 
         await(
@@ -136,30 +137,51 @@ public class NacosRegistryServiceIntegrationTest {
 
     @Test
     @Order(2)
-    public void testRegisterIsVisibleOnTheServer() throws Exception {
+    public void testLookupReflectsNewlyRegisteredInstance() throws Exception {
+        reconnect();
         registryService.register(ADDRESS_2);
+        registryService.register(ADDRESS_3);
 
+        // register and unregister must use the same client connection: nacos ties ephemeral
+        // instances to the gRPC connection that registered them, so the connection is kept for
+        // the whole test and only reset between tests
         await(
-                () -> serverListContains(ADDRESS_1) && serverListContains(ADDRESS_2),
-                "the server instance list should contain both " + ADDRESS_1 + " and " + ADDRESS_2);
+                () -> {
+                    List<InetSocketAddress> addresses = lookupQuietly();
+                    return addresses != null && addresses.contains(ADDRESS_2) && addresses.contains(ADDRESS_3);
+                },
+                "lookup should return both registered addresses " + ADDRESS_2 + " and " + ADDRESS_3);
     }
 
     @Test
     @Order(3)
-    public void testUnregisterIsVisibleOnTheServer() throws Exception {
-        registryService.unregister(ADDRESS_2);
+    public void testLookupReflectsUnregisteredInstance() throws Exception {
+        reconnect();
+        registryService.register(ADDRESS_4);
+        registryService.register(ADDRESS_5);
+        registryService.unregister(ADDRESS_5);
 
         await(
-                () -> !serverListContains(ADDRESS_2) && serverListContains(ADDRESS_1),
-                "the server instance list should no longer contain " + ADDRESS_2);
+                () -> {
+                    List<InetSocketAddress> addresses = lookupQuietly();
+                    return addresses != null && addresses.contains(ADDRESS_4) && !addresses.contains(ADDRESS_5);
+                },
+                "lookup should no longer return " + ADDRESS_5 + " after unregistering it");
     }
 
     @Test
     @Order(4)
-    public void testUnregisterAllInstances() throws Exception {
+    public void testLookupEmptyAfterAllInstancesUnregistered() throws Exception {
+        reconnect();
+        registryService.register(ADDRESS_1);
         registryService.unregister(ADDRESS_1);
 
-        await(() -> !serverListContains(ADDRESS_1), "the server instance list should no longer contain " + ADDRESS_1);
+        await(
+                () -> {
+                    List<InetSocketAddress> addresses = lookupQuietly();
+                    return addresses != null && addresses.isEmpty();
+                },
+                "lookup should return an empty list once every instance is unregistered");
     }
 
     @Test
@@ -179,27 +201,31 @@ public class NacosRegistryServiceIntegrationTest {
     }
 
     /**
-     * Queries the instance list through the server's open API and checks whether it contains
-     * the given address. The instance id format is {@code ip#port#cluster#group@@service}.
+     * Shuts the current NamingService client down and drops it together with the subscription
+     * and address caches, so the next registry call opens a fresh client connection. Each test
+     * reconnects first: it owns its instances (registered and unregistered through one
+     * connection), the server drops the instances of the closed connection, and the test's
+     * first lookup() queries the server directly instead of reading a subscription cache
+     * populated by an earlier test.
      */
-    private static boolean serverListContains(InetSocketAddress address) {
-        HttpURLConnection connection = null;
-        try {
-            connection = (HttpURLConnection) new URL(SERVER_LIST_URL).openConnection();
-            connection.setConnectTimeout(3_000);
-            connection.setReadTimeout(3_000);
-            try (BufferedReader reader =
-                    new BufferedReader(new InputStreamReader(connection.getInputStream(), StandardCharsets.UTF_8))) {
-                String body = reader.lines().collect(Collectors.joining("\n"));
-                return body.contains(address.getAddress().getHostAddress() + "#" + address.getPort() + "#");
-            }
-        } catch (Exception e) {
-            return false;
-        } finally {
-            if (connection != null) {
-                connection.disconnect();
+    private static void reconnect() throws Exception {
+        Object current = getStaticFieldValue("naming");
+        if (current instanceof NamingService) {
+            try {
+                ((NamingService) current).shutDown();
+            } catch (Exception ignore) {
+                // best effort cleanup, the field is dropped anyway
             }
         }
+        setStaticFieldValue("naming", null);
+        staticFieldMap("LISTENER_SERVICE_MAP").clear();
+        staticFieldMap("CLUSTER_ADDRESS_MAP").clear();
+    }
+
+    private static Object getStaticFieldValue(String fieldName) throws Exception {
+        Field field = NacosRegistryServiceImpl.class.getDeclaredField(fieldName);
+        field.setAccessible(true);
+        return field.get(null);
     }
 
     private static void await(BooleanSupplier condition, String message) throws InterruptedException {
