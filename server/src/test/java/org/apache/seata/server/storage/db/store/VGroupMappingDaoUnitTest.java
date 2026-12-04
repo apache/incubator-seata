@@ -60,7 +60,8 @@ class VGroupMappingDaoUnitTest extends BaseSpringBootTest {
         verify(statement).setString(3, "east");
         verify(connection).setAutoCommit(true);
         verify(statement).close();
-        verify(connection).close();
+        // once for the product detection in the constructor and once for the insert
+        verify(connection, times(2)).close();
     }
 
     @Test
@@ -90,6 +91,7 @@ class VGroupMappingDaoUnitTest extends BaseSpringBootTest {
         assertThrows(SeataRuntimeException.class, () -> dao.clearMappingDOByVGroup("g"));
         assertThrows(RuntimeException.class, () -> dao.deleteMappingDOByVGroup("g"));
         assertThrows(SeataRuntimeException.class, dao::queryMappingDO);
-        verify(connection, times(4)).close();
+        // one close from the product detection plus one per failed statement
+        verify(connection, times(5)).close();
     }
 }

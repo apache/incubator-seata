@@ -28,11 +28,13 @@ import org.slf4j.LoggerFactory;
 
 import javax.sql.DataSource;
 import java.sql.Connection;
+import java.sql.DatabaseMetaData;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 import static org.apache.seata.common.ConfigurationKeys.REGISTRY_NAMINGSERVER_CLUSTER;
 import static org.apache.seata.common.ConfigurationKeys.VGROUP_TABLE_NAME;
@@ -41,19 +43,44 @@ import static org.apache.seata.common.NamingServerConstants.DEFAULT_VGROUP_MAPPI
 public class VGroupMappingDataBaseDAO {
     private static final Logger LOGGER = LoggerFactory.getLogger(VGroupMappingDataBaseDAO.class);
 
+    private static final String CLUSTER_COLUMN = "cluster";
+
     protected DataSource vGroupMappingDataSource;
 
     protected final String vMapping;
+
+    protected final String clusterColumn;
 
     protected static final Configuration CONFIG = ConfigurationFactory.getInstance();
 
     public VGroupMappingDataBaseDAO(DataSource vGroupMappingDataSource) {
         this.vGroupMappingDataSource = vGroupMappingDataSource;
         this.vMapping = CONFIG.getConfig(VGROUP_TABLE_NAME, DEFAULT_VGROUP_MAPPING);
+        this.clusterColumn = quoteClusterColumnIfNeeded(vGroupMappingDataSource);
+    }
+
+    /**
+     * CLUSTER is a reserved word on Oracle, so the column has to be referenced with double quotes there,
+     * while on other databases it keeps being referenced unquoted as before.
+     */
+    private static String quoteClusterColumnIfNeeded(DataSource dataSource) {
+        try (Connection connection = dataSource.getConnection()) {
+            DatabaseMetaData metaData = connection.getMetaData();
+            String productName = metaData == null ? null : metaData.getDatabaseProductName();
+            if (productName != null && productName.toLowerCase(Locale.ROOT).contains("oracle")) {
+                return "\"" + CLUSTER_COLUMN + "\"";
+            }
+        } catch (SQLException e) {
+            LOGGER.warn(
+                    "Failed to detect the database product of the vgroup mapping datasource, "
+                            + "the cluster column is referenced without quotes",
+                    e);
+        }
+        return CLUSTER_COLUMN;
     }
 
     public boolean insertMappingDO(MappingDO mappingDO) {
-        String sql = "INSERT INTO " + vMapping + " (vgroup,namespace, cluster) VALUES (?, ?, ?)";
+        String sql = "INSERT INTO " + vMapping + " (vgroup,namespace, " + clusterColumn + ") VALUES (?, ?, ?)";
         Connection conn = null;
         PreparedStatement ps = null;
         try {
@@ -91,7 +118,7 @@ public class VGroupMappingDataBaseDAO {
     }
 
     public boolean deleteMappingDOByVGroup(String vGroup) {
-        String sql = "DELETE FROM " + vMapping + " WHERE vGroup = ? and cluster = ?";
+        String sql = "DELETE FROM " + vMapping + " WHERE vGroup = ? and " + clusterColumn + " = ?";
         Instance instance = Instance.getInstance();
         Connection conn = null;
         PreparedStatement ps = null;
@@ -109,7 +136,8 @@ public class VGroupMappingDataBaseDAO {
     }
 
     public List<MappingDO> queryMappingDO() {
-        String sql = "SELECT vgroup,namespace, cluster FROM " + vMapping + " WHERE cluster = ?";
+        String sql =
+                "SELECT vgroup,namespace, " + clusterColumn + " FROM " + vMapping + " WHERE " + clusterColumn + " = ?";
         Connection conn = null;
         PreparedStatement ps = null;
         ResultSet rs = null;
