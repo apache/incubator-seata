@@ -61,6 +61,10 @@ public class NamingserverRegistryServiceImplRegisterTest {
         System.setProperty("registry.seata.server-addr", "127.0.0.1:8080");
         System.setProperty("registry.seata.username", "seata");
         System.setProperty("registry.seata.password", "seata");
+        // create the shared instance before stopping the background health checker: its
+        // constructor submits to the scheduler, and depending on test-class execution order
+        // this class may be the first one to load the service
+        NamingserverRegistryServiceImpl.getInstance();
         // the background health checker probes the address for real and keeps marking it
         // unhealthy, which would silently skip doRegister() and race with these tests
         Field schedulerField = NamingserverRegistryServiceImpl.class.getDeclaredField("SCHEDULED_THREAD_POOL_EXECUTOR");
