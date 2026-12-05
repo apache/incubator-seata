@@ -16,11 +16,13 @@
  */
 package org.apache.seata.server.lock;
 
+import org.apache.seata.common.exception.StoreException;
 import org.apache.seata.common.loader.EnhancedServiceLoader;
+import org.apache.seata.common.loader.LoadLevel;
+import org.apache.seata.common.loader.Scope;
 import org.apache.seata.common.store.LockMode;
-import org.apache.seata.common.store.StoreMode;
-import org.apache.seata.config.Configuration;
-import org.apache.seata.config.ConfigurationFactory;
+import org.apache.seata.server.storage.file.spi.FileLockStore;
+import org.apache.seata.server.storage.file.spi.FileLockStoreAware;
 import org.apache.seata.server.store.StoreConfig;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -32,7 +34,6 @@ import org.slf4j.LoggerFactory;
 public class LockerManagerFactory {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(LockerManagerFactory.class);
-    private static final Configuration CONFIG = ConfigurationFactory.getInstance();
 
     /**
      * the lock manager
@@ -58,19 +59,83 @@ public class LockerManagerFactory {
     }
 
     public static void init(LockMode lockMode) {
-        if (LOCK_MANAGER == null) {
-            synchronized (LockerManagerFactory.class) {
-                if (LOCK_MANAGER == null) {
-                    if (null == lockMode) {
-                        lockMode = StoreConfig.getLockMode();
-                    }
-                    LOGGER.info("use lock store mode: {}", lockMode.getName());
-                    // if not exist the lock mode, throw exception
-                    if (null != StoreMode.get(lockMode.name())) {
-                        LOCK_MANAGER = EnhancedServiceLoader.load(LockManager.class, lockMode.getName());
-                    }
+        install(lockMode);
+    }
+
+    /** Installs a legacy manager and reports whether this call owns the installation. */
+    public static boolean install(LockMode lockMode) {
+        if (LOCK_MANAGER != null) {
+            return false;
+        }
+        synchronized (LockerManagerFactory.class) {
+            if (LOCK_MANAGER != null) {
+                return false;
+            }
+            if (null == lockMode) {
+                lockMode = StoreConfig.getLockMode();
+            }
+            LOGGER.info("use lock store mode: {}", lockMode.getName());
+            LOCK_MANAGER = EnhancedServiceLoader.load(LockManager.class, lockMode.getName());
+            return true;
+        }
+    }
+
+    public static boolean init(LockMode lockMode, Class<?>[] argumentTypes, Object[] arguments) {
+        if (argumentTypes == null || arguments == null) {
+            throw new IllegalArgumentException("argumentTypes and arguments must not be null");
+        }
+        if (argumentTypes.length != arguments.length) {
+            throw new IllegalArgumentException("argumentTypes and arguments must have the same length");
+        }
+        LockMode resolvedLockMode = lockMode == null ? StoreConfig.getLockMode() : lockMode;
+        if (LOCK_MANAGER != null) {
+            rejectExistingTypedFileManager(resolvedLockMode);
+            return false;
+        }
+        synchronized (LockerManagerFactory.class) {
+            if (LOCK_MANAGER != null) {
+                rejectExistingTypedFileManager(resolvedLockMode);
+                return false;
+            }
+            LOGGER.info("use lock store mode: {}", resolvedLockMode.getName());
+            boolean runtimeBinding = resolvedLockMode == LockMode.FILE
+                    && argumentTypes.length == 1
+                    && argumentTypes[0] == FileLockStore.class;
+            LockManager candidate;
+            try {
+                candidate = EnhancedServiceLoader.load(
+                        LockManager.class, resolvedLockMode.getName(), argumentTypes, arguments);
+            } catch (RuntimeException failure) {
+                if (runtimeBinding) {
+                    throw new StoreException(
+                            failure,
+                            "Non-default FILE engines require a prototype LockManager with "
+                                    + "a FileLockStore constructor and FileLockStoreAware binding; legacy providers remain "
+                                    + "supported by store.file.engine=default");
+                }
+                throw failure;
+            }
+            if (runtimeBinding) {
+                LoadLevel level = candidate.getClass().getAnnotation(LoadLevel.class);
+                if (level == null
+                        || level.scope() != Scope.PROTOTYPE
+                        || !(candidate instanceof FileLockStoreAware)
+                        || ((FileLockStoreAware) candidate).getFileLockStore() != arguments[0]) {
+                    throw new StoreException(
+                            "Cannot install " + candidate.getClass().getName()
+                                    + ": non-default FILE engines require a prototype FileLockStoreAware manager bound "
+                                    + "to the supplied store; cached singleton providers cannot be reused");
                 }
             }
+            LOCK_MANAGER = candidate;
+            return true;
+        }
+    }
+
+    private static void rejectExistingTypedFileManager(LockMode lockMode) {
+        if (LockMode.FILE == lockMode) {
+            throw new StoreException(
+                    "FileMode lock manager is already installed; refusing to replace its FileLockStore binding");
         }
     }
 }
