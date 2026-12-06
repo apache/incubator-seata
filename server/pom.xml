@@ -501,6 +501,8 @@
                         <exclude>**/cluster/raft/RaftServerTest.java</exclude>
                         <exclude>**/cluster/manager/ClusterWatcherManagerTest.java</exclude>
                         <exclude>**/storage/file/store/FileStoreFailureUnitTest.java</exclude>
+                        <exclude>**/coordinator/BranchReportShutdownTest.java</exclude>
+                        <exclude>**/coordinator/InboundRequestShutdownTest.java</exclude>
                     </excludes>
                 </configuration>
                 <executions>
@@ -531,6 +533,8 @@
                             <includes>
                                 <include>**/cluster/manager/ClusterWatcherManagerTest.java</include>
                                 <include>**/storage/file/store/FileStoreFailureUnitTest.java</include>
+                                <include>**/coordinator/BranchReportShutdownTest.java</include>
+                                <include>**/coordinator/InboundRequestShutdownTest.java</include>
                             </includes>
                         </configuration>
                     </execution>

@@ -33,18 +33,13 @@ import org.apache.seata.core.rpc.netty.NettyPoolKey;
 import org.apache.seata.core.rpc.netty.NettyRemotingServer;
 import org.apache.seata.core.rpc.processor.Pair;
 import org.apache.seata.core.rpc.processor.RemotingProcessor;
-import org.apache.seata.server.BaseSpringBootTest;
-import org.apache.seata.server.Server;
 import org.junit.jupiter.api.Test;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.test.util.ReflectionTestUtils;
 
-import java.net.ConnectException;
 import java.net.InetSocketAddress;
-import java.net.Socket;
-import java.net.SocketException;
 import java.util.Map;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -59,14 +54,11 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-class InboundRequestShutdownTest extends BaseSpringBootTest {
-    @Autowired
-    private Server server;
+class InboundRequestShutdownTest extends TcShutdownTestSupport {
 
     @Test
     void drainsActiveAndQueuedTransactionsBeforeClosingStoreAndConnections() throws Exception {
-        NettyRemotingServer transport =
-                (NettyRemotingServer) ReflectionTestUtils.getField(DefaultCoordinator.getInstance(), "remotingServer");
+        NettyRemotingServer transport = transport();
         ThreadPoolExecutor pool = (ThreadPoolExecutor) ReflectionTestUtils.getField(transport, "messageExecutor");
         @SuppressWarnings("unchecked")
         Map<Integer, Pair<RemotingProcessor, ExecutorService>> processors =
@@ -76,13 +68,13 @@ class InboundRequestShutdownTest extends BaseSpringBootTest {
                 processors.get((int) MessageType.TYPE_GLOBAL_STATUS).getFirst();
         pool.setCorePoolSize(1);
         pool.setMaximumPoolSize(1);
-        CountDownLatch entered = new CountDownLatch(1);
+        CompletableFuture<Channel> accepted = new CompletableFuture<>();
         CountDownLatch release = new CountDownLatch(1);
         AtomicInteger handled = new AtomicInteger();
         transport.registerProcessor(
                 MessageType.TYPE_GLOBAL_STATUS,
                 (ctx, request) -> {
-                    entered.countDown();
+                    accepted.complete(ctx.channel());
                     assertTrue(release.await(30, TimeUnit.SECONDS));
                     handled.incrementAndGet();
                     processor.process(ctx, request);
@@ -114,15 +106,14 @@ class InboundRequestShutdownTest extends BaseSpringBootTest {
             GlobalStatusRequest request = new GlobalStatusRequest();
             request.setXid("127.0.0.1:8091:12345");
             send(tm, 2, request);
-            assertTrue(entered.await(10, TimeUnit.SECONDS));
+            Channel registeredTm = accepted.get(10, TimeUnit.SECONDS);
             send(tm, 3, request);
             // A heartbeat on the same connection is dispatched inline, after the second request enters the queue.
             send(tm, 4, HeartbeatMessage.PING);
             assertEquals(4, take(responses).getId());
             assertEquals(1, pool.getQueue().size());
 
-            Future<?> shutdown = closer.submit(server::destroy);
-            awaitListenerClosed(address);
+            Future<?> shutdown = shutdownWithAcceptedChannel(closer, registeredTm);
             send(tm, 5, request);
             send(tm, 6, HeartbeatMessage.PING);
             assertEquals(6, take(responses).getId());
@@ -143,21 +134,6 @@ class InboundRequestShutdownTest extends BaseSpringBootTest {
             closer.shutdownNow();
             client.shutdown();
         }
-    }
-
-    private static void awaitListenerClosed(InetSocketAddress address) throws Exception {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-        while (System.nanoTime() < deadline) {
-            try (Socket socket = new Socket()) {
-                socket.connect(address, 2000);
-            } catch (ConnectException closed) {
-                return;
-            } catch (SocketException closing) {
-                // A connection racing the listener close can be reset. Retry until a new connection is refused.
-            }
-            Thread.sleep(10);
-        }
-        throw new AssertionError("TC still accepts new connections");
     }
 
     private static RpcMessage take(BlockingQueue<RpcMessage> responses) throws InterruptedException {

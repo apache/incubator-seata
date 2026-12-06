@@ -20,7 +20,6 @@ import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.SimpleChannelInboundHandler;
 import org.apache.seata.common.Constants;
-import org.apache.seata.common.XID;
 import org.apache.seata.core.model.BranchStatus;
 import org.apache.seata.core.model.BranchType;
 import org.apache.seata.core.model.GlobalStatus;
@@ -42,20 +41,14 @@ import org.apache.seata.core.protocol.transaction.GlobalBeginRequest;
 import org.apache.seata.core.protocol.transaction.GlobalBeginResponse;
 import org.apache.seata.core.protocol.transaction.GlobalRollbackRequest;
 import org.apache.seata.core.protocol.transaction.GlobalRollbackResponse;
+import org.apache.seata.core.rpc.netty.ChannelManager;
 import org.apache.seata.core.rpc.netty.NettyClientBootstrap;
 import org.apache.seata.core.rpc.netty.NettyClientConfig;
 import org.apache.seata.core.rpc.netty.NettyPoolKey.TransactionRole;
-import org.apache.seata.server.BaseSpringBootTest;
-import org.apache.seata.server.Server;
 import org.apache.seata.server.session.SessionHolder;
 import org.junit.jupiter.api.Test;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.test.context.TestPropertySource;
 
-import java.net.ConnectException;
 import java.net.InetSocketAddress;
-import java.net.Socket;
-import java.net.SocketException;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -68,19 +61,16 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assertions.fail;
 
-@TestPropertySource(properties = "seata.metrics.enabled=false")
-class BranchReportShutdownTest extends BaseSpringBootTest {
-    @Autowired
-    private Server server;
+class BranchReportShutdownTest extends TcShutdownTestSupport {
 
     @Test
     void acceptsBranchReportNeededToCompleteAnInFlightRollback() throws Exception {
         String app = "saga-shutdown";
         String group = "shutdown-test";
         String resource = app + "#" + group;
-        InetSocketAddress address = new InetSocketAddress("127.0.0.1", XID.getPort());
+        InetSocketAddress address =
+                new InetSocketAddress("127.0.0.1", transport().getListenPort());
         ExecutorService closer = Executors.newSingleThreadExecutor();
         try (Peer tm = new Peer(address, TransactionRole.TMROLE);
                 Peer rm = new Peer(address, TransactionRole.RMROLE)) {
@@ -114,8 +104,9 @@ class BranchReportShutdownTest extends BaseSpringBootTest {
             tm.request(5, rollback);
             RpcMessage pending = rm.take();
             BranchRollbackRequest pendingRollback = assertInstanceOf(BranchRollbackRequest.class, pending.getBody());
-            Future<?> shutdown = closer.submit(server::destroy);
-            awaitListenerClosed(address);
+            Channel registeredRm = ChannelManager.getRmChannels().get(resource);
+            assertNotNull(registeredRm);
+            Future<?> shutdown = shutdownWithAcceptedChannel(closer, registeredRm);
 
             // A Saga RM can report the compensated state before returning the phase-two response.
             BranchReportRequest report = new BranchReportRequest();
@@ -153,21 +144,6 @@ class BranchReportShutdownTest extends BaseSpringBootTest {
         } finally {
             closer.shutdownNow();
         }
-    }
-
-    private static void awaitListenerClosed(InetSocketAddress address) throws Exception {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-        while (System.nanoTime() < deadline) {
-            try (Socket socket = new Socket()) {
-                socket.connect(address, 1000);
-            } catch (ConnectException expected) {
-                return;
-            } catch (SocketException resetDuringClose) {
-                // A pending TCP handshake can be reset before a new connection is refused.
-            }
-            Thread.sleep(10);
-        }
-        fail("TC listener remained open during shutdown");
     }
 
     private static class Peer implements AutoCloseable {
