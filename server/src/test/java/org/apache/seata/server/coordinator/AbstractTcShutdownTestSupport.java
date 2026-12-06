@@ -35,7 +35,7 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-abstract class TcShutdownTestSupport extends BaseSpringBootTest {
+abstract class AbstractTcShutdownTestSupport extends BaseSpringBootTest {
 
     @Autowired
     private Server server;

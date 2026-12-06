@@ -54,7 +54,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-class InboundRequestShutdownTest extends TcShutdownTestSupport {
+class InboundRequestShutdownTest extends AbstractTcShutdownTestSupport {
 
     @Test
     void drainsActiveAndQueuedTransactionsBeforeClosingStoreAndConnections() throws Exception {
