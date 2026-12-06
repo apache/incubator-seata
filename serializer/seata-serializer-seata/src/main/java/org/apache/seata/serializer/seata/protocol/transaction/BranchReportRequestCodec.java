@@ -17,6 +17,7 @@
 package org.apache.seata.serializer.seata.protocol.transaction;
 
 import io.netty.buffer.ByteBuf;
+import org.apache.seata.common.util.BufferUtils;
 import org.apache.seata.core.model.BranchStatus;
 import org.apache.seata.core.model.BranchType;
 import org.apache.seata.core.protocol.transaction.BranchReportRequest;
@@ -88,24 +89,21 @@ public class BranchReportRequestCodec extends AbstractTransactionRequestToTCCode
         BranchReportRequest branchReportRequest = (BranchReportRequest) t;
 
         short xidLen = in.getShort();
-        if (xidLen > 0) {
-            byte[] bs = new byte[xidLen];
-            in.get(bs);
+        if (xidLen != 0) {
+            byte[] bs = BufferUtils.readBytes(in, xidLen);
             branchReportRequest.setXid(new String(bs, UTF8));
         }
         branchReportRequest.setBranchId(in.getLong());
         branchReportRequest.setStatus(BranchStatus.get(in.get()));
         short len = in.getShort();
-        if (len > 0) {
-            byte[] bs = new byte[len];
-            in.get(bs);
+        if (len != 0) {
+            byte[] bs = BufferUtils.readBytes(in, len);
             branchReportRequest.setResourceId(new String(bs, UTF8));
         }
 
         int iLen = in.getInt();
-        if (iLen > 0) {
-            byte[] bs = new byte[iLen];
-            in.get(bs);
+        if (iLen != 0) {
+            byte[] bs = BufferUtils.readBytes(in, iLen);
             branchReportRequest.setApplicationData(new String(bs, UTF8));
         }
         branchReportRequest.setBranchType(BranchType.get(in.get()));

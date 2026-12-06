@@ -32,6 +32,7 @@ import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.verify;
 
 public class GrpcDecoderTest {
@@ -79,6 +80,14 @@ public class GrpcDecoderTest {
         ArgumentCaptor<Object> captor = ArgumentCaptor.forClass(Object.class);
         verify(ctx).fireChannelRead(captor.capture());
         verifyRpcMessage((RpcMessage) captor.getValue());
+    }
+
+    @Test
+    public void testIncompleteMessageLength() {
+        ByteBuf content = Unpooled.buffer().writeByte(0).writeInt(3).writeByte(1);
+        Http2DataFrame frame = new DefaultHttp2DataFrame(content, true);
+        assertThrows(IllegalArgumentException.class, () -> grpcDecoder.onDataRead(ctx, frame));
+        assertEquals(0, frame.refCnt());
     }
 
     @Test
