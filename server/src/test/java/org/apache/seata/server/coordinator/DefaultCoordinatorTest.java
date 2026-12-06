@@ -136,6 +136,14 @@ public class DefaultCoordinatorTest extends BaseSpringBootTest {
     }
 
     @Test
+    public void constructingAnotherCoordinatorKeepsTheOriginalProviders() {
+        AbstractCore original = core.getCore(BranchType.SAGA);
+        DefaultCore other = new DefaultCore(new MockServerMessageSender());
+        Assertions.assertNotSame(original, other.getCore(BranchType.SAGA));
+        Assertions.assertSame(original, core.getCore(BranchType.SAGA));
+    }
+
+    @Test
     public void branchCommit() throws TransactionException {
         BranchStatus result = null;
         String xid = null;

@@ -81,14 +81,6 @@ public class DefaultCoreTest extends BaseSpringBootTest {
         core = new DefaultCore(remotingServer);
     }
 
-    @Test
-    public void constructingAnotherCoordinatorKeepsTheOriginalProviders() {
-        AbstractCore original = core.getCore(BranchType.SAGA);
-        DefaultCore other = new DefaultCore(new DefaultCoordinatorTest.MockServerMessageSender());
-        Assertions.assertNotSame(original, other.getCore(BranchType.SAGA));
-        Assertions.assertSame(original, core.getCore(BranchType.SAGA));
-    }
-
     /**
      * Destroy session manager.
      */
