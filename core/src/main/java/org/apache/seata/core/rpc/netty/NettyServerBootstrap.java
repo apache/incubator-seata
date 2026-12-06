@@ -16,6 +16,7 @@
  */
 package org.apache.seata.core.rpc.netty;
 
+import com.google.common.util.concurrent.Uninterruptibles;
 import io.netty.bootstrap.ServerBootstrap;
 import io.netty.buffer.PooledByteBufAllocator;
 import io.netty.channel.Channel;
@@ -66,6 +67,7 @@ public class NettyServerBootstrap implements RemotingBootstrap {
     private final NettyServerConfig nettyServerConfig;
     private ChannelHandler[] channelHandlers;
     private int listenPort;
+    private volatile Channel listeningChannel;
     private final AtomicBoolean initialized = new AtomicBoolean(false);
 
     public NettyServerBootstrap(NettyServerConfig nettyServerConfig) {
@@ -204,7 +206,7 @@ public class NettyServerBootstrap implements RemotingBootstrap {
                 });
 
         try {
-            this.serverBootstrap.bind(port).sync();
+            listeningChannel = this.serverBootstrap.bind(port).sync().channel();
             LOGGER.info("Server started, service listen port: {}", getListenPort());
             Instance instance = Instance.getInstance();
             // Lines 177-180 are just for compatibility with test cases
@@ -222,25 +224,39 @@ public class NettyServerBootstrap implements RemotingBootstrap {
         }
     }
 
+    synchronized void stopAcceptingConnections() {
+        if (listeningChannel == null) {
+            return;
+        }
+        // Closing the listening socket leaves the accepted RM/TM channels and their event loops running.
+        listeningChannel.close().syncUninterruptibly();
+        listeningChannel = null;
+    }
+
     @Override
     public void shutdown() {
+        stopAcceptingConnections();
         try {
             if (LOGGER.isInfoEnabled()) {
                 LOGGER.info("Shutting server down, the listen port: {}", getListenPort());
             }
-            if (initialized.get()) {
+            if (initialized.getAndSet(false)) {
                 for (RegistryService registryService : MultiRegistryFactory.getInstances()) {
-                    registryService.unregister(Instance.getInstance());
-                    registryService.close();
+                    try {
+                        registryService.unregister(Instance.getInstance());
+                    } finally {
+                        registryService.close();
+                    }
                 }
                 // wait a few seconds for server transport
-                TimeUnit.SECONDS.sleep(nettyServerConfig.getServerShutdownWaitTime());
+                Uninterruptibles.sleepUninterruptibly(nettyServerConfig.getServerShutdownWaitTime(), TimeUnit.SECONDS);
             }
 
-            this.eventLoopGroupBoss.shutdownGracefully();
-            this.eventLoopGroupWorker.shutdownGracefully();
         } catch (Exception exx) {
             LOGGER.error("shutdown execute error: {}", exx.getMessage(), exx);
+        } finally {
+            this.eventLoopGroupBoss.shutdownGracefully();
+            this.eventLoopGroupWorker.shutdownGracefully();
         }
     }
 }

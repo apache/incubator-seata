@@ -821,8 +821,10 @@ public class DefaultCoordinator extends AbstractTCInboundHandler implements Tran
         asyncCommitting.shutdown();
         timeoutCheck.shutdown();
         undoLogDelete.shutdown();
-        if (branchRemoveExecutor != null) {
-            branchRemoveExecutor.shutdown();
+        NettyRemotingServer nettyServer =
+                remotingServer instanceof NettyRemotingServer ? (NettyRemotingServer) remotingServer : null;
+        if (nettyServer != null) {
+            nettyServer.stopAcceptingRequests();
         }
         try {
             retryRollbacking.awaitTermination(TIMED_TASK_SHUTDOWN_MAX_WAIT_MILLS, TimeUnit.MILLISECONDS);
@@ -830,15 +832,24 @@ public class DefaultCoordinator extends AbstractTCInboundHandler implements Tran
             asyncCommitting.awaitTermination(TIMED_TASK_SHUTDOWN_MAX_WAIT_MILLS, TimeUnit.MILLISECONDS);
             timeoutCheck.awaitTermination(TIMED_TASK_SHUTDOWN_MAX_WAIT_MILLS, TimeUnit.MILLISECONDS);
             undoLogDelete.awaitTermination(TIMED_TASK_SHUTDOWN_MAX_WAIT_MILLS, TimeUnit.MILLISECONDS);
-            if (branchRemoveExecutor != null) {
-                branchRemoveExecutor.awaitTermination(TIMED_TASK_SHUTDOWN_MAX_WAIT_MILLS, TimeUnit.MILLISECONDS);
-            }
         } catch (InterruptedException ignore) {
 
         }
+        if (nettyServer != null) {
+            nettyServer.drainRequests();
+        }
+        // Accepted transactions can enqueue branch removals until the last handler completes.
+        if (branchRemoveExecutor != null) {
+            branchRemoveExecutor.shutdown();
+            try {
+                branchRemoveExecutor.awaitTermination(TIMED_TASK_SHUTDOWN_MAX_WAIT_MILLS, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException ignore) {
+
+            }
+        }
         // 2. second close netty flow
-        if (remotingServer instanceof NettyRemotingServer) {
-            ((NettyRemotingServer) remotingServer).destroy();
+        if (nettyServer != null) {
+            nettyServer.destroy();
         }
         // 3. third destroy SessionHolder
         SessionHolder.destroy();
