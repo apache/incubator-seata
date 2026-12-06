@@ -19,7 +19,6 @@ package org.apache.seata.server.coordinator;
 import io.netty.channel.Channel;
 import org.apache.seata.common.DefaultValues;
 import org.apache.seata.common.XID;
-import org.apache.seata.common.loader.EnhancedServiceLoader;
 import org.apache.seata.common.store.SessionMode;
 import org.apache.seata.common.util.NetUtil;
 import org.apache.seata.common.util.ReflectionUtil;
@@ -119,12 +118,11 @@ public class DefaultCoordinatorTest extends BaseSpringBootTest {
 
     @BeforeAll
     public static void beforeClass(ApplicationContext context) throws Exception {
-        EnhancedServiceLoader.unload(AbstractCore.class);
         XID.setIpAddress(NetUtil.getLocalIp());
         remotingServer = new MockServerMessageSender();
+        // Replace the coordinator started by Spring before creating the fixture with its own transport.
+        DefaultCoordinator.getInstance().destroy();
         defaultCoordinator = DefaultCoordinator.getInstance(remotingServer);
-        defaultCoordinator.setRemotingServer(remotingServer);
-        core = new DefaultCore(remotingServer);
         // Initialize SessionHolder once for all tests
         SessionHolder.init(SessionMode.FILE);
     }
@@ -269,8 +267,7 @@ public class DefaultCoordinatorTest extends BaseSpringBootTest {
         for (GlobalSession globalSession : globalSessions) {
             globalSession.closeAndClean();
         }
-        // Destroy SessionHolder to clean up static state
-        SessionHolder.destroy();
+        defaultCoordinator.destroy();
     }
 
     @AfterEach
