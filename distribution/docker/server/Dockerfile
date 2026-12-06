@@ -40,6 +40,7 @@ ADD conf/ /seata-server/conf
 ADD target /seata-server/target
 ADD LICENSE /LICENSE
 ADD NOTICE /NOTICE
+ADD licenses/ /licenses/
 
 # set extra environment
 ENV LOADER_PATH="/seata-server/lib"
