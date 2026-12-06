@@ -48,13 +48,15 @@ class SagaCoordinatorRestartTest extends BaseNettyClientTest {
     @Test
     void restartedCoordinatorReceivesSagaRollbackReply() throws Exception {
         ServerInstance original = startServer(getDynamicPort());
-        DefaultCoordinator firstCoordinator = (DefaultCoordinator) original.getServer().getHandler();
+        DefaultCoordinator firstCoordinator =
+                (DefaultCoordinator) original.getServer().getHandler();
         firstCoordinator.destroy();
 
         int port = getDynamicPort();
         configureClient(port);
         ServerInstance restarted = startServer(port);
-        DefaultCoordinator coordinator = (DefaultCoordinator) restarted.getServer().getHandler();
+        DefaultCoordinator coordinator =
+                (DefaultCoordinator) restarted.getServer().getHandler();
         String app = "saga-restart";
         String group = "default_tx_group";
         RmNettyRemotingClient rm = RmNettyRemotingClient.getInstance(app, group);
