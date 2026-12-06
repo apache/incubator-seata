@@ -306,11 +306,11 @@ class NettyClientChannelManager {
         // bind the version to the channel before publishing it, so that whoever reads the channel
         // from channels also sees the version of the server it is actually connected to
         ServerVersionHolder.putServerVersion(channel, version);
+        Version.putChannelVersion(channel, version);
         Channel channelToServer = channels.get(serverAddress);
         if (channelToServer != null && channelToServer.isActive()) {
             return;
         }
-        Version.putChannelVersion(channel, version);
         channels.put(serverAddress, channel);
     }
 

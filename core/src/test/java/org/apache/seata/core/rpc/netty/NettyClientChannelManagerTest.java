@@ -261,6 +261,7 @@ class NettyClientChannelManagerTest {
 
     @Test
     void testRegisterChannelWhenExistingChannelIsActive() {
+        Channel registeredChannel = mockChannelWithAttributes();
         String serverAddress = "127.0.0.1:8091";
         String version = "1.5.0";
 
@@ -269,10 +270,11 @@ class NettyClientChannelManagerTest {
         // Put an active channel first
         channelManager.getChannels().put(serverAddress, newChannel);
 
-        channelManager.registerChannel(serverAddress, channel, version);
+        channelManager.registerChannel(serverAddress, registeredChannel, version);
 
         // Should not replace the active channel
         assertEquals(newChannel, channelManager.getChannels().get(serverAddress));
+        assertEquals(version, Version.getChannelVersion(registeredChannel));
     }
 
     @Test
