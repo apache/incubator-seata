@@ -44,6 +44,7 @@ import java.util.concurrent.ConcurrentMap;
  */
 public class ChannelManager {
 
+    private static final int MAX_CLIENT_VERSION_LENGTH = 128;
     private static final Logger LOGGER = LoggerFactory.getLogger(ChannelManager.class);
     private static final ConcurrentMap<Channel, RpcContext> IDENTIFIED_CHANNELS = new ConcurrentHashMap<>();
 
@@ -138,6 +139,7 @@ public class ChannelManager {
      */
     public static void registerTMChannel(RegisterTMRequest request, Channel channel)
             throws IncompatibleVersionException {
+        validateClientVersion(request.getVersion());
         RpcContext rpcContext = buildChannelHolder(
                 NettyPoolKey.TransactionRole.TMROLE,
                 request.getVersion(),
@@ -163,6 +165,7 @@ public class ChannelManager {
      */
     public static void registerRMChannel(RegisterRMRequest resourceManagerRequest, Channel channel)
             throws IncompatibleVersionException {
+        validateClientVersion(resourceManagerRequest.getVersion());
         Set<String> dbkeySet = dbKeytoSet(resourceManagerRequest.getResourceIds());
         RpcContext rpcContext;
         if (!IDENTIFIED_CHANNELS.containsKey(channel)) {
@@ -191,6 +194,13 @@ public class ChannelManager {
 
             rpcContext.holdInResourceManagerChannels(resourceId, portMap);
             updateChannelsResource(resourceId, clientIp, resourceManagerRequest.getApplicationId());
+        }
+    }
+
+    private static void validateClientVersion(String version) throws IncompatibleVersionException {
+        if (version == null || version.length() > MAX_CLIENT_VERSION_LENGTH) {
+            throw new IncompatibleVersionException(
+                    "Client version must be present and at most " + MAX_CLIENT_VERSION_LENGTH + " characters long");
         }
     }
 

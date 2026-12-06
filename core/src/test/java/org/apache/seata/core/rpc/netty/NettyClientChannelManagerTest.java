@@ -46,6 +46,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 
 import static org.apache.seata.common.DefaultValues.DEFAULT_TX_GROUP;
+import static org.apache.seata.core.rpc.ChannelTestUtils.mockChannelWithAttributes;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -248,11 +249,9 @@ class NettyClientChannelManagerTest {
 
     @Test
     void testRegisterChannelWhenNoExistingChannel() {
+        Channel channel = mockChannelWithAttributes();
         String serverAddress = "127.0.0.1:8091";
         String version = "1.5.0";
-        InetSocketAddress remoteAddress = new InetSocketAddress("127.0.0.1", 8091);
-
-        when(channel.remoteAddress()).thenReturn(remoteAddress);
 
         channelManager.registerChannel(serverAddress, channel, version);
 
@@ -278,12 +277,11 @@ class NettyClientChannelManagerTest {
 
     @Test
     void testRegisterChannelWhenExistingChannelIsInactive() {
+        Channel channel = mockChannelWithAttributes();
         String serverAddress = "127.0.0.1:8091";
         String version = "1.5.0";
-        InetSocketAddress remoteAddress = new InetSocketAddress("127.0.0.1", 8091);
 
         when(newChannel.isActive()).thenReturn(false);
-        when(channel.remoteAddress()).thenReturn(remoteAddress);
 
         // Put an inactive channel first
         channelManager.getChannels().put(serverAddress, newChannel);

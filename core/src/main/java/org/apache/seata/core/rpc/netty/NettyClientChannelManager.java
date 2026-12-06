@@ -310,8 +310,8 @@ class NettyClientChannelManager {
         if (channelToServer != null && channelToServer.isActive()) {
             return;
         }
-        channels.put(serverAddress, channel);
         Version.putChannelVersion(channel, version);
+        channels.put(serverAddress, channel);
     }
 
     /**
