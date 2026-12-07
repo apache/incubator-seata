@@ -104,22 +104,22 @@ public class XAUtils {
 
     private static XAConnection createOceanBaseXAConnection(Connection physicalConnection)
             throws XAException, SQLException {
+        String compatibilityMode;
         try (PreparedStatement statement = physicalConnection.prepareStatement(OCEANBASE_COMPATIBILITY_MODE_SQL);
                 ResultSet resultSet = statement.executeQuery()) {
             if (!resultSet.next()) {
                 throw new SQLException("OceanBase compatibility mode is unavailable");
             }
-            String compatibilityMode = resultSet.getString(2);
-            if (JdbcConstants.MYSQL.equalsIgnoreCase(compatibilityMode)) {
-                return createXAConnection(
-                        physicalConnection, OCEANBASE_MYSQL_XA_CONNECTION_CLASS, JdbcConstants.OCEANBASE);
-            }
-            if (JdbcConstants.ORACLE.equalsIgnoreCase(compatibilityMode)) {
-                return createXAConnection(
-                        physicalConnection, OCEANBASE_ORACLE_XA_CONNECTION_CLASS, JdbcConstants.OCEANBASE_ORACLE);
-            }
-            throw new SQLException("Unsupported OceanBase compatibility mode: " + compatibilityMode);
+            compatibilityMode = resultSet.getString(2);
         }
+        if (JdbcConstants.MYSQL.equalsIgnoreCase(compatibilityMode)) {
+            return createXAConnection(physicalConnection, OCEANBASE_MYSQL_XA_CONNECTION_CLASS, JdbcConstants.OCEANBASE);
+        }
+        if (JdbcConstants.ORACLE.equalsIgnoreCase(compatibilityMode)) {
+            return createXAConnection(
+                    physicalConnection, OCEANBASE_ORACLE_XA_CONNECTION_CLASS, JdbcConstants.OCEANBASE_ORACLE);
+        }
+        throw new SQLException("Unsupported OceanBase compatibility mode: " + compatibilityMode);
     }
 
     private static XAConnection createXAConnection(

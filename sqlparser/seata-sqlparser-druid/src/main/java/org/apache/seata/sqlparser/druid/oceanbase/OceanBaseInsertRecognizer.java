@@ -18,7 +18,6 @@ package org.apache.seata.sqlparser.druid.oceanbase;
 
 import com.alibaba.druid.sql.ast.SQLExpr;
 import com.alibaba.druid.sql.ast.SQLStatement;
-import com.alibaba.druid.sql.ast.expr.SQLBinaryOpExpr;
 import com.alibaba.druid.sql.ast.expr.SQLIdentifierExpr;
 import com.alibaba.druid.sql.ast.expr.SQLMethodInvokeExpr;
 import com.alibaba.druid.sql.ast.expr.SQLNullExpr;
@@ -32,6 +31,7 @@ import com.alibaba.druid.sql.dialect.oracle.visitor.OracleOutputVisitor;
 import org.apache.seata.common.util.CollectionUtils;
 import org.apache.seata.sqlparser.SQLInsertRecognizer;
 import org.apache.seata.sqlparser.SQLType;
+import org.apache.seata.sqlparser.druid.mysql.MySQLInsertRecognizer;
 import org.apache.seata.sqlparser.struct.NotPlaceholderExpr;
 import org.apache.seata.sqlparser.struct.Null;
 import org.apache.seata.sqlparser.struct.SqlMethodExpr;
@@ -157,20 +157,7 @@ public class OceanBaseInsertRecognizer extends BaseOceanBaseRecognizer implement
         if (!(ast instanceof MySqlInsertStatement)) {
             return null;
         }
-        List<SQLExpr> columnSQLExprs = ((MySqlInsertStatement) ast).getDuplicateKeyUpdate();
-        if (columnSQLExprs.isEmpty()) {
-            return null;
-        }
-        List<String> list = new ArrayList<>(columnSQLExprs.size());
-        for (SQLExpr exprLeft : columnSQLExprs) {
-            SQLExpr expr = ((SQLBinaryOpExpr) exprLeft).getLeft();
-            if (expr instanceof SQLIdentifierExpr) {
-                list.add(((SQLIdentifierExpr) expr).getName());
-            } else {
-                wrapSQLParsingException(expr);
-            }
-        }
-        return list;
+        return new MySQLInsertRecognizer(originalSQL, ast).getDuplicateKeyUpdate();
     }
 
     @Override
