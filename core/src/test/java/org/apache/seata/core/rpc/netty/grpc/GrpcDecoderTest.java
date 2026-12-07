@@ -83,6 +83,13 @@ public class GrpcDecoderTest {
     }
 
     @Test
+    public void rejectsIncompleteHeaderAtEndOfStream() {
+        Http2DataFrame frame = new DefaultHttp2DataFrame(Unpooled.wrappedBuffer(new byte[4]), true);
+        assertThrows(IllegalArgumentException.class, () -> grpcDecoder.onDataRead(ctx, frame));
+        assertEquals(0, frame.refCnt());
+    }
+
+    @Test
     public void testIncompleteMessageLength() {
         ByteBuf content = Unpooled.buffer().writeByte(0).writeInt(3).writeByte(1);
         Http2DataFrame frame = new DefaultHttp2DataFrame(content, true);
