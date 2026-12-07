@@ -27,6 +27,7 @@ import org.apache.seata.core.protocol.RegisterTMRequest;
 import org.apache.seata.core.protocol.RegisterTMResponse;
 import org.apache.seata.core.protocol.ResultCode;
 import org.apache.seata.core.protocol.RpcMessage;
+import org.apache.seata.core.protocol.Version;
 import org.apache.seata.core.protocol.transaction.GlobalBeginRequest;
 import org.apache.seata.core.protocol.transaction.GlobalBeginResponse;
 import org.apache.seata.core.rpc.netty.ChannelManager;
@@ -41,6 +42,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 
+import static org.apache.seata.core.rpc.ChannelTestUtils.mockChannelWithAttributes;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -73,7 +75,7 @@ public class DefaultServerMessageListenerImplTest {
         listener.setServerMessageSender(remotingServer);
 
         ctx = mock(ChannelHandlerContext.class);
-        channel = mock(Channel.class);
+        channel = mockChannelWithAttributes();
 
         when(ctx.channel()).thenReturn(channel);
         when(channel.remoteAddress()).thenReturn(new InetSocketAddress("127.0.0.1", 8080));
@@ -257,6 +259,19 @@ public class DefaultServerMessageListenerImplTest {
         RegisterTMResponse response = responseCaptor.getValue();
         assertNotNull(response);
         assertTrue(response.isIdentified(), "TM should be registered successfully");
+    }
+
+    @Test
+    public void rejectedTmRegistrationPreservesChannelVersion() {
+        Version.putChannelVersion(channel, "1.5.0");
+        RegisterTMRequest request = new RegisterTMRequest();
+        request.setVersion("2.7.0");
+        RpcMessage rpcMessage = new RpcMessage();
+        rpcMessage.setBody(request);
+
+        listener.onRegTmMessage(rpcMessage, ctx, mock(RegisterCheckAuthHandler.class));
+
+        assertEquals("1.5.0", Version.getChannelVersion(channel));
     }
 
     @Test
