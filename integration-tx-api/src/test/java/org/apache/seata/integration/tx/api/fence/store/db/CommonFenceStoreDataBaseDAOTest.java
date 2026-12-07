@@ -44,6 +44,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -188,6 +189,50 @@ public class CommonFenceStoreDataBaseDAOTest {
         when(compatibilityModeStatement.executeQuery()).thenReturn(compatibilityModeResultSet);
         when(compatibilityModeResultSet.next()).thenReturn(true);
         when(compatibilityModeResultSet.getString(2)).thenReturn("UNKNOWN");
+
+        assertThrows(DataAccessException.class, () -> dao.queryEndStatusXidsByDate(connection, new Date(1000L), 10));
+    }
+
+    @Test
+    public void testQueryEndStatusXidsByDateRejectsMissingJdbcUrl() throws SQLException {
+        Connection connection = mock(Connection.class);
+        DatabaseMetaData metaData = mock(DatabaseMetaData.class);
+        when(connection.getMetaData()).thenReturn(metaData);
+        when(metaData.getURL()).thenReturn(null);
+
+        assertThrows(DataAccessException.class, () -> dao.queryEndStatusXidsByDate(connection, new Date(1000L), 10));
+    }
+
+    @Test
+    public void testQueryEndStatusXidsByDateUsesNonOracleSqlForOtherDatabases() throws SQLException {
+        Connection connection = mock(Connection.class);
+        DatabaseMetaData metaData = mock(DatabaseMetaData.class);
+        PreparedStatement queryStatement = mock(PreparedStatement.class);
+        ResultSet queryResultSet = mock(ResultSet.class);
+        when(connection.getMetaData()).thenReturn(metaData);
+        when(metaData.getURL()).thenReturn("jdbc:mysql://example.invalid:3306/test");
+        when(connection.prepareStatement(CommonFenceStoreSqls.getQueryEndStatusSQLByDate(
+                        DefaultValues.DEFAULT_COMMON_FENCE_LOG_TABLE_NAME, false)))
+                .thenReturn(queryStatement);
+        when(queryStatement.executeQuery()).thenReturn(queryResultSet);
+        when(queryResultSet.next()).thenReturn(false);
+
+        assertTrue(dao.queryEndStatusXidsByDate(connection, new Date(1000L), 10).isEmpty());
+        verify(connection, never()).prepareStatement("SHOW VARIABLES LIKE 'ob_compatibility_mode'");
+    }
+
+    @Test
+    public void testQueryEndStatusXidsByDateRejectsMissingOceanBaseCompatibilityMode() throws SQLException {
+        Connection connection = mock(Connection.class);
+        DatabaseMetaData metaData = mock(DatabaseMetaData.class);
+        PreparedStatement compatibilityModeStatement = mock(PreparedStatement.class);
+        ResultSet compatibilityModeResultSet = mock(ResultSet.class);
+        when(connection.getMetaData()).thenReturn(metaData);
+        when(metaData.getURL()).thenReturn("jdbc:oceanbase://example.invalid:2881/test");
+        when(connection.prepareStatement("SHOW VARIABLES LIKE 'ob_compatibility_mode'"))
+                .thenReturn(compatibilityModeStatement);
+        when(compatibilityModeStatement.executeQuery()).thenReturn(compatibilityModeResultSet);
+        when(compatibilityModeResultSet.next()).thenReturn(false);
 
         assertThrows(DataAccessException.class, () -> dao.queryEndStatusXidsByDate(connection, new Date(1000L), 10));
     }

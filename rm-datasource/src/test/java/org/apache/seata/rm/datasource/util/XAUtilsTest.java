@@ -114,15 +114,49 @@ public class XAUtilsTest {
         assertSame(oceanBaseConnection, result.getConnection());
     }
 
+    @Test
+    public void testCreateXAConnectionRejectsMissingOceanBaseMode() throws SQLException {
+        when(mockDataSourceResource.getDbType()).thenReturn(OCEANBASE);
+        OceanBaseConnection oceanBaseConnection = mockOceanBaseConnection(null, false);
+
+        assertThrows(SQLException.class, () -> XAUtils.createXAConnection(oceanBaseConnection, mockDataSourceResource));
+    }
+
+    @Test
+    public void testCreateXAConnectionRejectsUnknownOceanBaseMode() throws SQLException {
+        when(mockDataSourceResource.getDbType()).thenReturn(OCEANBASE);
+        OceanBaseConnection oceanBaseConnection = mockOceanBaseConnection("POSTGRESQL");
+
+        assertThrows(SQLException.class, () -> XAUtils.createXAConnection(oceanBaseConnection, mockDataSourceResource));
+    }
+
+    @Test
+    public void testCreateXAConnectionUnwrapsOceanBaseConnection() throws SQLException {
+        when(mockDataSourceResource.getDbType()).thenReturn(OCEANBASE_ORACLE);
+        OceanBaseConnection oceanBaseConnection = new OceanBaseConnection();
+        when(mockConnection.unwrap(OceanBaseConnection.class)).thenReturn(oceanBaseConnection);
+
+        XAConnection result = XAUtils.createXAConnection(mockConnection, mockDataSourceResource);
+
+        assertInstanceOf(OceanBaseXaConnection.class, result);
+        assertSame(oceanBaseConnection, result.getConnection());
+    }
+
     private OceanBaseConnection mockOceanBaseConnection(String compatibilityMode) throws SQLException {
+        return mockOceanBaseConnection(compatibilityMode, true);
+    }
+
+    private OceanBaseConnection mockOceanBaseConnection(String compatibilityMode, boolean hasMode) throws SQLException {
         OceanBaseConnection connection = mock(OceanBaseConnection.class);
         PreparedStatement statement = mock(PreparedStatement.class);
         ResultSet resultSet = mock(ResultSet.class);
         when(connection.prepareStatement("SHOW VARIABLES LIKE 'ob_compatibility_mode'"))
                 .thenReturn(statement);
         when(statement.executeQuery()).thenReturn(resultSet);
-        when(resultSet.next()).thenReturn(true);
-        when(resultSet.getString(2)).thenReturn(compatibilityMode);
+        when(resultSet.next()).thenReturn(hasMode);
+        if (hasMode) {
+            when(resultSet.getString(2)).thenReturn(compatibilityMode);
+        }
         return connection;
     }
 
@@ -183,5 +217,12 @@ public class XAUtilsTest {
         assertThrows(SQLException.class, () -> {
             XAUtils.createXAConnection(wrongConn, mockDataSourceResource);
         });
+    }
+
+    @Test
+    public void testCreateXAConnectionDmRejectsWrongConnectionType() {
+        when(mockDataSourceResource.getDbType()).thenReturn(DM);
+
+        assertThrows(SQLException.class, () -> XAUtils.createXAConnection(mockConnection, mockDataSourceResource));
     }
 }

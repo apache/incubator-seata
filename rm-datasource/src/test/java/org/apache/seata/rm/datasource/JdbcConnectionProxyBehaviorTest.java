@@ -154,6 +154,15 @@ class JdbcConnectionProxyBehaviorTest {
                     ((PreparedStatementProxy) proxy.prepareStatement("insert", Statement.RETURN_GENERATED_KEYS))
                             .getTargetStatement());
             verify(target, never()).prepareStatement("insert", Statement.RETURN_GENERATED_KEYS);
+
+            PreparedStatement fallback = mock(PreparedStatement.class);
+            when(source.getDbType()).thenReturn(JdbcConstants.MYSQL);
+            when(target.prepareStatement("insert", Statement.RETURN_GENERATED_KEYS))
+                    .thenReturn(fallback);
+            assertSame(
+                    fallback,
+                    ((PreparedStatementProxy) proxy.prepareStatement("insert", Statement.RETURN_GENERATED_KEYS))
+                            .getTargetStatement());
         }
     }
 

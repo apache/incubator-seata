@@ -17,7 +17,9 @@
 package org.apache.seata.rm.datasource.xa;
 
 import com.oceanbase.jdbc.OceanBaseConnection;
+import com.oceanbase.jdbc.OceanBaseXaConnection;
 import com.oceanbase.jdbc.jdbc2.optional.JDBC4MysqlXAConnection;
+import org.apache.seata.sqlparser.util.JdbcConstants;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
@@ -52,6 +54,7 @@ public class DataSourceProxyXANativeTest {
         Mockito.when(xaConnection.getConnection()).thenReturn(connection);
         XADataSource xaDataSource = Mockito.mock(XADataSource.class);
         Mockito.when(xaDataSource.getXAConnection()).thenReturn(xaConnection);
+        Mockito.when(xaDataSource.getXAConnection("username", "password")).thenReturn(xaConnection);
 
         DataSourceProxyXANative dataSourceProxyXANative = new DataSourceProxyXANative(xaDataSource);
         Connection connFromDataSourceProxyXANative = dataSourceProxyXANative.getConnection();
@@ -62,6 +65,9 @@ public class DataSourceProxyXANativeTest {
         Assertions.assertSame(xaConnection, xaConnectionFromProxy);
         Connection connectionFromProxy = ((ConnectionProxyXA) connFromDataSourceProxyXANative).getWrappedConnection();
         Assertions.assertSame(connection, connectionFromProxy);
+
+        Connection credentialConnection = dataSourceProxyXANative.getConnection("username", "password");
+        Assertions.assertSame(xaConnection, ((ConnectionProxyXA) credentialConnection).getWrappedXAConnection());
     }
 
     @Test
@@ -89,6 +95,8 @@ public class DataSourceProxyXANativeTest {
         XADataSource xaDataSource = mock(XADataSource.class, withSettings().extraInterfaces(DataSource.class));
         Mockito.when(xaDataSource.getXAConnection()).thenReturn(initializationXAConnection);
         Mockito.when(((DataSource) xaDataSource).getConnection()).thenReturn(connection);
+        Mockito.when(((DataSource) xaDataSource).getConnection("app_user", "password"))
+                .thenReturn(connection);
 
         DataSourceProxyXANative proxy = new DataSourceProxyXANative(xaDataSource);
         ConnectionProxyXA result = (ConnectionProxyXA) proxy.getConnection();
@@ -98,5 +106,35 @@ public class DataSourceProxyXANativeTest {
         Assertions.assertSame(connection, result.getWrappedConnection());
         Mockito.verify(xaDataSource).getXAConnection();
         Mockito.verify((DataSource) xaDataSource).getConnection();
+
+        proxy.setDbType(JdbcConstants.OCEANBASE_ORACLE);
+        ConnectionProxyXA oracleResult = (ConnectionProxyXA) proxy.getConnection("app_user", "password");
+        Assertions.assertInstanceOf(OceanBaseXaConnection.class, oracleResult.getWrappedXAConnection());
+        Assertions.assertSame(connection, oracleResult.getWrappedConnection());
+        Mockito.verify((DataSource) xaDataSource).getConnection("app_user", "password");
+    }
+
+    @Test
+    public void testOceanBaseConnectionFailureClosesPhysicalConnection() throws SQLException {
+        String jdbcUrl = "jdbc:oceanbase://localhost:2881/test";
+        DatabaseMetaData metaData = mock(DatabaseMetaData.class);
+        Mockito.when(metaData.getURL()).thenReturn(jdbcUrl);
+        Mockito.when(metaData.getUserName()).thenReturn("app_user@app_tenant#cluster");
+        OceanBaseConnection initializationConnection = mock(OceanBaseConnection.class);
+        Mockito.when(initializationConnection.getMetaData()).thenReturn(metaData);
+        XAConnection initializationXAConnection = mock(XAConnection.class);
+        Mockito.when(initializationXAConnection.getConnection()).thenReturn(initializationConnection);
+
+        Connection failingConnection = mock(Connection.class);
+        SQLException failure = new SQLException("unwrap failed");
+        Mockito.when(failingConnection.unwrap(Connection.class)).thenThrow(failure);
+        XADataSource xaDataSource = mock(XADataSource.class, withSettings().extraInterfaces(DataSource.class));
+        Mockito.when(xaDataSource.getXAConnection()).thenReturn(initializationXAConnection);
+        Mockito.when(((DataSource) xaDataSource).getConnection()).thenReturn(failingConnection);
+
+        DataSourceProxyXANative proxy = new DataSourceProxyXANative(xaDataSource);
+
+        Assertions.assertSame(failure, Assertions.assertThrows(SQLException.class, proxy::getConnection));
+        Mockito.verify(failingConnection).close();
     }
 }

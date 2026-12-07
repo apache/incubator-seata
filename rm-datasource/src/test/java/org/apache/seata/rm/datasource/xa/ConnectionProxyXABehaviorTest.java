@@ -25,6 +25,7 @@ import org.apache.seata.core.model.BranchType;
 import org.apache.seata.rm.BaseDataSourceResource;
 import org.apache.seata.rm.DefaultResourceManager;
 import org.apache.seata.rm.datasource.util.SeataXAResource;
+import org.apache.seata.sqlparser.util.JdbcConstants;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
@@ -177,6 +178,19 @@ class ConnectionProxyXABehaviorTest {
             managers.when(DefaultResourceManager::get).thenReturn(manager);
             oceanBaseProxy.setAutoCommit(false);
             assertEquals(SeataXAResource.ORATRANSLOOSE, oceanBaseXaResource.getStartFlag());
+        }
+    }
+
+    @Test
+    void oceanBaseOracleDbTypeUsesLooseCoupling() throws Exception {
+        when(resource.getDbType()).thenReturn(JdbcConstants.OCEANBASE_ORACLE);
+        try (MockedStatic<DefaultResourceManager> managers = mockStatic(DefaultResourceManager.class)) {
+            managers.when(DefaultResourceManager::get).thenReturn(manager);
+
+            proxy.setAutoCommit(false);
+
+            verify(xa).start(any(), eq(SeataXAResource.ORATRANSLOOSE));
+            proxy.closeForce();
         }
     }
 }

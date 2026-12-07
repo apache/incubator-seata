@@ -25,6 +25,8 @@ import org.apache.seata.rm.datasource.mock.MockDriver;
 import org.apache.seata.rm.datasource.sql.struct.TableMetaCacheFactory;
 import org.apache.seata.rm.datasource.undo.UndoLogManagerFactory;
 import org.apache.seata.rm.datasource.undo.mysql.MySQLUndoLogManager;
+import org.apache.seata.rm.datasource.util.JdbcUtils;
+import org.apache.seata.sqlparser.util.JdbcConstants;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
@@ -115,7 +117,30 @@ public class DataSourceProxyTest {
         assertThat(exception).hasRootCauseMessage("Unsupported OceanBase compatibility mode: POSTGRESQL");
     }
 
+    @Test
+    public void testMissingOceanBaseCompatibilityModeFailsFast() {
+        IllegalStateException exception =
+                Assertions.assertThrows(IllegalStateException.class, () -> createOceanBaseDataSourceProxy(null, false));
+
+        assertThat(exception).hasRootCauseMessage("OceanBase compatibility mode is unavailable");
+    }
+
+    @Test
+    public void testOracleLikeDbTypesCaptureUserName() throws SQLException {
+        Assertions.assertEquals(
+                "test_user",
+                createDataSourceProxyForDbType(JdbcConstants.ORACLE).getUserName());
+        Assertions.assertEquals(
+                "test_user",
+                createDataSourceProxyForDbType(JdbcConstants.OCEANBASE_ORACLE).getUserName());
+    }
+
     private DataSourceProxy createOceanBaseDataSourceProxy(String compatibilityMode) throws SQLException {
+        return createOceanBaseDataSourceProxy(compatibilityMode, true);
+    }
+
+    private DataSourceProxy createOceanBaseDataSourceProxy(String compatibilityMode, boolean hasCompatibilityMode)
+            throws SQLException {
         DataSource dataSource = mock(DataSource.class);
         Connection connection = mock(Connection.class);
         DatabaseMetaData metaData = mock(DatabaseMetaData.class);
@@ -131,8 +156,10 @@ public class DataSourceProxyTest {
         when(connection.prepareStatement("SHOW VARIABLES LIKE 'ob_compatibility_mode'"))
                 .thenReturn(modeStatement);
         when(modeStatement.executeQuery()).thenReturn(modeResult);
-        when(modeResult.next()).thenReturn(true);
-        when(modeResult.getString(2)).thenReturn(compatibilityMode);
+        when(modeResult.next()).thenReturn(hasCompatibilityMode);
+        if (hasCompatibilityMode) {
+            when(modeResult.getString(2)).thenReturn(compatibilityMode);
+        }
         when(connection.prepareStatement("SHOW VARIABLES")).thenReturn(variablesStatement);
         when(variablesStatement.executeQuery()).thenReturn(variablesResult);
         when(variablesResult.next()).thenReturn(false);
@@ -145,6 +172,33 @@ public class DataSourceProxyTest {
                         Mockito.mockStatic(DefaultResourceManager.class);
                 MockedStatic<TableMetaCacheFactory> tableMetaFactory =
                         Mockito.mockStatic(TableMetaCacheFactory.class)) {
+            undoFactory
+                    .when(() -> UndoLogManagerFactory.getUndoLogManager(anyString()))
+                    .thenReturn(undoLogManager);
+            resourceManagerFactory.when(DefaultResourceManager::get).thenReturn(resourceManager);
+            return new DataSourceProxy(dataSource);
+        }
+    }
+
+    private DataSourceProxy createDataSourceProxyForDbType(String dbType) throws SQLException {
+        String jdbcUrl = "jdbc:mock://example.invalid/test";
+        DataSource dataSource = mock(DataSource.class);
+        Connection connection = mock(Connection.class);
+        DatabaseMetaData metaData = mock(DatabaseMetaData.class);
+        when(dataSource.getConnection()).thenReturn(connection);
+        when(connection.getMetaData()).thenReturn(metaData);
+        when(metaData.getURL()).thenReturn(jdbcUrl);
+        when(metaData.getUserName()).thenReturn("test_user");
+        MySQLUndoLogManager undoLogManager = mock(MySQLUndoLogManager.class);
+        when(undoLogManager.hasUndoLogTable(connection)).thenReturn(true);
+        DefaultResourceManager resourceManager = mock(DefaultResourceManager.class);
+        try (MockedStatic<JdbcUtils> jdbcUtils = Mockito.mockStatic(JdbcUtils.class);
+                MockedStatic<UndoLogManagerFactory> undoFactory = Mockito.mockStatic(UndoLogManagerFactory.class);
+                MockedStatic<DefaultResourceManager> resourceManagerFactory =
+                        Mockito.mockStatic(DefaultResourceManager.class);
+                MockedStatic<TableMetaCacheFactory> tableMetaFactory =
+                        Mockito.mockStatic(TableMetaCacheFactory.class)) {
+            jdbcUtils.when(() -> JdbcUtils.getDbType(jdbcUrl)).thenReturn(dbType);
             undoFactory
                     .when(() -> UndoLogManagerFactory.getUndoLogManager(anyString()))
                     .thenReturn(undoLogManager);

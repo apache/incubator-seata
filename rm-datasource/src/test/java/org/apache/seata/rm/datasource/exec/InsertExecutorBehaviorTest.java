@@ -27,6 +27,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.sql.Connection;
 import java.sql.ResultSet;
@@ -127,6 +128,55 @@ class InsertExecutorBehaviorTest {
         when(keys.getObject(1)).thenReturn(13);
 
         assertEquals(Collections.singletonList(13), executor.getGeneratedKeys("ID"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"ID", "`ID`", "[ID]", "I"})
+    void generatedKeysSupportUnqualifiedAndQuotedColumnLabels(String columnLabel) throws Exception {
+        String pkColumn = "I".equals(columnLabel) ? "I" : "ID";
+        ResultSet keys = mock(ResultSet.class);
+        ResultSetMetaData metadata = mock(ResultSetMetaData.class);
+        when(statement.getGeneratedKeys()).thenReturn(keys);
+        when(keys.next()).thenReturn(true, false);
+        when(keys.getObject(pkColumn)).thenThrow(new SQLException("invalid column name"));
+        when(keys.getMetaData()).thenReturn(metadata);
+        when(metadata.getColumnCount()).thenReturn(1);
+        when(metadata.getColumnLabel(1)).thenReturn(columnLabel);
+        when(keys.getObject(1)).thenReturn(14);
+
+        assertEquals(Collections.singletonList(14), executor.getGeneratedKeys(pkColumn));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"\"ID]", "`ID]", "[ID\""})
+    void generatedKeysKeepMismatchedIdentifierDelimiters(String columnLabel) throws Exception {
+        ResultSet keys = mock(ResultSet.class);
+        ResultSetMetaData metadata = mock(ResultSetMetaData.class);
+        when(statement.getGeneratedKeys()).thenReturn(keys);
+        when(keys.next()).thenReturn(true, false);
+        when(keys.getObject(columnLabel)).thenThrow(new SQLException("invalid column name"));
+        when(keys.getMetaData()).thenReturn(metadata);
+        when(metadata.getColumnCount()).thenReturn(1);
+        when(metadata.getColumnLabel(1)).thenReturn(columnLabel);
+        when(keys.getObject(1)).thenReturn(15);
+
+        assertEquals(Collections.singletonList(15), executor.getGeneratedKeys(columnLabel));
+    }
+
+    @Test
+    void generatedKeysPreserveLookupFailureWhenMetadataHasNoMatchingColumn() throws Exception {
+        ResultSet keys = mock(ResultSet.class);
+        ResultSetMetaData metadata = mock(ResultSetMetaData.class);
+        SQLException lookupFailure = new SQLException("invalid column name");
+        when(statement.getGeneratedKeys()).thenReturn(keys);
+        when(keys.next()).thenReturn(true);
+        when(keys.getObject("ID")).thenThrow(lookupFailure);
+        when(keys.getMetaData()).thenReturn(metadata);
+        when(metadata.getColumnCount()).thenReturn(2);
+        when(metadata.getColumnLabel(1)).thenReturn(null);
+        when(metadata.getColumnLabel(2)).thenReturn("OTHER_ID");
+
+        assertSame(lookupFailure, assertThrows(SQLException.class, () -> executor.getGeneratedKeys("ID")));
     }
 
     @Test

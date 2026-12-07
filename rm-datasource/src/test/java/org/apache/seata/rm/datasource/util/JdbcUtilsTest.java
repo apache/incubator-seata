@@ -147,6 +147,15 @@ public class JdbcUtilsTest {
     }
 
     @Test
+    public void testBuildOceanBaseResourceIdRequiresTenantIdentity() {
+        assertEquals(OCEANBASE_URL, JdbcUtils.buildResourceId(OCEANBASE_URL, "oceanbase", null));
+        assertEquals(OCEANBASE_URL, JdbcUtils.buildResourceId(OCEANBASE_URL, "oceanbase", ""));
+        assertEquals(
+                OCEANBASE_URL + "/app_user@oracle_tenant",
+                JdbcUtils.buildResourceId(OCEANBASE_URL, "oceanbase_oracle", "app_user@oracle_tenant"));
+    }
+
+    @Test
     public void testLoadDriverWithValidH2Driver() throws SQLException {
         Driver driver = JdbcUtils.loadDriver("org.h2.Driver");
         assertNotNull(driver, "Should load H2 driver successfully");
@@ -192,6 +201,26 @@ public class JdbcUtilsTest {
         verify(resource).setResourceGroupId("test-group");
         verify(resource).setResourceId(MYSQL_URL);
         verify(resource).setDbType("mysql");
+        verify(resource).setDriver(any(Driver.class));
+        verify(resourceManager).registerResource(resource);
+        verify(connection).close();
+    }
+
+    @Test
+    public void testInitOceanBaseDataSourceResourceIncludesTenantIdentity() throws SQLException {
+        DataSource dataSource = mock(DataSource.class);
+        Connection connection = mock(Connection.class);
+        DatabaseMetaData metaData = mock(DatabaseMetaData.class);
+        BaseDataSourceResource resource = mock(BaseDataSourceResource.class);
+        when(dataSource.getConnection()).thenReturn(connection);
+        when(connection.getMetaData()).thenReturn(metaData);
+        when(metaData.getURL()).thenReturn(OCEANBASE_URL);
+        when(metaData.getUserName()).thenReturn("app_user@app_tenant#cluster");
+
+        JdbcUtils.initDataSourceResource(resource, dataSource, "test-group");
+
+        verify(resource).setResourceId(OCEANBASE_URL + "/app_user@app_tenant#cluster");
+        verify(resource).setDbType("oceanbase");
         verify(resource).setDriver(any(Driver.class));
         verify(resourceManager).registerResource(resource);
         verify(connection).close();

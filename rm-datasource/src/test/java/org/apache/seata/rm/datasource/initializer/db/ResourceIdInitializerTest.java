@@ -151,6 +151,15 @@ public class ResourceIdInitializerTest {
     }
 
     @Test
+    public void testOceanBaseInitializerKeepsUrlWithoutQueryString() {
+        assertResourceId(
+                new OceanBaseResourceIdInitializer(),
+                "jdbc:oceanbase://example.invalid:2881/seata",
+                "test_user@test_tenant#test_cluster",
+                "jdbc:oceanbase://example.invalid:2881/seata/test_user@test_tenant#test_cluster");
+    }
+
+    @Test
     public void testOscarInitializerAppendsUserNameAndStripsQueryString() {
         assertResourceId(
                 new OscarResourceIdInitializer(),

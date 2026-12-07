@@ -103,6 +103,7 @@ class OceanBaseTableMetaCacheBehaviorTest {
         DatabaseMetaData metadata = mock(DatabaseMetaData.class);
         ResultSet columns = rows(row("COLUMN_NAME", "ID"), row("COLUMN_NAME", "OTHER"));
         ResultSet indexes = rows(
+                row("INDEX_NAME", "NORMAL_OTHER", "COLUMN_NAME", "OTHER", "NON_UNIQUE", true),
                 row("INDEX_NAME", "UNIQUE_SUPERSET", "COLUMN_NAME", "ID", "NON_UNIQUE", false),
                 row("INDEX_NAME", "UNIQUE_SUPERSET", "COLUMN_NAME", "OTHER", "NON_UNIQUE", false));
         ResultSet primary = rows(row("PK_NAME", "SYS_PK", "COLUMN_NAME", "ID"));
@@ -116,6 +117,29 @@ class OceanBaseTableMetaCacheBehaviorTest {
 
         assertEquals(
                 IndexType.UNIQUE, result.getAllIndexes().get("UNIQUE_SUPERSET").getIndextype());
+        assertEquals(
+                IndexType.NORMAL, result.getAllIndexes().get("NORMAL_OTHER").getIndextype());
+    }
+
+    @Test
+    void doesNotTreatSameSizeUniqueIndexWithDifferentColumnsAsPrimaryKey() throws Exception {
+        DatabaseMetaData metadata = mock(DatabaseMetaData.class);
+        ResultSet columns = rows(row("COLUMN_NAME", "ID"), row("COLUMN_NAME", "TENANT"), row("COLUMN_NAME", "OTHER"));
+        ResultSet indexes = rows(
+                row("INDEX_NAME", "UNIQUE_WRONG", "COLUMN_NAME", "ID", "NON_UNIQUE", false),
+                row("INDEX_NAME", "UNIQUE_WRONG", "COLUMN_NAME", "OTHER", "NON_UNIQUE", false));
+        ResultSet primary =
+                rows(row("PK_NAME", "SYS_PK", "COLUMN_NAME", "ID"), row("PK_NAME", "SYS_PK", "COLUMN_NAME", "TENANT"));
+        when(metadata.getColumns(anyString(), anyString(), anyString(), anyString()))
+                .thenReturn(columns);
+        when(metadata.getIndexInfo(isNull(), anyString(), anyString(), eq(false), eq(true)))
+                .thenReturn(indexes);
+        when(metadata.getPrimaryKeys(isNull(), anyString(), anyString())).thenReturn(primary);
+
+        TableMeta result = cache.resultSetMetaToSchema(metadata, "app.orders");
+
+        assertEquals(
+                IndexType.UNIQUE, result.getAllIndexes().get("UNIQUE_WRONG").getIndextype());
     }
 
     @Test
