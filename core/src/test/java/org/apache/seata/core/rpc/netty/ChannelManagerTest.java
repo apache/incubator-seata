@@ -682,6 +682,35 @@ public class ChannelManagerTest {
     }
 
     @Test
+    public void testOversizedRegistrationLeavesChannelUnregistered() {
+        RegisterRMRequest request = new RegisterRMRequest();
+        request.setResourceIds(String.join(",", java.util.Collections.nCopies(1025, "resource")));
+        assertThrows(IllegalArgumentException.class, () -> ChannelManager.registerRMChannel(request, channel));
+        assertTrue(rmChannels.isEmpty());
+        assertTrue(identifiedChannels.isEmpty());
+    }
+
+    @Test
+    public void testRegistrationBatchIncludesPeerPorts() throws Exception {
+        RegisterRMRequest request = new RegisterRMRequest();
+        request.setApplicationId("test-app");
+        request.setResourceIds("first");
+        ChannelManager.registerRMChannel(request, channel);
+
+        Channel peer = mock(Channel.class);
+        when(peer.remoteAddress()).thenReturn(new InetSocketAddress("127.0.0.1", 8081));
+        request.setResourceIds("second,third");
+        ChannelManager.registerRMChannel(request, peer);
+
+        for (String resource : new String[] {"second", "third"}) {
+            Map<Integer, RpcContext> ports =
+                    rmChannels.get(resource).get("test-app").get("127.0.0.1");
+            assertSame(channel, ports.get(8080).getChannel());
+            assertSame(peer, ports.get(8081).getChannel());
+        }
+    }
+
+    @Test
     public void testUpdateChannelsResourceCrossResourceSync() throws Exception {
         Channel channel1 = mock(Channel.class);
         when(channel1.remoteAddress()).thenReturn(new InetSocketAddress("127.0.0.1", 8080));
