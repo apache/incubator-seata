@@ -17,6 +17,7 @@
 
 package io.seata.saga.engine.impl;
 
+import io.seata.saga.engine.StateMachineConfig;
 import io.seata.saga.engine.expression.ExpressionFactory;
 import io.seata.saga.engine.expression.ExpressionFactoryManager;
 import io.seata.saga.engine.repo.StateLogRepository;
@@ -47,6 +48,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
+import static org.mockito.Mockito.mock;
 
 public class DefaultStateMachineConfigTest {
     private DefaultStateMachineConfig defaultStateMachineConfig;
@@ -312,6 +315,21 @@ public class DefaultStateMachineConfigTest {
         int timeout = 2000;
         defaultStateMachineConfig.setServiceInvokeTimeout(timeout);
         Assertions.assertEquals(timeout, defaultStateMachineConfig.getServiceInvokeTimeout());
+    }
+
+    @Test
+    public void legacyConfigDefaultsScriptTasksToDisabled() {
+        StateMachineConfig config = mock(StateMachineConfig.class, CALLS_REAL_METHODS);
+        assertFalse(config.isEnableScriptTask());
+    }
+
+    @Test
+    public void scriptTaskSettingIsSharedWithTheWrappedConfig() {
+        assertFalse(defaultStateMachineConfig.isEnableScriptTask());
+        defaultStateMachineConfig.setEnableScriptTask(true);
+        assertTrue(defaultStateMachineConfig.unwrap().isEnableScriptTask());
+        defaultStateMachineConfig.unwrap().setEnableScriptTask(false);
+        assertFalse(defaultStateMachineConfig.isEnableScriptTask());
     }
 
     @Test
