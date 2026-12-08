@@ -100,13 +100,44 @@ public class DataSourceProxyTest {
     public void testOceanBaseCompatibilityModeRouting() throws SQLException {
         DataSourceProxy mysqlProxy = createOceanBaseDataSourceProxy("MYSQL");
         Assertions.assertEquals(org.apache.seata.sqlparser.util.JdbcConstants.MYSQL, mysqlProxy.getDbType());
-        Assertions.assertEquals(
-                "jdbc:oceanbase://example.invalid:2881/test/test_user@test_tenant", mysqlProxy.getResourceId());
+        Assertions.assertEquals("jdbc:oceanbase://example.invalid:2881/test/test_tenant", mysqlProxy.getResourceId());
 
         DataSourceProxy oracleProxy = createOceanBaseDataSourceProxy("ORACLE");
         Assertions.assertEquals(org.apache.seata.sqlparser.util.JdbcConstants.OCEANBASE, oracleProxy.getDbType());
-        Assertions.assertEquals(
-                "jdbc:oceanbase://example.invalid:2881/test/test_user@test_tenant", oracleProxy.getResourceId());
+        Assertions.assertEquals("jdbc:oceanbase://example.invalid:2881/test/test_tenant", oracleProxy.getResourceId());
+    }
+
+    @Test
+    public void testExplicitOceanBaseOracleUrlUsesOceanBaseAtDialect() throws SQLException {
+        String jdbcUrl = "jdbc:oceanbase:oracle://example.invalid:2881/app";
+        DataSource dataSource = mock(DataSource.class);
+        Connection connection = mock(Connection.class);
+        DatabaseMetaData metaData = mock(DatabaseMetaData.class);
+        when(dataSource.getConnection()).thenReturn(connection);
+        when(connection.getMetaData()).thenReturn(metaData);
+        when(metaData.getURL()).thenReturn(jdbcUrl);
+        when(metaData.getUserName()).thenReturn("test@oracle_tenant");
+
+        MySQLUndoLogManager undoLogManager = mock(MySQLUndoLogManager.class);
+        when(undoLogManager.hasUndoLogTable(connection)).thenReturn(true);
+        DefaultResourceManager resourceManager = mock(DefaultResourceManager.class);
+        try (MockedStatic<UndoLogManagerFactory> undoFactory = Mockito.mockStatic(UndoLogManagerFactory.class);
+                MockedStatic<DefaultResourceManager> resourceManagerFactory =
+                        Mockito.mockStatic(DefaultResourceManager.class);
+                MockedStatic<TableMetaCacheFactory> tableMetaFactory =
+                        Mockito.mockStatic(TableMetaCacheFactory.class)) {
+            undoFactory
+                    .when(() -> UndoLogManagerFactory.getUndoLogManager(JdbcConstants.OCEANBASE))
+                    .thenReturn(undoLogManager);
+            resourceManagerFactory.when(DefaultResourceManager::get).thenReturn(resourceManager);
+
+            DataSourceProxy proxy = new DataSourceProxy(dataSource);
+
+            Assertions.assertEquals(JdbcConstants.OCEANBASE, proxy.getDbType());
+            Assertions.assertEquals(
+                    "jdbc:oceanbase:oracle://example.invalid:2881/app/oracle_tenant", proxy.getResourceId());
+            undoFactory.verify(() -> UndoLogManagerFactory.getUndoLogManager(JdbcConstants.OCEANBASE));
+        }
     }
 
     @Test
@@ -283,7 +314,7 @@ public class DataSourceProxyTest {
             jdbcUrlField.set(proxy, "jdbc:oceanbase://example.invalid:2881/seata?useSSL=false");
             userNameField.set(proxy, "test_user@test_tenant#test_cluster");
             Assertions.assertEquals(
-                    "jdbc:oceanbase://example.invalid:2881/seata/test_user@test_tenant#test_cluster",
+                    "jdbc:oceanbase://example.invalid:2881/seata/test_tenant#test_cluster",
                     proxy.getResourceId(),
                     "dbType=" + dbTypeField.get(proxy));
             jdbcUrlField.set(proxy, jdbcUrl);

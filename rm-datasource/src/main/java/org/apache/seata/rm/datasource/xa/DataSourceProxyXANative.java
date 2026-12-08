@@ -51,7 +51,7 @@ public class DataSourceProxyXANative extends AbstractDataSourceProxyXA {
 
     @Override
     public Connection getConnection() throws SQLException {
-        if (isOceanBase()) {
+        if (isOceanBase() && dataSource != null) {
             return getOceanBaseConnectionProxy(dataSource.getConnection());
         }
         XAConnection xaConnection = xaDataSource.getXAConnection();
@@ -60,7 +60,7 @@ public class DataSourceProxyXANative extends AbstractDataSourceProxyXA {
 
     @Override
     public Connection getConnection(String username, String password) throws SQLException {
-        if (isOceanBase()) {
+        if (isOceanBase() && dataSource != null) {
             return getOceanBaseConnectionProxy(dataSource.getConnection(username, password));
         }
         XAConnection xaConnection = xaDataSource.getXAConnection(username, password);
@@ -77,8 +77,12 @@ public class DataSourceProxyXANative extends AbstractDataSourceProxyXA {
             Connection physicalConnection = connection.unwrap(Connection.class);
             XAConnection xaConnection = XAUtils.createXAConnection(physicalConnection, this);
             return getConnectionProxy(connection, xaConnection);
-        } catch (SQLException e) {
-            connection.close();
+        } catch (SQLException | RuntimeException e) {
+            try {
+                connection.close();
+            } catch (SQLException closeException) {
+                e.addSuppressed(closeException);
+            }
             throw e;
         }
     }

@@ -19,6 +19,7 @@ package org.apache.seata.rm.datasource.initializer.db;
 
 import org.apache.seata.rm.datasource.DataSourceProxy;
 import org.apache.seata.rm.datasource.initializer.AbstractResourceIdInitializer;
+import org.apache.seata.rm.datasource.util.JdbcUtils;
 import org.apache.seata.sqlparser.util.JdbcConstants;
 
 public class OceanBaseResourceIdInitializer extends AbstractResourceIdInitializer {
@@ -31,11 +32,7 @@ public class OceanBaseResourceIdInitializer extends AbstractResourceIdInitialize
 
     @Override
     protected void doInitResourceId(DataSourceProxy proxy) {
-        String resourceId = proxy.getJdbcUrl();
-        if (resourceId.contains(JDBC_URL_SPLIT_CHAR)) {
-            resourceId = resourceId.substring(0, resourceId.indexOf(JDBC_URL_SPLIT_CHAR));
-        }
-        resourceId = resourceId + "/" + proxy.getUserName();
-        proxy.setResourceId(resourceId);
+        proxy.setResourceId(
+                JdbcUtils.buildResourceId(proxy.getJdbcUrl(), JdbcConstants.OCEANBASE, proxy.getUserName()));
     }
 }

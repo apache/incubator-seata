@@ -132,11 +132,18 @@ public class JdbcUtilsTest {
     }
 
     @Test
-    public void testBuildOceanBaseResourceIdIncludesTenantIdentity() {
-        String resourceId =
-                JdbcUtils.buildResourceId(OCEANBASE_URL + "?useSSL=false", "oceanbase", "app_user@app_tenant#cluster");
+    public void testBuildOceanBaseResourceIdUsesTenantIdentityInsteadOfLogin() {
+        String writerResourceId =
+                JdbcUtils.buildResourceId(OCEANBASE_URL + "?useSSL=false", "oceanbase", "writer@app_tenant#cluster");
+        String batchResourceId =
+                JdbcUtils.buildResourceId(OCEANBASE_URL + "?useSSL=false", "oceanbase", "batch@app_tenant#cluster");
 
-        assertEquals(OCEANBASE_URL + "/app_user@app_tenant#cluster", resourceId);
+        assertEquals(OCEANBASE_URL + "/app_tenant#cluster", writerResourceId);
+        assertEquals(writerResourceId, batchResourceId);
+        assertNotEquals(
+                writerResourceId,
+                JdbcUtils.buildResourceId(
+                        OCEANBASE_URL + "?useSSL=false", "oceanbase", "writer@another_tenant#cluster"));
     }
 
     @Test
@@ -151,8 +158,22 @@ public class JdbcUtilsTest {
         assertEquals(OCEANBASE_URL, JdbcUtils.buildResourceId(OCEANBASE_URL, "oceanbase", null));
         assertEquals(OCEANBASE_URL, JdbcUtils.buildResourceId(OCEANBASE_URL, "oceanbase", ""));
         assertEquals(
-                OCEANBASE_URL + "/app_user@oracle_tenant",
+                OCEANBASE_URL + "/oracle_tenant",
                 JdbcUtils.buildResourceId(OCEANBASE_URL, "oceanbase_oracle", "app_user@oracle_tenant"));
+    }
+
+    @Test
+    public void testBuildOceanBaseResourceIdSupportsDocumentedProxyLoginFormats() {
+        assertEquals(
+                OCEANBASE_URL + "/cluster:tenant",
+                JdbcUtils.buildResourceId(OCEANBASE_URL, "oceanbase", "cluster:tenant:app_user"));
+        assertEquals(
+                OCEANBASE_URL + "/cluster-tenant",
+                JdbcUtils.buildResourceId(OCEANBASE_URL, "oceanbase", "cluster-tenant-app_user"));
+        assertEquals(
+                OCEANBASE_URL + "/cluster.tenant",
+                JdbcUtils.buildResourceId(OCEANBASE_URL, "oceanbase", "cluster.tenant.app_user"));
+        assertEquals(OCEANBASE_URL, JdbcUtils.buildResourceId(OCEANBASE_URL, "oceanbase", "app_user"));
     }
 
     @Test
@@ -219,7 +240,7 @@ public class JdbcUtilsTest {
 
         JdbcUtils.initDataSourceResource(resource, dataSource, "test-group");
 
-        verify(resource).setResourceId(OCEANBASE_URL + "/app_user@app_tenant#cluster");
+        verify(resource).setResourceId(OCEANBASE_URL + "/app_tenant#cluster");
         verify(resource).setDbType("oceanbase");
         verify(resource).setDriver(any(Driver.class));
         verify(resourceManager).registerResource(resource);

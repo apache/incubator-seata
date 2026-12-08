@@ -142,12 +142,12 @@ public class ResourceIdInitializerTest {
     }
 
     @Test
-    public void testOceanBaseInitializerIncludesTenantUserAndStripsQueryString() {
+    public void testOceanBaseInitializerIncludesTenantAndClusterButNotUser() {
         assertResourceId(
                 new OceanBaseResourceIdInitializer(),
                 "jdbc:oceanbase://example.invalid:2881/seata?useSSL=false",
                 "test_user@test_tenant#test_cluster",
-                "jdbc:oceanbase://example.invalid:2881/seata/test_user@test_tenant#test_cluster");
+                "jdbc:oceanbase://example.invalid:2881/seata/test_tenant#test_cluster");
     }
 
     @Test
@@ -156,7 +156,7 @@ public class ResourceIdInitializerTest {
                 new OceanBaseResourceIdInitializer(),
                 "jdbc:oceanbase://example.invalid:2881/seata",
                 "test_user@test_tenant#test_cluster",
-                "jdbc:oceanbase://example.invalid:2881/seata/test_user@test_tenant#test_cluster");
+                "jdbc:oceanbase://example.invalid:2881/seata/test_tenant#test_cluster");
     }
 
     @Test

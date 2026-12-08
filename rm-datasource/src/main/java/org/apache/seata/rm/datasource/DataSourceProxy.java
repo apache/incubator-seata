@@ -112,7 +112,10 @@ public class DataSourceProxy extends AbstractDataSourceProxy implements Resource
             if (JdbcConstants.OCEANBASE.equals(dbType)) {
                 userName = connection.getMetaData().getUserName();
                 resolveOceanBaseCompatibilityMode(connection);
-            } else if (JdbcConstants.ORACLE.equals(dbType) || JdbcConstants.OCEANBASE_ORACLE.equals(dbType)) {
+            } else if (JdbcConstants.OCEANBASE_ORACLE.equals(dbType)) {
+                userName = connection.getMetaData().getUserName();
+                dbType = JdbcConstants.OCEANBASE;
+            } else if (JdbcConstants.ORACLE.equals(dbType)) {
                 userName = connection.getMetaData().getUserName();
             }
             if (JdbcConstants.MYSQL.equals(dbType)) {

@@ -101,7 +101,7 @@ public class DataSourceProxyXANativeTest {
         DataSourceProxyXANative proxy = new DataSourceProxyXANative(xaDataSource);
         ConnectionProxyXA result = (ConnectionProxyXA) proxy.getConnection();
 
-        Assertions.assertEquals("jdbc:oceanbase://localhost:2881/test/" + userName, proxy.getResourceId());
+        Assertions.assertEquals("jdbc:oceanbase://localhost:2881/test/app_tenant#cluster", proxy.getResourceId());
         Assertions.assertInstanceOf(JDBC4MysqlXAConnection.class, result.getWrappedXAConnection());
         Assertions.assertSame(connection, result.getWrappedConnection());
         Mockito.verify(xaDataSource).getXAConnection();
@@ -135,6 +135,78 @@ public class DataSourceProxyXANativeTest {
         DataSourceProxyXANative proxy = new DataSourceProxyXANative(xaDataSource);
 
         Assertions.assertSame(failure, Assertions.assertThrows(SQLException.class, proxy::getConnection));
+        Mockito.verify(failingConnection).close();
+    }
+
+    @Test
+    public void testOceanBaseXAOnlyDataSourceSupportsBothConnectionMethods() throws SQLException {
+        String jdbcUrl = "jdbc:oceanbase://localhost:2881/test";
+        DatabaseMetaData metaData = mock(DatabaseMetaData.class);
+        Mockito.when(metaData.getURL()).thenReturn(jdbcUrl);
+        Mockito.when(metaData.getUserName()).thenReturn("app_user@app_tenant#cluster");
+
+        Connection initializationConnection = mock(Connection.class);
+        Mockito.when(initializationConnection.getMetaData()).thenReturn(metaData);
+        XAConnection initializationXAConnection = mock(XAConnection.class);
+        Mockito.when(initializationXAConnection.getConnection()).thenReturn(initializationConnection);
+
+        Connection defaultConnection = mock(Connection.class);
+        Mockito.when(defaultConnection.getAutoCommit()).thenReturn(true);
+        XAConnection defaultXAConnection = mock(XAConnection.class);
+        Mockito.when(defaultXAConnection.getConnection()).thenReturn(defaultConnection);
+
+        Connection credentialConnection = mock(Connection.class);
+        Mockito.when(credentialConnection.getAutoCommit()).thenReturn(true);
+        XAConnection credentialXAConnection = mock(XAConnection.class);
+        Mockito.when(credentialXAConnection.getConnection()).thenReturn(credentialConnection);
+
+        XADataSource xaDataSource = mock(XADataSource.class);
+        Mockito.when(xaDataSource.getXAConnection()).thenReturn(initializationXAConnection, defaultXAConnection);
+        Mockito.when(xaDataSource.getXAConnection("app_user", "password")).thenReturn(credentialXAConnection);
+
+        DataSourceProxyXANative proxy = new DataSourceProxyXANative(xaDataSource);
+
+        ConnectionProxyXA defaultResult = (ConnectionProxyXA) proxy.getConnection();
+        ConnectionProxyXA credentialResult = (ConnectionProxyXA) proxy.getConnection("app_user", "password");
+        Assertions.assertSame(defaultXAConnection, defaultResult.getWrappedXAConnection());
+        Assertions.assertSame(defaultConnection, defaultResult.getWrappedConnection());
+        Assertions.assertSame(credentialXAConnection, credentialResult.getWrappedXAConnection());
+        Assertions.assertSame(credentialConnection, credentialResult.getWrappedConnection());
+    }
+
+    @Test
+    public void testOceanBaseConnectionInitializationFailureClosesBorrowedConnection() throws SQLException {
+        String jdbcUrl = "jdbc:oceanbase://localhost:2881/test";
+        DatabaseMetaData metaData = mock(DatabaseMetaData.class);
+        Mockito.when(metaData.getURL()).thenReturn(jdbcUrl);
+        Mockito.when(metaData.getUserName()).thenReturn("app_user@app_tenant#cluster");
+        OceanBaseConnection initializationConnection = mock(OceanBaseConnection.class);
+        Mockito.when(initializationConnection.getMetaData()).thenReturn(metaData);
+        XAConnection initializationXAConnection = mock(XAConnection.class);
+        Mockito.when(initializationXAConnection.getConnection()).thenReturn(initializationConnection);
+
+        SQLException failure = new SQLException("getAutoCommit failed");
+        SQLException closeFailure = new SQLException("close failed");
+        OceanBaseConnection failingConnection = mock(OceanBaseConnection.class);
+        Mockito.when(failingConnection.unwrap(Connection.class)).thenReturn(failingConnection);
+        Mockito.when(failingConnection.getAutoCommit()).thenThrow(failure);
+        Mockito.doThrow(closeFailure).when(failingConnection).close();
+        PreparedStatement compatibilityStatement = mock(PreparedStatement.class);
+        ResultSet compatibilityResult = mock(ResultSet.class);
+        Mockito.when(failingConnection.prepareStatement("SHOW VARIABLES LIKE 'ob_compatibility_mode'"))
+                .thenReturn(compatibilityStatement);
+        Mockito.when(compatibilityStatement.executeQuery()).thenReturn(compatibilityResult);
+        Mockito.when(compatibilityResult.next()).thenReturn(true);
+        Mockito.when(compatibilityResult.getString(2)).thenReturn("MYSQL");
+
+        XADataSource xaDataSource = mock(XADataSource.class, withSettings().extraInterfaces(DataSource.class));
+        Mockito.when(xaDataSource.getXAConnection()).thenReturn(initializationXAConnection);
+        Mockito.when(((DataSource) xaDataSource).getConnection()).thenReturn(failingConnection);
+        DataSourceProxyXANative proxy = new DataSourceProxyXANative(xaDataSource);
+
+        RuntimeException actual = Assertions.assertThrows(RuntimeException.class, proxy::getConnection);
+        Assertions.assertSame(failure, actual.getCause());
+        Assertions.assertArrayEquals(new Throwable[] {closeFailure}, actual.getSuppressed());
         Mockito.verify(failingConnection).close();
     }
 }

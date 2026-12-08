@@ -115,8 +115,8 @@ public final class JdbcUtils {
     }
 
     /**
-     * Build a resource ID and include the OceanBase login identity. Different OceanBase tenants can expose the same
-     * host, port and schema, so the JDBC URL alone is not a unique resource identifier.
+     * Build a resource ID and include the OceanBase tenant identity. Different OceanBase tenants can expose the same
+     * host, port and schema, while different users in the same tenant still access the same resource.
      *
      * @param jdbcUrl JDBC URL
      * @param dbType database type
@@ -126,9 +126,40 @@ public final class JdbcUtils {
     public static String buildResourceId(String jdbcUrl, String dbType, String userName) {
         String resourceId = buildResourceId(jdbcUrl);
         if (isOceanBase(dbType) && userName != null && !userName.isEmpty()) {
-            return resourceId + "/" + userName;
+            String tenantIdentity = getOceanBaseTenantIdentity(userName);
+            if (tenantIdentity != null) {
+                return resourceId + "/" + tenantIdentity;
+            }
         }
         return resourceId;
+    }
+
+    private static String getOceanBaseTenantIdentity(String userName) {
+        int tenantSeparator = userName.lastIndexOf('@');
+        if (tenantSeparator >= 0 && tenantSeparator < userName.length() - 1) {
+            return userName.substring(tenantSeparator + 1);
+        }
+
+        String tenantIdentity = getOceanBaseTenantIdentity(userName, ':');
+        if (tenantIdentity == null) {
+            tenantIdentity = getOceanBaseTenantIdentity(userName, '-');
+        }
+        if (tenantIdentity == null) {
+            tenantIdentity = getOceanBaseTenantIdentity(userName, '.');
+        }
+        return tenantIdentity;
+    }
+
+    private static String getOceanBaseTenantIdentity(String userName, char separator) {
+        int firstSeparator = userName.indexOf(separator);
+        int secondSeparator = userName.indexOf(separator, firstSeparator + 1);
+        if (firstSeparator <= 0
+                || secondSeparator <= firstSeparator + 1
+                || secondSeparator == userName.length() - 1
+                || userName.indexOf(separator, secondSeparator + 1) >= 0) {
+            return null;
+        }
+        return userName.substring(0, secondSeparator);
     }
 
     private static boolean isOceanBase(String dbType) {
