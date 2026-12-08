@@ -65,6 +65,7 @@ public class MockRegisterProcessor implements RemotingProcessor {
                 response = new RegisterRMResponse();
             }
         } catch (Exception e) {
+            response = role == Role.TM ? new RegisterTMResponse(false) : new RegisterRMResponse(false);
             errorInfo = e.getMessage();
             LOGGER.error(role + " register fail, error message:{}", errorInfo);
         }

@@ -16,14 +16,37 @@
  */
 package org.apache.seata.core.protocol;
 
+import io.netty.channel.Channel;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+
+import java.net.InetSocketAddress;
+
+import static org.apache.seata.core.rpc.ChannelTestUtils.mockChannelWithAttributes;
+import static org.mockito.Mockito.when;
 
 /**
  * Test {@link Version}.
  *
  */
 public class VersionTest {
+
+    @Test
+    @SuppressWarnings("deprecation")
+    public void channelsWithTheSameRemoteAddressKeepIndependentVersions() {
+        InetSocketAddress endpoint = new InetSocketAddress("127.0.0.1", 8091);
+        Channel first = mockChannelWithAttributes();
+        Channel replacement = mockChannelWithAttributes();
+        when(first.remoteAddress()).thenReturn(endpoint);
+        when(replacement.remoteAddress()).thenReturn(endpoint);
+
+        Version.putChannelVersion(first, "1.5.0");
+        Assertions.assertNull(Version.getChannelVersion(replacement));
+        Version.putChannelVersion(replacement, "2.7.0");
+        Assertions.assertEquals("1.5.0", Version.getChannelVersion(first));
+        Assertions.assertEquals("2.7.0", Version.getChannelVersion(replacement));
+        Assertions.assertFalse(Version.VERSION_MAP.containsKey("127.0.0.1:8091"));
+    }
 
     @Test
     public void isAboveOrEqualVersion150() {
