@@ -177,6 +177,15 @@ public class JdbcUtilsTest {
     }
 
     @Test
+    public void testBuildOceanBaseResourceIdRejectsIncompleteProxyLoginFormats() {
+        assertEquals(OCEANBASE_URL, JdbcUtils.buildResourceId(OCEANBASE_URL, "oceanbase", "app_user@"));
+        assertEquals(OCEANBASE_URL, JdbcUtils.buildResourceId(OCEANBASE_URL, "oceanbase", "cluster::app_user"));
+        assertEquals(OCEANBASE_URL, JdbcUtils.buildResourceId(OCEANBASE_URL, "oceanbase", "cluster:tenant:"));
+        assertEquals(
+                OCEANBASE_URL, JdbcUtils.buildResourceId(OCEANBASE_URL, "oceanbase", "cluster:tenant:app_user:extra"));
+    }
+
+    @Test
     public void testLoadDriverWithValidH2Driver() throws SQLException {
         Driver driver = JdbcUtils.loadDriver("org.h2.Driver");
         assertNotNull(driver, "Should load H2 driver successfully");
