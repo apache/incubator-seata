@@ -214,6 +214,8 @@ seata:
     state-machine:
       table-prefix: seata_
       enable-async: false
+      # Enable only for trusted definitions that use ScriptTask.
+      enable-script-task: false
       async-thread-pool:
         core-pool-size: 1
         max-pool-size: 20
