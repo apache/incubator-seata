@@ -153,7 +153,8 @@ public class NetUtilTest {
      */
     @Test
     public void testToLong() {
-        Assertions.assertThrows(IllegalArgumentException.class, () -> NetUtil.toLong("kdskdsfk"));
+        // an IPv6 address passes the ip:port parsing and fails in toLong itself
+        Assertions.assertThrows(IllegalArgumentException.class, () -> NetUtil.toLong("[::1]:8080"));
     }
 
     /**
