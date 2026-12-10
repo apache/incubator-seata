@@ -377,6 +377,15 @@ public class DefaultStateMachineConfig implements StateMachineConfig, Applicatio
         return actual.getScriptEngineManager();
     }
 
+    @Override
+    public boolean isEnableScriptTask() {
+        return actual.isEnableScriptTask();
+    }
+
+    public void setEnableScriptTask(boolean enableScriptTask) {
+        actual.setEnableScriptTask(enableScriptTask);
+    }
+
     public void setScriptEngineManager(ScriptEngineManager scriptEngineManager) {
         actual.setScriptEngineManager(scriptEngineManager);
     }
