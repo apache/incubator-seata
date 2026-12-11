@@ -284,6 +284,13 @@
       "defaultValue": "seata_"
     },
     {
+      "name": "seata.saga.state-machine.enable-script-task",
+      "type": "java.lang.Boolean",
+      "description": "Execute ScriptTask nodes in the application JVM. Enable only for trusted state machine definitions.",
+      "sourceType": "org.apache.seata.saga.engine.impl.DefaultStateMachineConfig",
+      "defaultValue": false
+    },
+    {
       "name": "seata.saga.state-machine.enable-async",
       "type": "java.lang.Boolean",
       "description": "Whether enable state machine async function.",

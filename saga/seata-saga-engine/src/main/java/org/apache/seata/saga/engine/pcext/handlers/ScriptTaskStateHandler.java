@@ -91,6 +91,11 @@ public class ScriptTaskStateHandler implements StateHandler, InterceptableStateH
             StateMachineConfig stateMachineConfig =
                     (StateMachineConfig) context.getVariable(DomainConstants.VAR_NAME_STATEMACHINE_CONFIG);
 
+            if (!stateMachineConfig.isEnableScriptTask()) {
+                throw new EngineExecutionException(
+                        "ScriptTask requires enableScriptTask on the state machine configuration",
+                        FrameworkErrorCode.ParameterRequired);
+            }
             ScriptEngine scriptEngine =
                     getScriptEngineFromCache(scriptType, stateMachineConfig.getScriptEngineManager());
             if (scriptEngine == null) {
