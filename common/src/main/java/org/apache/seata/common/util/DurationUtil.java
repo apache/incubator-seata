@@ -18,6 +18,8 @@ package org.apache.seata.common.util;
 
 import java.time.Duration;
 import java.time.format.DateTimeParseException;
+import java.util.Locale;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 public class DurationUtil {
@@ -38,48 +40,49 @@ public class DurationUtil {
             return DEFAULT_DURATION;
         }
 
-        if (SIMPLE.matcher(str).matches()) {
-            if (str.contains(MILLIS_SECOND_UNIT)) {
-                long value = doParse(MILLIS_SECOND_UNIT, str);
-                return Duration.ofMillis(value);
-            } else if (str.contains(DAY_UNIT)) {
-                long value = doParse(DAY_UNIT, str);
-                return Duration.ofDays(value);
-            } else if (str.contains(HOUR_UNIT)) {
-                long value = doParse(HOUR_UNIT, str);
-                return Duration.ofHours(value);
-            } else if (str.contains(MINUTE_UNIT)) {
-                long value = doParse(MINUTE_UNIT, str);
-                return Duration.ofMinutes(value);
-            } else if (str.contains(SECOND_UNIT)) {
-                long value = doParse(SECOND_UNIT, str);
-                return Duration.ofSeconds(value);
-            } else {
-                throw new UnsupportedOperationException("\"" + str + "\" can't parse to Duration");
+        String value = str.trim();
+
+        Matcher simpleMatcher = SIMPLE.matcher(value);
+        if (simpleMatcher.matches()) {
+            long amount;
+            try {
+                amount = Long.parseLong(simpleMatcher.group(1));
+            } catch (NumberFormatException e) {
+                throw new UnsupportedOperationException("\"" + str + "\" can't parse to Duration", e);
+            }
+            String unit = simpleMatcher.group(2).toLowerCase(Locale.ROOT);
+            try {
+                switch (unit) {
+                    case MILLIS_SECOND_UNIT:
+                        return Duration.ofMillis(amount);
+                    case DAY_UNIT:
+                        return Duration.ofDays(amount);
+                    case HOUR_UNIT:
+                        return Duration.ofHours(amount);
+                    case MINUTE_UNIT:
+                        return Duration.ofMinutes(amount);
+                    case SECOND_UNIT:
+                        return Duration.ofSeconds(amount);
+                    default:
+                        throw new UnsupportedOperationException("\"" + str + "\" can't parse to Duration");
+                }
+            } catch (ArithmeticException e) {
+                throw new UnsupportedOperationException("\"" + str + "\" can't parse to Duration", e);
             }
         }
 
         try {
-            if (ISO8601.matcher(str).matches()) {
-                return Duration.parse(str);
+            if (ISO8601.matcher(value).matches()) {
+                return Duration.parse(value);
             }
         } catch (DateTimeParseException e) {
             throw new UnsupportedOperationException("\"" + str + "\" can't parse to Duration", e);
         }
 
         try {
-            int millis = Integer.parseInt(str);
+            long millis = Long.parseLong(value);
             return Duration.ofMillis(millis);
         } catch (Exception e) {
-            throw new UnsupportedOperationException("\"" + str + "\" can't parse to Duration", e);
-        }
-    }
-
-    private static long doParse(String unit, String str) {
-        str = str.replace(unit, "");
-        try {
-            return Long.parseLong(str);
-        } catch (NumberFormatException e) {
             throw new UnsupportedOperationException("\"" + str + "\" can't parse to Duration", e);
         }
     }

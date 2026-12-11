@@ -45,7 +45,14 @@ public class DurationUtilTest {
                 Arguments.of(183840L, "P2DT3H4M"),
                 Arguments.of(-21420L, "PT-6H3M"),
                 Arguments.of(-21780L, "-PT6H3M"),
-                Arguments.of(21420L, "-PT-6H+3M"));
+                Arguments.of(21420L, "-PT-6H+3M"),
+                Arguments.of(8L, "8S"),
+                Arguments.of(480L, "8M"),
+                Arguments.of(28800L, "8H"),
+                Arguments.of(691200L, "8D"),
+                Arguments.of(-8L, "-8S"),
+                Arguments.of(8L, " 8s"),
+                Arguments.of(8L, "8s "));
     }
 
     @ParameterizedTest
@@ -55,7 +62,16 @@ public class DurationUtilTest {
     }
 
     private static Stream<Arguments> provideValueSetsTestParseToMillis() {
-        return Stream.of(Arguments.of(8L, "8"), Arguments.of(8L, "8ms"), Arguments.of(20345L, "PT20.345S"));
+        return Stream.of(
+                Arguments.of(8L, "8"),
+                Arguments.of(8L, "8ms"),
+                Arguments.of(20345L, "PT20.345S"),
+                Arguments.of(8L, "8MS"),
+                Arguments.of(8L, "8Ms"),
+                Arguments.of(8L, "8mS"),
+                Arguments.of(2147483648L, "2147483648"),
+                Arguments.of(3000000000L, "3000000000"),
+                Arguments.of(-2147483649L, "-2147483649"));
     }
 
     @ParameterizedTest
@@ -97,6 +113,23 @@ public class DurationUtilTest {
 
         Assertions.assertTrue(exception.getCause() instanceof DateTimeParseException);
         Assertions.assertEquals("P", ((DateTimeParseException) exception.getCause()).getParsedString());
+    }
+
+    @Test
+    public void testParseUnsupportedUppercaseUnit() {
+        UnsupportedOperationException exception =
+                Assertions.assertThrows(UnsupportedOperationException.class, () -> DurationUtil.parse("8W"));
+
+        Assertions.assertEquals("\"8W\" can't parse to Duration", exception.getMessage());
+        Assertions.assertNull(exception.getCause());
+    }
+
+    @Test
+    public void testParseDurationOverflowPreservesCause() {
+        UnsupportedOperationException exception = Assertions.assertThrows(
+                UnsupportedOperationException.class, () -> DurationUtil.parse("106751991167301d"));
+
+        Assertions.assertTrue(exception.getCause() instanceof ArithmeticException);
     }
 
     @Test
