@@ -17,11 +17,14 @@
 package org.apache.seata.saga.engine.serializer.impl;
 
 import com.test.MaliciousPayload;
+import org.apache.seata.common.exception.FrameworkErrorCode;
 import org.apache.seata.common.exception.SeataRuntimeException;
+import org.apache.seata.saga.engine.exception.EngineExecutionException;
 import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayOutputStream;
 import java.io.ObjectOutputStream;
+import java.util.Collections;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -44,6 +47,87 @@ class ExceptionSerializerTest {
         assertNotNull(deserialized);
         assertEquals("test error", deserialized.getMessage());
         assertTrue(deserialized instanceof RuntimeException);
+    }
+
+    @Test
+    void readEngineExceptionWithCauseAndSuppressedDetails() {
+        EngineExecutionException failure = new EngineExecutionException(
+                new IllegalArgumentException("cause"), "task failed", FrameworkErrorCode.ObjectNotExists);
+        failure.addSuppressed(new IllegalStateException("cleanup"));
+        ExceptionSerializer serializer = new ExceptionSerializer();
+        EngineExecutionException restored =
+                (EngineExecutionException) serializer.deserialize(serializer.serialize(failure));
+        assertEquals("cause", restored.getCause().getMessage());
+        assertEquals("cleanup", restored.getSuppressed()[0].getMessage());
+        assertEquals(failure.getStackTrace()[0], restored.getStackTrace()[0]);
+    }
+
+    @Test
+    void readExplicitlyConfiguredApplicationException() {
+        String name = CustomTaskException.class.getName();
+        ExceptionSerializer configured = new ExceptionSerializer(Collections.singleton(name));
+        assertThrows(SeataRuntimeException.class, () -> new ExceptionSerializer().serialize(new CustomTaskException()));
+        byte[] bytes = ExceptionSerializer.serializeByObjectOutput(new CustomTaskException());
+        assertTrue(
+                configured.deserialize(configured.serialize(new CustomTaskException())) instanceof CustomTaskException);
+        assertTrue(configured.deserialize(bytes) instanceof CustomTaskException);
+        assertThrows(SeataRuntimeException.class, () -> new ExceptionSerializer().deserialize(bytes));
+        assertFalse(ExceptionSerializer.isClassAllowed("java.util.PriorityQueue"));
+    }
+
+    @Test
+    void readImmutableExceptionDetailsWrittenByEarlierRuntimes() {
+        java.util.List<String> values =
+                Collections.unmodifiableList(new java.util.ArrayList<>(Collections.singletonList("context")));
+        assertEquals(
+                values,
+                ExceptionSerializer.deserializeByObjectInputStream(
+                        ExceptionSerializer.serializeByObjectOutput(values)));
+    }
+
+    @Test
+    void checkWholeArrayDescriptors() {
+        assertTrue(ExceptionSerializer.isClassAllowed("[[I"));
+        assertTrue(ExceptionSerializer.isClassAllowed("[[Ljava.lang.StackTraceElement;"));
+        assertFalse(ExceptionSerializer.isClassAllowed("[["));
+        assertFalse(ExceptionSerializer.isClassAllowed("[V"));
+        assertFalse(ExceptionSerializer.isClassAllowed("[Ljava.lang.String"));
+    }
+
+    @Test
+    void configureAnExistingStoreWithoutReplacingItsSerializer() {
+        String key = "seata.saga.additionalExceptionTypes";
+        String previous = System.getProperty(key);
+        try {
+            System.setProperty(key, " , " + CustomTaskException.class.getName() + ", ");
+            ExceptionSerializer serializer = new ExceptionSerializer();
+            Exception failure = new CustomTaskException();
+            failure.initCause(new java.net.ConnectException("peer unavailable"));
+            Exception restored = serializer.deserialize(serializer.serialize(failure));
+            assertEquals(CustomTaskException.class, restored.getClass());
+            assertEquals(java.net.ConnectException.class, restored.getCause().getClass());
+        } finally {
+            if (previous == null) {
+                System.clearProperty(key);
+            } else {
+                System.setProperty(key, previous);
+            }
+        }
+    }
+
+    @Test
+    void restoreStandardScriptErrorLocation() {
+        javax.script.ScriptException original = new javax.script.ScriptException("evaluation", "step", 3, 5);
+        ExceptionSerializer serializer = new ExceptionSerializer();
+        javax.script.ScriptException restored =
+                (javax.script.ScriptException) serializer.deserialize(serializer.serialize(original));
+        assertEquals("step", restored.getFileName());
+        assertEquals(3, restored.getLineNumber());
+        assertEquals(5, restored.getColumnNumber());
+    }
+
+    private static class CustomTaskException extends RuntimeException {
+        private static final long serialVersionUID = 1L;
     }
 
     @Test
