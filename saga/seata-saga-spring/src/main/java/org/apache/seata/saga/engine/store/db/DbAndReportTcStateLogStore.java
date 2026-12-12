@@ -857,6 +857,7 @@ public class DbAndReportTcStateLogStore extends AbstractStore implements StateLo
         StateInstance previous = resultMap.get(key);
         if (previous != null) {
             // Rows arrive in start time and ID order. Compare finish times only when both are known.
+            // An earlier success may be superseded, so a recovering Saga can invoke the same compensation again.
             if (previous.getGmtEnd() != null
                     && newState.getGmtEnd() != null
                     && !newState.getGmtEnd().after(previous.getGmtEnd())) {

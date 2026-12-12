@@ -24,6 +24,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.embedded.EmbeddedDatabase;
 import org.springframework.jdbc.datasource.embedded.EmbeddedDatabaseBuilder;
@@ -71,7 +72,7 @@ class StateLogStoreRecoveryTest {
     @CsvSource({
         ", 50, SU, second, first, SU",
         ", 50, FA, second, first, FA",
-        "40, , RU, second, first, RU",
+        "50, , RU, second, first, RU",
         ", , RU, second, first, RU",
         "40, 50, SU, second, first, SU",
         "50, 40, FA, first, second, SU",
@@ -85,21 +86,55 @@ class StateLogStoreRecoveryTest {
             String superseded,
             ExecutionStatus expectedStatus) {
         String firstStatus = firstEnd == null ? "RU" : "SU";
-        insertState("deduct", 1, 2, "SU", null, null);
-        insertState("undo-first", 10, firstEnd, firstStatus, "deduct", null);
-        insertState("undo-second", 20, secondEnd, secondStatus, "deduct", null);
-        insertState("charge", 1, 2, "FA", null, null);
-        insertState("retry-first", 10, firstEnd, firstStatus, null, "charge");
-        insertState("retry-second", 20, secondEnd, secondStatus, null, "charge");
+        insertOriginalStates();
+        insertAttempt("first", 10, firstEnd, firstStatus);
+        insertAttempt("second", 20, secondEnd, secondStatus);
+        assertBothLookups(effective, expectedStatus, superseded);
+    }
 
-        assertAll(
-                () -> assertRecoveredAttempts(
-                        store.getStateMachineInstanceByBusinessKey("order", null),
-                        effective,
-                        superseded,
-                        expectedStatus),
-                () -> assertRecoveredAttempts(
-                        store.getStateMachineInstance("machine"), effective, superseded, expectedStatus));
+    @ParameterizedTest
+    @ValueSource(strings = {"ABC", "ACB", "BAC", "BCA", "CAB", "CBA"})
+    void unfinishedMiddleAttemptChangesWhichCompletedAttemptIsEffective(String insertionOrder) {
+        insertOriginalStates();
+        for (char attempt : insertionOrder.toCharArray()) {
+            switch (attempt) {
+                case 'A':
+                    insertAttempt("A", 10, 50, "SU");
+                    break;
+                case 'B':
+                    insertAttempt("B", 20, null, "RU");
+                    break;
+                case 'C':
+                    insertAttempt("C", 30, 40, "FA");
+                    break;
+                default:
+                    throw new AssertionError("Unknown attempt: " + attempt);
+            }
+        }
+        assertBothLookups("C", ExecutionStatus.FA, "A", "B");
+
+        assertEquals(2, jdbc.update("DELETE FROM seata_state_inst WHERE id IN ('undo-B', 'retry-B')"));
+        assertBothLookups("A", ExecutionStatus.SU, "C");
+    }
+
+    @ParameterizedTest
+    @CsvSource({", , B, A, RU", "40, 40, A, B, SU"})
+    void ordersAttemptsWithEqualStartTimesById(
+            Integer firstEnd, Integer secondEnd, String effective, String superseded, ExecutionStatus expectedStatus) {
+        insertOriginalStates();
+        insertAttempt("B", 10, secondEnd, secondEnd == null ? "RU" : "FA");
+        insertAttempt("A", 10, firstEnd, firstEnd == null ? "RU" : "SU");
+        assertBothLookups(effective, expectedStatus, superseded);
+    }
+
+    private void insertOriginalStates() {
+        insertState("deduct", 1, 2, "SU", null, null);
+        insertState("charge", 1, 2, "FA", null, null);
+    }
+
+    private void insertAttempt(String id, int started, Integer end, String status) {
+        insertState("undo-" + id, started, end, status, "deduct", null);
+        insertState("retry-" + id, started, end, status, null, "charge");
     }
 
     private void insertState(
@@ -117,20 +152,33 @@ class StateLogStoreRecoveryTest {
                 retriedFor);
     }
 
+    private void assertBothLookups(String effective, ExecutionStatus expectedStatus, String... superseded) {
+        assertAll(
+                () -> assertRecoveredAttempts(
+                        store.getStateMachineInstanceByBusinessKey("order", null),
+                        effective,
+                        expectedStatus,
+                        superseded),
+                () -> assertRecoveredAttempts(
+                        store.getStateMachineInstance("machine"), effective, expectedStatus, superseded));
+    }
+
     private void assertRecoveredAttempts(
-            StateMachineInstance instance, String effective, String superseded, ExecutionStatus expectedStatus) {
+            StateMachineInstance instance, String effective, ExecutionStatus expectedStatus, String... superseded) {
         Map<String, StateInstance> states = instance.getStateMap();
         StateInstance compensation = states.get("undo-" + effective);
         assertSame(compensation, states.get("deduct").getCompensationState());
         assertFalse(states.get("deduct").isIgnoreStatus());
         assertFalse(compensation.isIgnoreStatus());
         assertEquals(expectedStatus, states.get("deduct").getCompensationStatus());
-        assertTrue(states.get("undo-" + superseded).isIgnoreStatus());
 
         StateInstance retry = states.get("retry-" + effective);
         assertTrue(states.get("charge").isIgnoreStatus());
-        assertTrue(states.get("retry-" + superseded).isIgnoreStatus());
         assertFalse(retry.isIgnoreStatus());
         assertEquals(expectedStatus, retry.getStatus());
+        for (String id : superseded) {
+            assertTrue(states.get("undo-" + id).isIgnoreStatus());
+            assertTrue(states.get("retry-" + id).isIgnoreStatus());
+        }
     }
 }
