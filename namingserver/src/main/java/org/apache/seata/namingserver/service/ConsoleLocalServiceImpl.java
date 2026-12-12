@@ -20,6 +20,7 @@ import org.apache.seata.common.metadata.ClusterRole;
 import org.apache.seata.common.metadata.Node;
 import org.apache.seata.common.metadata.namingserver.NamingServerNode;
 import org.apache.seata.common.util.CollectionUtils;
+import org.apache.seata.common.util.ManagementTls;
 import org.apache.seata.common.util.StringUtils;
 import org.apache.seata.mcp.core.props.NameSpaceDetail;
 import org.apache.seata.mcp.exception.ServiceCallException;
@@ -96,7 +97,8 @@ public class ConsoleLocalServiceImpl implements ConsoleApiService {
                 Node.Endpoint controlEndpoint = node.getControl();
                 if (controlEndpoint != null) {
                     // Construct the target URL
-                    String baseUrl = "http://" + controlEndpoint.getHost() + ":" + controlEndpoint.getPort();
+                    String baseUrl = ManagementTls.scheme() + "://" + controlEndpoint.getHost() + ":"
+                            + controlEndpoint.getPort();
                     Map<String, Object> queryParamsMap = objectToQueryParamMap(objectQueryParams, objectMapper);
                     String targetUrl = buildUrl(baseUrl, path, queryParams, queryParamsMap);
                     if (node.getRole() == ClusterRole.LEADER) {

@@ -29,6 +29,7 @@ import org.apache.seata.common.metadata.namingserver.NamingServerNode;
 import org.apache.seata.common.metadata.namingserver.Unit;
 import org.apache.seata.common.result.Result;
 import org.apache.seata.common.result.SingleResult;
+import org.apache.seata.common.util.ManagementTls;
 import org.apache.seata.common.util.StringUtils;
 import org.apache.seata.namingserver.entity.bo.ClusterBO;
 import org.apache.seata.namingserver.entity.bo.NamespaceBO;
@@ -218,7 +219,7 @@ public class NamingManager {
             NamingServerNode node = filteredNodes.get(0);
             String controlHost = node.getControl().getHost();
             int controlPort = node.getControl().getPort();
-            String httpUrl = NamingServerConstants.HTTP_PREFIX
+            String httpUrl = ManagementTls.scheme() + "://"
                     + controlHost
                     + NamingServerConstants.IP_PORT_SPLIT_CHAR
                     + controlPort
@@ -247,7 +248,7 @@ public class NamingManager {
     public Result<String> removeGroup(Unit unit, String vGroup, String clusterName, String namespace, String unitName) {
         if (unit != null && !CollectionUtils.isEmpty(unit.getNamingInstanceList())) {
             Node node = unit.getNamingInstanceList().get(0);
-            String httpUrl = NamingServerConstants.HTTP_PREFIX
+            String httpUrl = ManagementTls.scheme() + "://"
                     + node.getControl().getHost()
                     + NamingServerConstants.IP_PORT_SPLIT_CHAR
                     + node.getControl().getPort()

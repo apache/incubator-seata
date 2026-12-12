@@ -28,6 +28,7 @@ import org.apache.seata.common.metadata.ClusterRole;
 import org.apache.seata.common.metadata.Node;
 import org.apache.seata.common.metadata.namingserver.NamingServerNode;
 import org.apache.seata.common.util.CollectionUtils;
+import org.apache.seata.common.util.ManagementTls;
 import org.apache.seata.common.util.StringUtils;
 import org.apache.seata.namingserver.manager.NamingManager;
 import org.slf4j.Logger;
@@ -151,7 +152,8 @@ public class ConsoleRemotingFilter implements Filter {
                         Node.Endpoint controlEndpoint = node.getControl();
                         if (controlEndpoint != null) {
                             // Construct the target URL
-                            String targetUrl = "http://" + controlEndpoint.getHost() + ":" + controlEndpoint.getPort()
+                            String targetUrl = ManagementTls.scheme() + "://" + controlEndpoint.getHost() + ":"
+                                    + controlEndpoint.getPort()
                                     + request.getRequestURI()
                                     + (request.getQueryString() != null ? "?" + request.getQueryString() : "");
 
