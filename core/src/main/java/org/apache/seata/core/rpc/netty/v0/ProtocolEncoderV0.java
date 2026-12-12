@@ -19,6 +19,7 @@ package org.apache.seata.core.rpc.netty.v0;
 import io.netty.buffer.ByteBuf;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.handler.codec.MessageToByteEncoder;
+import io.netty.handler.codec.TooLongFrameException;
 import org.apache.seata.core.protocol.HeartbeatMessage;
 import org.apache.seata.core.protocol.MessageTypeAware;
 import org.apache.seata.core.protocol.ProtocolConstants;
@@ -67,6 +68,16 @@ public class ProtocolEncoderV0 extends MessageToByteEncoder implements ProtocolE
             ProtocolRpcMessageV0 msg = new ProtocolRpcMessageV0();
             msg.rpcMsg2ProtocolMsg(message);
 
+            byte[] bodyBytes = null;
+            if (!(msg.getBody() instanceof HeartbeatMessage)) {
+                Serializer serializer =
+                        SerializerServiceLoader.load(SerializerType.getByCode(codec), protocolVersion());
+                bodyBytes = serializer.serialize(msg.getBody());
+                if (!msg.isSeataCodec() && bodyBytes.length > 0xffff) {
+                    throw new TooLongFrameException("V0 body exceeds the unsigned 16-bit length field");
+                }
+            }
+
             out.writeShort(ProtocolConstantsV0.MAGIC);
             int flag = (msg.isAsync() ? ProtocolConstantsV0.FLAG_ASYNC : 0)
                     | (msg.isHeartbeat() ? ProtocolConstantsV0.FLAG_HEARTBEAT : 0)
@@ -80,10 +91,6 @@ public class ProtocolEncoderV0 extends MessageToByteEncoder implements ProtocolE
                 out.writeLong(msg.getId());
                 return;
             }
-
-            byte[] bodyBytes = null;
-            Serializer serializer = SerializerServiceLoader.load(SerializerType.getByCode(codec), protocolVersion());
-            bodyBytes = serializer.serialize(msg.getBody());
 
             if (msg.isSeataCodec()) {
                 if (msg.getBody() instanceof MessageTypeAware) {
@@ -101,6 +108,8 @@ public class ProtocolEncoderV0 extends MessageToByteEncoder implements ProtocolE
             if (LOGGER.isDebugEnabled()) {
                 LOGGER.debug("Send:" + msg.getBody());
             }
+        } catch (TooLongFrameException e) {
+            throw e;
         } catch (Throwable e) {
             LOGGER.error("Encode request error!", e);
         }
@@ -114,6 +123,8 @@ public class ProtocolEncoderV0 extends MessageToByteEncoder implements ProtocolE
             } else {
                 throw new UnsupportedOperationException("Not support this class:" + msg.getClass());
             }
+        } catch (TooLongFrameException e) {
+            throw e;
         } catch (Throwable e) {
             LOGGER.error("Encode request error!", e);
         }

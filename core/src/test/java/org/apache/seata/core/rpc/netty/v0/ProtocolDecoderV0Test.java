@@ -19,19 +19,29 @@ package org.apache.seata.core.rpc.netty.v0;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.ChannelHandlerContext;
-import org.apache.seata.core.exception.DecodeException;
+import io.netty.channel.embedded.EmbeddedChannel;
 import org.apache.seata.core.protocol.HeartbeatMessage;
 import org.apache.seata.core.protocol.ProtocolConstants;
 import org.apache.seata.core.protocol.RpcMessage;
+import org.apache.seata.core.rpc.netty.MultiProtocolDecoder;
+import org.apache.seata.core.serializer.Serializer;
+import org.apache.seata.core.serializer.SerializerServiceLoader;
+import org.apache.seata.core.serializer.SerializerType;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mock;
+import org.mockito.MockedStatic;
 import org.mockito.MockitoAnnotations;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.verify;
 
 public class ProtocolDecoderV0Test {
 
@@ -124,11 +134,70 @@ public class ProtocolDecoderV0Test {
         byteBuf.writeShort((short) 0);
         // Missing the rest of the header
 
-        assertThrows(IllegalArgumentException.class, () -> {
-            decoder.decodeFrame(byteBuf);
-        });
+        assertNull(decoder.decodeFrame(byteBuf));
+        assertEquals(0, byteBuf.readerIndex());
 
         byteBuf.release();
+    }
+
+    @Test
+    public void testDecodeConsecutiveFramesWithUnsignedLength() {
+        int bodyLength = 32768;
+        ByteBuf frames = Unpooled.buffer();
+        try (MockedStatic<SerializerServiceLoader> loaders = mockStatic(SerializerServiceLoader.class)) {
+            Serializer serializer = mock(Serializer.class);
+            loaders.when(() -> SerializerServiceLoader.load(SerializerType.HESSIAN, ProtocolConstants.VERSION_0))
+                    .thenReturn(serializer);
+            frames.writeShort(ProtocolConstantsV0.MAGIC)
+                    .writeShort(0)
+                    .writeShort(bodyLength)
+                    .writeLong(1);
+            frames.writeZero(bodyLength);
+            frames.writeShort(ProtocolConstantsV0.MAGIC)
+                    .writeShort(ProtocolConstantsV0.FLAG_HEARTBEAT)
+                    .writeShort(0)
+                    .writeLong(2);
+            assertEquals(1, decoder.decodeFrame(frames).getId());
+            verify(serializer).deserialize(new byte[bodyLength]);
+            assertEquals(ProtocolConstantsV0.HEAD_LENGTH, frames.readableBytes());
+            assertEquals(2, decoder.decodeFrame(frames).getId());
+            assertEquals(0, frames.readableBytes());
+        } finally {
+            frames.release();
+        }
+    }
+
+    @Test
+    public void testFragmentedFirstHeaderAndFollowingHeartbeat() {
+        EmbeddedChannel channel = new EmbeddedChannel(new MultiProtocolDecoder());
+        try {
+            assertFalse(channel.writeInbound(Unpooled.buffer().writeShort(ProtocolConstantsV0.MAGIC)));
+            assertFalse(channel.writeInbound(Unpooled.buffer().writeShort(ProtocolConstantsV0.FLAG_HEARTBEAT)));
+            ByteBuf rest = Unpooled.buffer().writeShort(0).writeLong(1);
+            rest.writeShort(ProtocolConstantsV0.MAGIC)
+                    .writeShort(ProtocolConstantsV0.FLAG_HEARTBEAT)
+                    .writeShort(0)
+                    .writeLong(2);
+            assertTrue(channel.writeInbound(rest));
+            assertEquals(1, channel.<RpcMessage>readInbound().getId());
+            assertEquals(2, channel.<RpcMessage>readInbound().getId());
+        } finally {
+            channel.finishAndReleaseAll();
+        }
+    }
+
+    @Test
+    public void testHeartbeatRequiresEmptyBody() {
+        ByteBuf frame = Unpooled.buffer();
+        try {
+            frame.writeShort(ProtocolConstantsV0.MAGIC)
+                    .writeShort(ProtocolConstantsV0.FLAG_HEARTBEAT)
+                    .writeShort(1)
+                    .writeLong(1);
+            assertThrows(IllegalArgumentException.class, () -> decoder.decodeFrame(frame));
+        } finally {
+            frame.release();
+        }
     }
 
     @Test
@@ -153,7 +222,7 @@ public class ProtocolDecoderV0Test {
     }
 
     @Test
-    public void testDecodeErrorHandling() {
+    public void testWaitForRemainingBody() throws Exception {
         ByteBuf byteBuf = Unpooled.buffer();
 
         // Write invalid data that will cause decode error
@@ -164,9 +233,8 @@ public class ProtocolDecoderV0Test {
         // But write less data than body length indicates
         byteBuf.writeBytes(new byte[10]);
 
-        assertThrows(DecodeException.class, () -> {
-            decoder.decode(ctx, byteBuf);
-        });
+        assertNull(decoder.decode(ctx, byteBuf));
+        assertEquals(0, byteBuf.readerIndex());
 
         byteBuf.release();
     }

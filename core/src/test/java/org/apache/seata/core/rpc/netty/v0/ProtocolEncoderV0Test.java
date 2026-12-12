@@ -19,6 +19,7 @@ package org.apache.seata.core.rpc.netty.v0;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.ChannelHandlerContext;
+import io.netty.handler.codec.TooLongFrameException;
 import org.apache.seata.core.protocol.HeartbeatMessage;
 import org.apache.seata.core.protocol.MessageTypeAware;
 import org.apache.seata.core.protocol.ProtocolConstants;
@@ -38,6 +39,7 @@ import org.mockito.MockitoAnnotations;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
 
@@ -86,6 +88,21 @@ public class ProtocolEncoderV0Test {
         verify(serializer).serialize(message.getBody());
         serializers.verify(() -> SerializerServiceLoader.load(
                 SerializerType.getByCode(message.getCodec()), ProtocolConstants.VERSION_0));
+    }
+
+    @Test
+    public void testBodyTooLargeForLengthField() {
+        RpcMessage message = new RpcMessage();
+        message.setCodec(SerializerType.HESSIAN.getCode());
+        message.setBody(new RegisterRMRequest());
+        when(serializer.serialize(message.getBody())).thenReturn(new byte[65536]);
+        ByteBuf out = Unpooled.buffer();
+        try {
+            assertThrows(TooLongFrameException.class, () -> encoder.encode(ctx, message, out));
+            assertEquals(0, out.readableBytes());
+        } finally {
+            out.release();
+        }
     }
 
     @Test
