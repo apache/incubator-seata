@@ -16,6 +16,8 @@
  */
 package org.apache.seata.serializer.fory;
 
+import org.apache.fory.exception.InsecureException;
+import org.apache.fory.resolver.ClassResolver;
 import org.apache.seata.core.exception.TransactionExceptionCode;
 import org.apache.seata.core.model.BranchStatus;
 import org.apache.seata.core.model.BranchType;
@@ -79,6 +81,17 @@ public class ForySerializerTest {
         assertThat(t.getBranchStatus()).isEqualTo(branchCommitResponse.getBranchStatus());
         assertThat(t.getMsg()).isEqualTo(branchCommitResponse.getMsg());
         assertThat(t.getResultCode()).isEqualTo(branchCommitResponse.getResultCode());
+    }
+
+    @Test
+    public void testClassResolutionPolicy() {
+        ForySerializerFactory.getInstance().get().execute(fory -> {
+            ClassResolver resolver = fory.getClassResolver();
+            Assertions.assertTrue(resolver.getClassChecker().checkClass(resolver, BranchCommitRequest.class.getName()));
+            Assertions.assertThrows(InsecureException.class, () -> resolver.getClassChecker()
+                    .checkClass(resolver, ForySerializerTest.class.getName()));
+            return null;
+        });
     }
 
     @Test

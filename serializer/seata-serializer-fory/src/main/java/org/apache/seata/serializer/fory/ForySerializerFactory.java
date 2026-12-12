@@ -21,6 +21,7 @@ import org.apache.fory.ThreadLocalFory;
 import org.apache.fory.ThreadSafeFory;
 import org.apache.fory.config.CompatibleMode;
 import org.apache.fory.config.Language;
+import org.apache.fory.exception.InsecureException;
 import org.apache.seata.core.serializer.SerializerSecurityRegistry;
 
 public class ForySerializerFactory {
@@ -41,9 +42,12 @@ public class ForySerializerFactory {
                 .build();
 
         // register allow class
-        f.getClassResolver()
-                .setClassChecker((classResolver, className) ->
-                        SerializerSecurityRegistry.getAllowClassPattern().contains(className));
+        f.getClassResolver().setClassChecker((classResolver, className) -> {
+            if (!SerializerSecurityRegistry.getAllowClassPattern().contains(className)) {
+                throw new InsecureException("Unrecognized RPC class: " + className);
+            }
+            return true;
+        });
         return f;
     });
 
