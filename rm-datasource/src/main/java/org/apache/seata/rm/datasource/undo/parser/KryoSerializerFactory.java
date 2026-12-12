@@ -17,11 +17,12 @@
 package org.apache.seata.rm.datasource.undo.parser;
 
 import com.esotericsoftware.kryo.Kryo;
+import com.esotericsoftware.kryo.Registration;
 import com.esotericsoftware.kryo.Serializer;
 import com.esotericsoftware.kryo.io.Input;
 import com.esotericsoftware.kryo.io.Output;
+import com.esotericsoftware.kryo.util.DefaultClassResolver;
 import com.esotericsoftware.kryo.util.Pool;
-import de.javakaffee.kryoserializers.JdkProxySerializer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -46,7 +47,22 @@ public class KryoSerializerFactory {
 
         @Override
         public Kryo create() {
-            Kryo kryo = new Kryo();
+            Kryo kryo = new Kryo(
+                    new DefaultClassResolver() {
+                        @Override
+                        protected Class getTypeByName(String className) {
+                            // Explicit registrations retain their numeric IDs on disk.
+                            UndoLogValueTypes.requireAllowed(className);
+                            return super.getTypeByName(className);
+                        }
+
+                        @Override
+                        public Registration registerImplicit(Class type) {
+                            UndoLogValueTypes.requireAllowed(type.getName());
+                            return super.registerImplicit(type);
+                        }
+                    },
+                    null);
             kryo.setReferences(true);
             kryo.setRegistrationRequired(false);
 
@@ -60,7 +76,18 @@ public class KryoSerializerFactory {
 
             // register sql type
             kryo.register(Timestamp.class, new TimestampSerializer());
-            kryo.register(InvocationHandler.class, new JdkProxySerializer());
+            // Reserve the historical proxy registration ID so subsequent IDs remain stable.
+            kryo.register(InvocationHandler.class, new Serializer<InvocationHandler>() {
+                @Override
+                public void write(Kryo kryo, Output output, InvocationHandler object) {
+                    throw new IllegalArgumentException("Undo log values cannot contain proxy handlers");
+                }
+
+                @Override
+                public InvocationHandler read(Kryo kryo, Input input, Class<? extends InvocationHandler> type) {
+                    throw new IllegalArgumentException("Undo log values cannot contain proxy handlers");
+                }
+            });
             // register commonly class
             UndoLogSerializerClassRegistry.getRegisteredClasses().forEach((clazz, ser) -> {
                 if (ser == null) {

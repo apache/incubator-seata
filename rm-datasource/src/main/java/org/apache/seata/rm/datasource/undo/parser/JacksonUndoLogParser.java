@@ -24,14 +24,20 @@ import com.fasterxml.jackson.core.JsonToken;
 import com.fasterxml.jackson.core.type.WritableTypeId;
 import com.fasterxml.jackson.databind.DeserializationContext;
 import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.JavaType;
 import com.fasterxml.jackson.databind.JsonDeserializer;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.JsonSerializer;
 import com.fasterxml.jackson.databind.MapperFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializerProvider;
+import com.fasterxml.jackson.databind.cfg.MapperConfig;
 import com.fasterxml.jackson.databind.deser.std.JsonNodeDeserializer;
+import com.fasterxml.jackson.databind.jsontype.NamedType;
+import com.fasterxml.jackson.databind.jsontype.PolymorphicTypeValidator;
+import com.fasterxml.jackson.databind.jsontype.TypeIdResolver;
 import com.fasterxml.jackson.databind.jsontype.TypeSerializer;
+import com.fasterxml.jackson.databind.jsontype.impl.ClassNameIdResolver;
 import com.fasterxml.jackson.databind.module.SimpleModule;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.ser.std.ArraySerializerBase;
@@ -62,8 +68,11 @@ import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.util.Arrays;
+import java.util.Collection;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * The type Json based undo log parser.
@@ -84,6 +93,8 @@ public class JacksonUndoLogParser implements UndoLogParser, Initialize {
      * the zoneId for LocalDateTime
      */
     private static ZoneId zoneId = ZoneId.systemDefault();
+
+    private final Set<String> customValueTypes = new HashSet<>();
 
     private final ObjectMapper mapper = new ObjectMapper();
 
@@ -163,6 +174,7 @@ public class JacksonUndoLogParser implements UndoLogParser, Initialize {
                             module.addSerializer(type, ser);
                         }
                         if (deser != null) {
+                            customValueTypes.add(type.getName());
                             module.addDeserializer(type, deser);
                         }
                         LOGGER.info(
@@ -190,7 +202,45 @@ public class JacksonUndoLogParser implements UndoLogParser, Initialize {
         mapper.registerModule(javaTimeModule);
         mapper.registerModule(module);
         mapper.configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
-        mapper.enableDefaultTyping(ObjectMapper.DefaultTyping.NON_FINAL, JsonTypeInfo.As.PROPERTY);
+        PolymorphicTypeValidator validator = new PolymorphicTypeValidator.Base() {
+            @Override
+            public Validity validateSubClassName(MapperConfig<?> config, JavaType baseType, String name) {
+                return UndoLogValueTypes.allows(name, customValueTypes) ? Validity.ALLOWED : Validity.DENIED;
+            }
+        };
+        ObjectMapper.DefaultTypeResolverBuilder typer =
+                new ObjectMapper.DefaultTypeResolverBuilder(ObjectMapper.DefaultTyping.NON_FINAL, validator) {
+                    @Override
+                    protected TypeIdResolver idResolver(
+                            MapperConfig<?> config,
+                            JavaType baseType,
+                            PolymorphicTypeValidator subtypeValidator,
+                            Collection<NamedType> subtypes,
+                            boolean forSerialization,
+                            boolean forDeserialization) {
+                        return new ClassNameIdResolver(baseType, config.getTypeFactory(), subtypeValidator) {
+                            @Override
+                            public String idFromValue(Object value) {
+                                return checkTypeId(super.idFromValue(value));
+                            }
+
+                            @Override
+                            public String idFromValueAndType(Object value, Class<?> suggestedType) {
+                                return checkTypeId(super.idFromValueAndType(value, suggestedType));
+                            }
+
+                            private String checkTypeId(String id) {
+                                if (!UndoLogValueTypes.allows(id, customValueTypes)) {
+                                    throw new IllegalArgumentException("Unconfigured undo log value type: " + id);
+                                }
+                                return id;
+                            }
+                        };
+                    }
+                };
+        typer.init(JsonTypeInfo.Id.CLASS, null);
+        typer.inclusion(JsonTypeInfo.As.PROPERTY);
+        mapper.setDefaultTyping(typer);
         mapper.enable(MapperFeature.PROPAGATE_TRANSIENT_MARKER);
     }
 
