@@ -29,7 +29,9 @@ import java.io.ObjectInputStream;
 import java.io.ObjectOutputStream;
 import java.io.ObjectStreamClass;
 import java.util.Arrays;
-import java.util.List;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.Set;
 
 /**
  * Exception serializer
@@ -39,37 +41,111 @@ public class ExceptionSerializer implements Serializer<Exception, byte[]> {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(ExceptionSerializer.class);
 
-    private static final List<String> ALLOWED_CLASS_PREFIXES =
-            Arrays.asList("java.", "javax.", "org.apache.seata.", "[B", "io.seata.", "org.springframework.");
+    private static final Set<String> DEFAULT_TYPES = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
+            "java.lang.Throwable",
+            "java.lang.Exception",
+            "java.lang.RuntimeException",
+            "java.lang.Error",
+            "java.lang.AssertionError",
+            "java.lang.IllegalArgumentException",
+            "java.lang.IllegalStateException",
+            "java.lang.NullPointerException",
+            "java.lang.UnsupportedOperationException",
+            "java.lang.ArithmeticException",
+            "java.lang.IndexOutOfBoundsException",
+            "java.lang.ArrayIndexOutOfBoundsException",
+            "java.lang.NumberFormatException",
+            "java.lang.ClassCastException",
+            "java.lang.InterruptedException",
+            "java.lang.ReflectiveOperationException",
+            "java.lang.reflect.InvocationTargetException",
+            "java.io.IOException",
+            "java.io.EOFException",
+            "java.io.FileNotFoundException",
+            "java.util.concurrent.TimeoutException",
+            "java.util.concurrent.ExecutionException",
+            "java.sql.SQLException",
+            "java.sql.SQLTransientException",
+            "java.sql.SQLNonTransientException",
+            "java.sql.SQLIntegrityConstraintViolationException",
+            "java.sql.SQLSyntaxErrorException",
+            "java.lang.Enum",
+            "java.lang.String",
+            "java.lang.StackTraceElement",
+            "java.util.ArrayList",
+            "java.util.Collections$EmptyList",
+            "org.apache.seata.common.exception.FrameworkException",
+            "org.apache.seata.common.exception.FrameworkErrorCode",
+            "org.apache.seata.common.exception.SeataRuntimeException",
+            "org.apache.seata.saga.engine.exception.EngineExecutionException",
+            "org.apache.seata.saga.engine.exception.ForwardInvalidException",
+            "org.apache.seata.saga.statelang.validator.ValidationException",
+            "io.seata.common.exception.FrameworkException",
+            "io.seata.common.exception.FrameworkErrorCode",
+            "io.seata.saga.engine.exception.EngineExecutionException",
+            "io.seata.saga.engine.exception.ForwardInvalidException")));
+
+    private final Set<String> allowedTypes;
+
+    public ExceptionSerializer() {
+        allowedTypes = DEFAULT_TYPES;
+    }
+
+    public ExceptionSerializer(Set<String> additionalTypes) {
+        Set<String> types = new HashSet<>(DEFAULT_TYPES);
+        types.addAll(additionalTypes);
+        allowedTypes = Collections.unmodifiableSet(types);
+    }
 
     static boolean isClassAllowed(String className) {
-        if (className.startsWith("[")) {
-            String stripped = className;
-            while (stripped.startsWith("[")) {
-                stripped = stripped.substring(1);
-            }
-            if (stripped.length() == 1) {
-                return true;
-            }
-            if (stripped.startsWith("L") && stripped.endsWith(";")) {
-                return isClassAllowed(stripped.substring(1, stripped.length() - 1));
-            }
-            return false;
+        return isClassAllowed(className, DEFAULT_TYPES);
+    }
+
+    private static boolean isClassAllowed(String name, Set<String> types) {
+        if (!name.startsWith("[")) {
+            return types.contains(name);
         }
-        for (String prefix : ALLOWED_CLASS_PREFIXES) {
-            if (className.startsWith(prefix)) {
-                return true;
-            }
+        int i = 0;
+        while (i < name.length() && name.charAt(i) == '[') {
+            i++;
         }
-        return false;
+        if (i == name.length() - 1) {
+            return "ZBCSIJFD".indexOf(name.charAt(i)) >= 0;
+        }
+        return i < name.length()
+                && name.charAt(i) == 'L'
+                && name.endsWith(";")
+                && types.contains(name.substring(i + 1, name.length() - 1));
     }
 
     public static byte[] serializeByObjectOutput(Object o) {
 
+        return write(o, null);
+    }
+
+    private static byte[] write(Object o, Set<String> types) {
         byte[] result = null;
         if (o != null) {
             ByteArrayOutputStream baos = new ByteArrayOutputStream();
-            try (ObjectOutputStream oos = new ObjectOutputStream(baos)) {
+            try (ObjectOutputStream oos = new ObjectOutputStream(baos) {
+                @Override
+                protected void annotateClass(Class<?> type) {
+                    if (types != null && !isClassAllowed(type.getName(), types)) {
+                        throw new SeataRuntimeException(
+                                ErrorCode.ERR_DESERIALIZATION_SECURITY,
+                                "Unconfigured exception detail type: " + type.getName());
+                    }
+                }
+
+                @Override
+                protected void annotateProxyClass(Class<?> type) {
+                    if (types != null) {
+                        throw new SeataRuntimeException(
+                                ErrorCode.ERR_DESERIALIZATION_SECURITY,
+                                "Proxy classes are not supported in persisted exceptions");
+                    }
+                }
+            }) {
                 oos.writeObject(o);
                 oos.flush();
                 result = baos.toByteArray();
@@ -93,18 +169,29 @@ public class ExceptionSerializer implements Serializer<Exception, byte[]> {
 
     public static Object deserializeByObjectInputStream(byte[] bytes) {
 
+        return read(bytes, DEFAULT_TYPES);
+    }
+
+    private static Object read(byte[] bytes, Set<String> types) {
         Object result = null;
         if (bytes != null) {
             ByteArrayInputStream bais = new ByteArrayInputStream(bytes);
             try (ObjectInputStream ois = new ObjectInputStream(bais) {
                 @Override
                 protected Class<?> resolveClass(ObjectStreamClass desc) throws IOException, ClassNotFoundException {
-                    if (!isClassAllowed(desc.getName())) {
+                    if (!isClassAllowed(desc.getName(), types)) {
                         throw new SeataRuntimeException(
                                 ErrorCode.ERR_DESERIALIZATION_SECURITY,
                                 "Failed to deserialize object: " + desc.getName() + " is not permitted");
                     }
                     return super.resolveClass(desc);
+                }
+
+                @Override
+                protected Class<?> resolveProxyClass(String[] interfaces) {
+                    throw new SeataRuntimeException(
+                            ErrorCode.ERR_DESERIALIZATION_SECURITY,
+                            "Proxy classes are not supported in persisted exceptions");
                 }
             }) {
                 result = ois.readObject();
@@ -122,11 +209,11 @@ public class ExceptionSerializer implements Serializer<Exception, byte[]> {
     @Override
     public byte[] serialize(Exception object) {
 
-        return serializeByObjectOutput(object);
+        return write(object, allowedTypes);
     }
 
     @Override
     public Exception deserialize(byte[] bytes) {
-        return deserializeByObjectInputStream(bytes, Exception.class);
+        return Exception.class.cast(read(bytes, allowedTypes));
     }
 }
