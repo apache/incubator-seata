@@ -116,6 +116,9 @@ public class MultiProtocolDecoder extends LengthFieldBasedFrameDecoder {
         ByteBuf frame;
         Object decoded;
         byte version;
+        if (in.readableBytes() < 3) {
+            return null;
+        }
         try {
             if (isV0(in)) {
                 decoded = in;

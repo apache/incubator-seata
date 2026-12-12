@@ -75,7 +75,7 @@ public class ProtocolDecoderV0 extends LengthFieldBasedFrameDecoder implements P
     public RpcMessage decodeFrame(ByteBuf in) {
         ProtocolRpcMessageV0 rpcMessage = new ProtocolRpcMessageV0();
         if (in.readableBytes() < ProtocolConstantsV0.HEAD_LENGTH) {
-            throw new IllegalArgumentException("Nothing to decode.");
+            return null;
         }
 
         in.markReaderIndex();
@@ -87,16 +87,19 @@ public class ProtocolDecoderV0 extends LengthFieldBasedFrameDecoder implements P
         boolean isSeataCodec = (ProtocolConstantsV0.FLAG_SEATA_CODEC & flag) > 0;
         rpcMessage.setSeataCodec(isSeataCodec);
 
-        short bodyLength = 0;
+        int bodyLength = 0;
         short typeCode = 0;
         if (!isSeataCodec) {
-            bodyLength = in.readShort();
+            bodyLength = in.readUnsignedShort();
         } else {
             typeCode = in.readShort();
         }
         long msgId = in.readLong();
         rpcMessage.setId(msgId);
         if (isHeartbeat) {
+            if (bodyLength != 0) {
+                throw new IllegalArgumentException("A V0 heartbeat must have an empty body");
+            }
             rpcMessage.setAsync(true);
             rpcMessage.setHeartbeat(isHeartbeat);
             rpcMessage.setRequest(isRequest);
@@ -111,7 +114,7 @@ public class ProtocolDecoderV0 extends LengthFieldBasedFrameDecoder implements P
 
         if (bodyLength > 0 && in.readableBytes() < bodyLength) {
             in.resetReaderIndex();
-            throw new IllegalArgumentException("readableBytes < bodyLength");
+            return null;
         }
 
         rpcMessage.setAsync((ProtocolConstantsV0.FLAG_ASYNC & flag) > 0);
@@ -119,19 +122,18 @@ public class ProtocolDecoderV0 extends LengthFieldBasedFrameDecoder implements P
         rpcMessage.setRequest(isRequest);
 
         try {
-            int length = in.readableBytes();
-            byte[] bs = new byte[length];
-            in.readBytes(bs);
-
-            // fill messageType in v0
-            byte[] bs2 = new byte[2 + length];
-            bs2[0] = (byte) (0x00FF & (typeCode >> 8));
-            bs2[1] = (byte) (0x00FF & typeCode);
-            System.arraycopy(bs, 0, bs2, 2, length);
+            int length = isSeataCodec ? in.readableBytes() : bodyLength;
+            int prefixLength = isSeataCodec ? Short.BYTES : 0;
+            byte[] body = new byte[prefixLength + length];
+            if (isSeataCodec) {
+                body[0] = (byte) (typeCode >> 8);
+                body[1] = (byte) typeCode;
+            }
+            in.readBytes(body, prefixLength, length);
             byte codecType = isSeataCodec ? SerializerType.SEATA.getCode() : SerializerType.HESSIAN.getCode();
             Serializer serializer =
                     SerializerServiceLoader.load(SerializerType.getByCode(codecType), protocolVersion());
-            rpcMessage.setBody(serializer.deserialize(bs2));
+            rpcMessage.setBody(serializer.deserialize(body));
         } catch (Exception e) {
             LOGGER.error("decode error", e);
             throw e;
