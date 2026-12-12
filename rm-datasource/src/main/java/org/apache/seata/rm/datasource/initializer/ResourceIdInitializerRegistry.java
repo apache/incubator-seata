@@ -21,6 +21,7 @@ import org.apache.seata.rm.datasource.DataSourceProxy;
 import org.apache.seata.rm.datasource.initializer.db.DMResourceIdInitializer;
 import org.apache.seata.rm.datasource.initializer.db.DefaultResourceIdInitializer;
 import org.apache.seata.rm.datasource.initializer.db.MysqlResourceIdInitializer;
+import org.apache.seata.rm.datasource.initializer.db.OceanBaseResourceIdInitializer;
 import org.apache.seata.rm.datasource.initializer.db.OracleResourceIdInitializer;
 import org.apache.seata.rm.datasource.initializer.db.OscarResourceIdInitializer;
 import org.apache.seata.rm.datasource.initializer.db.PostgresqlResourceIdInitializer;
@@ -35,6 +36,7 @@ public class ResourceIdInitializerRegistry {
     static {
         INITIALIZERS.add(new PostgresqlResourceIdInitializer());
         INITIALIZERS.add(new OracleResourceIdInitializer());
+        INITIALIZERS.add(new OceanBaseResourceIdInitializer());
         INITIALIZERS.add(new MysqlResourceIdInitializer());
         INITIALIZERS.add(new SqlServerResourceIdInitializer());
         INITIALIZERS.add(new DMResourceIdInitializer());

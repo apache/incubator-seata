@@ -20,6 +20,7 @@ import org.apache.seata.common.util.DateUtil;
 import org.apache.seata.rm.datasource.undo.UndoLogParser;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 import java.sql.*;
 import java.util.Date;
@@ -99,6 +100,12 @@ public class OceanBaseUndoLogManagerTest {
         verify(mockPreparedStatement).setBytes(4, undoLogContent);
         verify(mockPreparedStatement).setInt(5, 0); // State.Normal
         verify(mockPreparedStatement).executeUpdate();
+        ArgumentCaptor<String> sqlCaptor = ArgumentCaptor.forClass(String.class);
+        verify(mockConnection).prepareStatement(sqlCaptor.capture());
+        assertEquals(
+                "INSERT INTO undo_log (id, branch_id, xid, context, rollback_info, log_status, log_created, "
+                        + "log_modified) VALUES (UNDO_LOG_SEQ.nextval, ?, ?, ?, ?, ?, sysdate, sysdate)",
+                sqlCaptor.getValue());
     }
 
     @Test

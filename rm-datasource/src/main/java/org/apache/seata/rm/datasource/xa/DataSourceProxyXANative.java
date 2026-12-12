@@ -19,6 +19,8 @@ package org.apache.seata.rm.datasource.xa;
 import org.apache.seata.core.context.RootContext;
 import org.apache.seata.core.model.BranchType;
 import org.apache.seata.rm.datasource.util.JdbcUtils;
+import org.apache.seata.rm.datasource.util.XAUtils;
+import org.apache.seata.sqlparser.util.JdbcConstants;
 
 import javax.sql.DataSource;
 import javax.sql.XAConnection;
@@ -49,22 +51,51 @@ public class DataSourceProxyXANative extends AbstractDataSourceProxyXA {
 
     @Override
     public Connection getConnection() throws SQLException {
+        if (isOceanBase() && dataSource != null) {
+            return getOceanBaseConnectionProxy(dataSource.getConnection());
+        }
         XAConnection xaConnection = xaDataSource.getXAConnection();
         return getConnectionProxy(xaConnection);
     }
 
     @Override
     public Connection getConnection(String username, String password) throws SQLException {
+        if (isOceanBase() && dataSource != null) {
+            return getOceanBaseConnectionProxy(dataSource.getConnection(username, password));
+        }
         XAConnection xaConnection = xaDataSource.getXAConnection(username, password);
         return getConnectionProxy(xaConnection);
     }
 
     protected Connection getConnectionProxy(XAConnection xaConnection) throws SQLException {
         Connection connection = xaConnection.getConnection();
+        return getConnectionProxy(connection, xaConnection);
+    }
+
+    private Connection getOceanBaseConnectionProxy(Connection connection) throws SQLException {
+        try {
+            Connection physicalConnection = connection.unwrap(Connection.class);
+            XAConnection xaConnection = XAUtils.createXAConnection(physicalConnection, this);
+            return getConnectionProxy(connection, xaConnection);
+        } catch (SQLException | RuntimeException e) {
+            try {
+                connection.close();
+            } catch (SQLException closeException) {
+                e.addSuppressed(closeException);
+            }
+            throw e;
+        }
+    }
+
+    private Connection getConnectionProxy(Connection connection, XAConnection xaConnection) throws SQLException {
         ConnectionProxyXA connectionProxyXA =
                 new ConnectionProxyXA(connection, xaConnection, this, RootContext.getXID());
         connectionProxyXA.init();
         return connectionProxyXA;
+    }
+
+    private boolean isOceanBase() {
+        return JdbcConstants.OCEANBASE.equals(dbType) || JdbcConstants.OCEANBASE_ORACLE.equals(dbType);
     }
 
     @Override

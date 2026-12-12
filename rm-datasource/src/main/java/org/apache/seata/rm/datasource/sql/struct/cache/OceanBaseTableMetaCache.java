@@ -166,21 +166,14 @@ public class OceanBaseTableMetaCache extends AbstractTableMetaCache {
                 }
             }
             if (!pkcol.isEmpty()) {
-                int matchCols = 0;
                 for (Map.Entry<String, IndexMeta> entry : tm.getAllIndexes().entrySet()) {
                     IndexMeta index = entry.getValue();
-                    if (index.getIndextype().value() == IndexType.UNIQUE.value()) {
-                        for (ColumnMeta col : index.getValues()) {
-                            if (pkcol.contains(col.getColumnName())) {
-                                matchCols++;
-                            }
-                        }
-                        if (matchCols == pkcol.size()) {
-                            index.setIndextype(IndexType.PRIMARY);
-                            break;
-                        } else {
-                            matchCols = 0;
-                        }
+                    boolean matchesPrimaryKey = index.getIndextype() == IndexType.UNIQUE
+                            && index.getValues().size() == pkcol.size()
+                            && index.getValues().stream().allMatch(column -> pkcol.contains(column.getColumnName()));
+                    if (matchesPrimaryKey) {
+                        index.setIndextype(IndexType.PRIMARY);
+                        break;
                     }
                 }
             }

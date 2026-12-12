@@ -18,9 +18,14 @@ package org.apache.seata.sqlparser.druid.oceanbase;
 
 import com.alibaba.druid.sql.SQLUtils;
 import com.alibaba.druid.sql.ast.SQLStatement;
+import com.alibaba.druid.sql.ast.expr.SQLBinaryOpExpr;
+import com.alibaba.druid.sql.ast.expr.SQLBinaryOperator;
+import com.alibaba.druid.sql.ast.expr.SQLIntegerExpr;
 import com.alibaba.druid.sql.ast.statement.SQLInsertStatement;
+import com.alibaba.druid.sql.dialect.mysql.ast.statement.MySqlInsertStatement;
 import com.alibaba.druid.sql.dialect.oracle.ast.expr.OracleBinaryDoubleExpr;
 import com.alibaba.druid.sql.dialect.oracle.ast.expr.OracleIntervalExpr;
+import com.alibaba.druid.sql.dialect.oracle.ast.stmt.OracleInsertStatement;
 import org.apache.seata.sqlparser.SQLParsingException;
 import org.apache.seata.sqlparser.SQLType;
 import org.apache.seata.sqlparser.struct.NotPlaceholderExpr;
@@ -41,6 +46,38 @@ public class OceanBaseInsertRecognizerTest {
 
         OceanBaseInsertRecognizer recognizer = new OceanBaseInsertRecognizer(sql, asts.get(0));
         Assertions.assertEquals(recognizer.getSQLType(), SQLType.INSERT);
+        Assertions.assertNull(recognizer.getDuplicateKeyUpdate());
+    }
+
+    @Test
+    public void testRecognizeInsertOnDuplicateKeyUpdate() {
+        String sql = "insert into t(id, name) values (?, ?) on duplicate key update name = values(name)";
+        List<SQLStatement> asts = SQLUtils.parseStatements(sql, DB_TYPE);
+
+        OceanBaseInsertRecognizer recognizer = new OceanBaseInsertRecognizer(sql, asts.get(0));
+        Assertions.assertEquals(SQLType.INSERT_ON_DUPLICATE_UPDATE, recognizer.getSQLType());
+        Assertions.assertEquals(Collections.singletonList("name"), recognizer.getDuplicateKeyUpdate());
+    }
+
+    @Test
+    public void testOracleInsertHasNoDuplicateKeyUpdate() {
+        OracleInsertStatement statement = new OracleInsertStatement();
+        OceanBaseInsertRecognizer recognizer = new OceanBaseInsertRecognizer("insert into t(id) values (?)", statement);
+
+        Assertions.assertEquals(SQLType.INSERT, recognizer.getSQLType());
+        Assertions.assertNull(recognizer.getDuplicateKeyUpdate());
+    }
+
+    @Test
+    public void testDuplicateKeyUpdateRejectsUnsupportedColumnExpression() {
+        String sql = "insert into t(id, name) values (?, ?) on duplicate key update name = values(name)";
+        MySqlInsertStatement statement = new MySqlInsertStatement();
+        SQLBinaryOpExpr update =
+                new SQLBinaryOpExpr(new SQLIntegerExpr(1), SQLBinaryOperator.Equality, new SQLIntegerExpr(2));
+        statement.getDuplicateKeyUpdate().add(update);
+
+        OceanBaseInsertRecognizer recognizer = new OceanBaseInsertRecognizer(sql, statement);
+        Assertions.assertThrows(SQLParsingException.class, recognizer::getDuplicateKeyUpdate);
     }
 
     @Test
