@@ -63,6 +63,7 @@ public class ExceptionSerializer implements Serializer<Exception, byte[]> {
             "java.io.EOFException",
             "java.net.SocketException",
             "java.net.ConnectException",
+            "javax.script.ScriptException",
             "java.io.FileNotFoundException",
             "java.util.concurrent.TimeoutException",
             "java.util.concurrent.ExecutionException",

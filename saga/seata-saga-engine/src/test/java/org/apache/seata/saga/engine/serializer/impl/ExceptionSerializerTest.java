@@ -115,6 +115,17 @@ class ExceptionSerializerTest {
         }
     }
 
+    @Test
+    void restoreStandardScriptErrorLocation() {
+        javax.script.ScriptException original = new javax.script.ScriptException("evaluation", "step", 3, 5);
+        ExceptionSerializer serializer = new ExceptionSerializer();
+        javax.script.ScriptException restored =
+                (javax.script.ScriptException) serializer.deserialize(serializer.serialize(original));
+        assertEquals("step", restored.getFileName());
+        assertEquals(3, restored.getLineNumber());
+        assertEquals(5, restored.getColumnNumber());
+    }
+
     private static class CustomTaskException extends RuntimeException {
         private static final long serialVersionUID = 1L;
     }
