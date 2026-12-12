@@ -27,8 +27,35 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class ControlEndpointPolicyTest {
     @Test
+    void originalClientFactoryCallsAnExistingEndpointWithDefaultSettings() throws Exception {
+        com.sun.net.httpserver.HttpServer server =
+                com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/metadata", exchange -> {
+            exchange.sendResponseHeaders(204, -1);
+            exchange.close();
+        });
+        server.start();
+        try {
+            RestClient client = new WebConfig().restClient(RestClient.builder());
+            org.junit.jupiter.api.Assertions.assertEquals(
+                    204,
+                    client.get()
+                            .uri("http://localhost:" + server.getAddress().getPort() + "/metadata")
+                            .retrieve()
+                            .toBodilessEntity()
+                            .getStatusCode()
+                            .value());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
     void configuredClientChecksTheDestinationBeforeConnecting() {
-        RestClient client = new WebConfig().restClient(RestClient.builder(), "192.0.2.10:8091");
+        WebConfig config = new WebConfig();
+        org.springframework.test.util.ReflectionTestUtils.setField(
+                config, "allowedControlEndpoints", "192.0.2.10:8091");
+        RestClient client = config.restClient(RestClient.builder());
         RestClientException error = assertThrows(RestClientException.class, () -> client.get()
                 .uri("http://tc.example:8091/metadata")
                 .retrieve()

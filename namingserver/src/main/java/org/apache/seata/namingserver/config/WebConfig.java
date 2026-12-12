@@ -37,14 +37,14 @@ import static org.apache.seata.namingserver.contants.NamingConstant.DEFAULT_WRIT
 @Configuration
 public class WebConfig {
 
+    @Value("${seata.namingserver.allowed-control-endpoints:}")
+    private String allowedControlEndpoints = "";
+
     @Bean
-    public RestClient restClient(
-            RestClient.Builder restClientBuilder,
-            @Value("${seata.namingserver.allowed-control-endpoints:}") String allowedControlEndpoints) {
+    public RestClient restClient(RestClient.Builder restClientBuilder) {
         ControlEndpointPolicy policy = new ControlEndpointPolicy(allowedControlEndpoints);
         HttpClient httpClient = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofMillis(DEFAULT_REQUEST_TIMEOUT))
-                .followRedirects(HttpClient.Redirect.NEVER)
                 .version(HttpClient.Version.HTTP_1_1)
                 .build();
         JdkClientHttpRequestFactory requestFactory = new JdkClientHttpRequestFactory(httpClient);
