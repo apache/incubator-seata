@@ -19,12 +19,14 @@ package org.apache.seata.namingserver.config;
 import jakarta.servlet.Filter;
 import org.apache.seata.namingserver.filter.ConsoleRemotingFilter;
 import org.apache.seata.namingserver.manager.NamingManager;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.Ordered;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientException;
 
 import java.net.http.HttpClient;
 import java.time.Duration;
@@ -36,14 +38,28 @@ import static org.apache.seata.namingserver.contants.NamingConstant.DEFAULT_WRIT
 public class WebConfig {
 
     @Bean
-    public RestClient restClient(RestClient.Builder restClientBuilder) {
+    public RestClient restClient(
+            RestClient.Builder restClientBuilder,
+            @Value("${seata.namingserver.allowed-control-endpoints:}") String allowedControlEndpoints) {
+        ControlEndpointPolicy policy = new ControlEndpointPolicy(allowedControlEndpoints);
         HttpClient httpClient = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofMillis(DEFAULT_REQUEST_TIMEOUT))
+                .followRedirects(HttpClient.Redirect.NEVER)
                 .version(HttpClient.Version.HTTP_1_1)
                 .build();
         JdkClientHttpRequestFactory requestFactory = new JdkClientHttpRequestFactory(httpClient);
         requestFactory.setReadTimeout(Duration.ofMillis(Math.max(DEFAULT_REQUEST_TIMEOUT, DEFAULT_WRITE_TIMEOUT)));
-        return restClientBuilder.requestFactory(requestFactory).build();
+        return restClientBuilder
+                .requestFactory(requestFactory)
+                .requestInterceptor((request, body, execution) -> {
+                    try {
+                        policy.check(request.getURI());
+                    } catch (IllegalArgumentException e) {
+                        throw new RestClientException("Rejected TC control endpoint", e);
+                    }
+                    return execution.execute(request, body);
+                })
+                .build();
     }
 
     @Bean
