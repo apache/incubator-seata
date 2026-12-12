@@ -61,6 +61,34 @@ class LockerManagerFactoryTest {
     }
 
     @Test
+    void testFacadeRoutesOperationsToCurrentManagerAfterReplacement() throws Exception {
+        LockManager first = mock(LockManager.class);
+        LockManager next = mock(LockManager.class);
+        BranchSession branch = new BranchSession();
+        org.apache.seata.server.session.GlobalSession global =
+                mock(org.apache.seata.server.session.GlobalSession.class);
+        lockManagerField().set(null, first);
+        LockManager facade = new DelegatingLockManager();
+        Mockito.when(first.acquireLock(branch)).thenReturn(true);
+        Assertions.assertTrue(facade.acquireLock(branch));
+        lockManagerField().set(null, next);
+        Mockito.when(next.acquireLock(branch, true, false)).thenReturn(true);
+        Mockito.when(next.releaseLock(branch)).thenReturn(true);
+        Mockito.when(next.releaseGlobalSessionLock(global)).thenReturn(true);
+        Mockito.when(next.isLockable("x", "r", "t:1")).thenReturn(true);
+        Assertions.assertTrue(facade.acquireLock(branch, true, false));
+        Assertions.assertTrue(facade.releaseLock(branch));
+        Assertions.assertTrue(facade.releaseGlobalSessionLock(global));
+        Assertions.assertTrue(facade.isLockable("x", "r", "t:1"));
+        facade.collectRowLocks(branch);
+        facade.updateLockStatus("x", LockStatus.Rollbacking);
+        Mockito.verify(next).collectRowLocks(branch);
+        Mockito.verify(next).updateLockStatus("x", LockStatus.Rollbacking);
+        Mockito.verify(first).acquireLock(branch);
+        Mockito.verifyNoMoreInteractions(first);
+    }
+
+    @Test
     void testUntypedFileModeAccessPreservesLegacyConstructor() throws Exception {
         Assertions.assertInstanceOf(FileLockManager.class, LockerManagerFactory.getLockManager());
         Assertions.assertNotNull(new FileLockManager());
@@ -204,8 +232,9 @@ class LockerManagerFactoryTest {
         org.apache.seata.common.loader.EnhancedServiceLoader.unload(LockManager.class);
         try (java.net.URLClassLoader loader = new java.net.URLClassLoader(
                 new java.net.URL[] {dir.toUri().toURL()}, getClass().getClassLoader())) {
+            LockManager original = null;
             if (cached) {
-                org.apache.seata.common.loader.EnhancedServiceLoader.load(LockManager.class, "file", loader);
+                original = org.apache.seata.common.loader.EnhancedServiceLoader.load(LockManager.class, "file", loader);
             } else {
                 // Load definitions without constructing a singleton with its no-argument constructor.
                 Assertions.assertThrows(
@@ -227,7 +256,11 @@ class LockerManagerFactoryTest {
                 Assertions.assertTrue(failure.getMessage().contains("prototype"));
                 Assertions.assertNull(lockManagerField().get(null));
                 LockerManagerFactory.init(LockMode.FILE);
-                Assertions.assertInstanceOf(provider, LockerManagerFactory.getLockManager());
+                FileLockManager fallback = Assertions.assertInstanceOf(provider, LockerManagerFactory.getLockManager());
+                Assertions.assertNotSame(store, fallback.getFileLockStore());
+                if (cached && provider != WrongPrototype.class) {
+                    Assertions.assertSame(original, fallback);
+                }
             }
         } finally {
             LockerManagerFactory.destroy();

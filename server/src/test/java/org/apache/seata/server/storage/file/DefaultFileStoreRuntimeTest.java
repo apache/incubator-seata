@@ -62,6 +62,70 @@ class DefaultFileStoreRuntimeTest {
     }
 
     @Test
+    void testRecoveryFailureCanRetryButCompletedOrClosedRuntimeCannot() throws Exception {
+        FileSessionManager sessions = Mockito.mock(FileSessionManager.class);
+        DefaultFileStoreRuntime runtime = new DefaultFileStoreRuntime(sessions, Mockito.mock(FileLockStore.class));
+        org.apache.seata.core.exception.TransactionException cause =
+                new org.apache.seata.core.exception.TransactionException("recovery");
+        StoreException failure = Assertions.assertThrows(
+                StoreException.class,
+                () -> runtime.recover(restored -> {
+                    throw cause;
+                }));
+        Assertions.assertSame(cause, failure.getCause());
+        Assertions.assertThrows(IllegalStateException.class, runtime::startBackgroundServices);
+        runtime.recover(restored -> {});
+        Assertions.assertThrows(IllegalStateException.class, () -> runtime.recover(restored -> {}));
+        runtime.close();
+        Assertions.assertThrows(IllegalStateException.class, runtime::startBackgroundServices);
+        Mockito.verify(sessions, Mockito.times(2)).reload();
+    }
+
+    @Test
+    void testClosePreservesReleaseAndDestroyFailures() throws Exception {
+        FileSessionManager sessions = Mockito.mock(FileSessionManager.class);
+        FileLockStore locks = Mockito.mock(FileLockStore.class);
+        GlobalSession first = Mockito.mock(GlobalSession.class);
+        GlobalSession second = Mockito.mock(GlobalSession.class);
+        Mockito.when(sessions.allSessions()).thenReturn(Arrays.asList(first, second));
+        RuntimeException primary = new IllegalStateException("first");
+        RuntimeException next = new IllegalStateException("second");
+        RuntimeException destroy = new IllegalStateException("destroy");
+        Mockito.when(locks.releaseGlobalLock(first)).thenThrow(primary);
+        Mockito.when(locks.releaseGlobalLock(second)).thenThrow(next);
+        Mockito.doThrow(destroy).when(sessions).destroy();
+        DefaultFileStoreRuntime runtime = new DefaultFileStoreRuntime(sessions, locks);
+        Assertions.assertSame(primary, Assertions.assertThrows(IllegalStateException.class, runtime::close));
+        Assertions.assertArrayEquals(new Throwable[] {next, destroy}, primary.getSuppressed());
+        runtime.close();
+        Mockito.verify(sessions).destroy();
+    }
+
+    @Test
+    void testCloseDestroysSessionsEvenWhenEnumerationFails() {
+        FileSessionManager sessions = Mockito.mock(FileSessionManager.class);
+        AssertionError cause = new AssertionError("enumeration");
+        Mockito.when(sessions.allSessions()).thenThrow(cause);
+        DefaultFileStoreRuntime runtime = new DefaultFileStoreRuntime(sessions, Mockito.mock(FileLockStore.class));
+        Assertions.assertSame(cause, Assertions.assertThrows(AssertionError.class, runtime::close));
+        Mockito.verify(sessions).destroy();
+    }
+
+    @Test
+    void testProviderPreservesSessionOpenFailure() {
+        java.io.IOException cause = new java.io.IOException("open");
+        DefaultFileStoreProvider provider = new DefaultFileStoreProvider() {
+            @Override
+            protected FileSessionManager createSessionManager(FileStoreContext context) throws java.io.IOException {
+                throw cause;
+            }
+        };
+        StoreException failure = Assertions.assertThrows(
+                StoreException.class, () -> provider.open(new FileStoreContext("root.data", tempDir)));
+        Assertions.assertSame(cause, failure.getCause());
+    }
+
+    @Test
     void testRecoverReloadsAppendLogBeforePassingSessionsToConsumer() throws Exception {
         FileSessionManager sessionManager = Mockito.mock(FileSessionManager.class);
         FileLockStore lockStore = Mockito.mock(FileLockStore.class);

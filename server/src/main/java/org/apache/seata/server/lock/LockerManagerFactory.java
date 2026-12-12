@@ -18,8 +18,6 @@ package org.apache.seata.server.lock;
 
 import org.apache.seata.common.exception.StoreException;
 import org.apache.seata.common.loader.EnhancedServiceLoader;
-import org.apache.seata.common.loader.LoadLevel;
-import org.apache.seata.common.loader.Scope;
 import org.apache.seata.common.store.LockMode;
 import org.apache.seata.server.storage.file.spi.FileLockStore;
 import org.apache.seata.server.storage.file.spi.FileLockStoreAware;
@@ -103,8 +101,11 @@ public class LockerManagerFactory {
                     && argumentTypes[0] == FileLockStore.class;
             LockManager candidate;
             try {
-                candidate = EnhancedServiceLoader.load(
-                        LockManager.class, resolvedLockMode.getName(), argumentTypes, arguments);
+                candidate = runtimeBinding
+                        ? EnhancedServiceLoader.loadPrototype(
+                                LockManager.class, resolvedLockMode.getName(), argumentTypes, arguments)
+                        : EnhancedServiceLoader.load(
+                                LockManager.class, resolvedLockMode.getName(), argumentTypes, arguments);
             } catch (RuntimeException failure) {
                 if (runtimeBinding) {
                     throw new StoreException(
@@ -116,10 +117,7 @@ public class LockerManagerFactory {
                 throw failure;
             }
             if (runtimeBinding) {
-                LoadLevel level = candidate.getClass().getAnnotation(LoadLevel.class);
-                if (level == null
-                        || level.scope() != Scope.PROTOTYPE
-                        || !(candidate instanceof FileLockStoreAware)
+                if (!(candidate instanceof FileLockStoreAware)
                         || ((FileLockStoreAware) candidate).getFileLockStore() != arguments[0]) {
                     throw new StoreException(
                             "Cannot install " + candidate.getClass().getName()
