@@ -111,6 +111,22 @@ public class ForySerializerTest {
     }
 
     @Test
+    public void testArrayClassResolutionPolicy() {
+        ForySerializerFactory.getInstance().get().execute(fory -> {
+            ClassResolver resolver = fory.getClassResolver();
+            for (String name : new String[] {int[][].class.getName(), String[][].class.getName()}) {
+                Assertions.assertTrue(resolver.getClassChecker().checkClass(resolver, name));
+            }
+            for (String name :
+                    new String[] {"[[", "[V", "[Xname;", "[Ljava.lang.String", ForySerializerTest[].class.getName()}) {
+                Assertions.assertThrows(InsecureException.class, () -> resolver.getClassChecker()
+                        .checkClass(resolver, name));
+            }
+            return null;
+        });
+    }
+
+    @Test
     public void testLoadSerializerWithType() {
         Serializer serializerFury = SerializerServiceLoader.load(SerializerType.FURY);
         Assertions.assertNotNull(serializerFury, "FURY Serializer should be available");
