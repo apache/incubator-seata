@@ -502,6 +502,7 @@
                         <exclude>**/cluster/manager/ClusterWatcherManagerTest.java</exclude>
                         <exclude>**/storage/file/store/FileStoreFailureUnitTest.java</exclude>
                         <exclude>**/coordinator/BranchReportShutdownTest.java</exclude>
+                        <exclude>**/coordinator/RegistrationShutdownTest.java</exclude>
                         <exclude>**/coordinator/InboundRequestShutdownTest.java</exclude>
                     </excludes>
                 </configuration>
@@ -534,6 +535,7 @@
                                 <include>**/cluster/manager/ClusterWatcherManagerTest.java</include>
                                 <include>**/storage/file/store/FileStoreFailureUnitTest.java</include>
                                 <include>**/coordinator/BranchReportShutdownTest.java</include>
+                                <include>**/coordinator/RegistrationShutdownTest.java</include>
                                 <include>**/coordinator/InboundRequestShutdownTest.java</include>
                             </includes>
                         </configuration>

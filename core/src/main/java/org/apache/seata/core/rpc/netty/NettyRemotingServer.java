@@ -49,7 +49,7 @@ public class NettyRemotingServer extends AbstractNettyRemotingServer {
     private TransactionMessageHandler transactionMessageHandler;
 
     private volatile boolean drainingRequests;
-    private ServerOnRequestProcessor onRequestProcessor;
+    private volatile ServerOnRequestProcessor onRequestProcessor;
 
     private final AtomicBoolean initialized = new AtomicBoolean(false);
 
@@ -66,6 +66,10 @@ public class NettyRemotingServer extends AbstractNettyRemotingServer {
     public synchronized void init() {
         if (!drainingRequests && initialized.compareAndSet(false, true)) {
             registerProcessor();
+            // A concurrent stop may have observed no processor before it was published.
+            if (drainingRequests) {
+                onRequestProcessor.stopAcceptingRequests();
+            }
             super.init();
         }
     }
@@ -148,19 +152,24 @@ public class NettyRemotingServer extends AbstractNettyRemotingServer {
     }
 
     /** Stop new transactions while keeping established RM channels available for phase-two replies and reports. */
-    public synchronized void stopAcceptingRequests() {
+    public void stopAcceptingRequests() {
         drainingRequests = true;
-        if (onRequestProcessor != null) {
-            onRequestProcessor.stopAcceptingRequests();
+        ServerOnRequestProcessor processor = onRequestProcessor;
+        if (processor != null) {
+            processor.stopAcceptingRequests();
         }
         stopAcceptingConnections();
     }
 
     /** Wait for queued requests, including their asynchronous work, before closing their downstream resources. */
-    public synchronized void drainRequests() {
+    public void drainRequests() {
         stopAcceptingRequests();
-        if (onRequestProcessor != null) {
-            onRequestProcessor.destroy();
+        // The listener is closed even if init is waiting for an external registry. Finish initialization
+        // before destroying its resources, so a late registration cannot outlive the transport.
+        synchronized (this) {
+            if (onRequestProcessor != null) {
+                onRequestProcessor.destroy();
+            }
         }
     }
 

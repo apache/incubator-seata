@@ -146,7 +146,7 @@ class BranchReportShutdownTest extends AbstractTcShutdownTestSupport {
         }
     }
 
-    private static class Peer implements AutoCloseable {
+    static class Peer implements AutoCloseable {
         private final BlockingQueue<RpcMessage> received = new LinkedBlockingQueue<>();
         private final NettyClientBootstrap client;
         private final Channel channel;
