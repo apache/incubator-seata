@@ -16,6 +16,7 @@
  */
 package org.apache.seata.core.rpc.processor.server;
 
+import com.google.common.util.concurrent.Uninterruptibles;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandlerContext;
 import org.apache.seata.common.ConfigurationKeys;
@@ -58,8 +59,11 @@ import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 
@@ -90,6 +94,10 @@ public class ServerOnRequestProcessor implements RemotingProcessor, Disposable {
 
     private final TransactionMessageHandler transactionMessageHandler;
 
+    private final CountDownLatch drained = new CountDownLatch(1);
+    private boolean stopping;
+    private boolean finishWhenIdle;
+    private int inFlight;
     private ExecutorService batchResponseExecutorService;
 
     private final ConcurrentMap<Channel, BlockingQueue<QueueItem>> basketMap = new ConcurrentHashMap<>();
@@ -141,10 +149,78 @@ public class ServerOnRequestProcessor implements RemotingProcessor, Disposable {
         }
     }
 
+    public synchronized void stopAcceptingRequests() {
+        stopping = true;
+    }
+
+    public void dispatch(RpcMessage message, Executor executor, Runnable task) {
+        synchronized (this) {
+            if (stopping) {
+                if (drained.getCount() == 0 || !containsReport(message.getBody())) {
+                    return;
+                }
+                // Reports can unblock a phase-two call. A legacy mixed frame may itself wait for another RM
+                // reply, so keep both the transaction worker and the branch-result executor available.
+                executor = CompletableFuture::runAsync;
+            }
+            inFlight++;
+        }
+        executeTracked(executor, task);
+    }
+
+    private static boolean containsReport(Object message) {
+        if (message instanceof MergedWarpMessage) {
+            // Pre-2.3 clients can require one positional response for the entire merged frame.
+            return ((MergedWarpMessage) message).msgs.stream().anyMatch(ServerOnRequestProcessor::isReport);
+        }
+        return isReport(message);
+    }
+
+    private static boolean isReport(Object message) {
+        return message instanceof BranchReportRequest || message instanceof GlobalReportRequest;
+    }
+
+    private void executeMergedTask(Runnable task) {
+        synchronized (this) {
+            inFlight++;
+        }
+        executeTracked(CompletableFuture::runAsync, task);
+    }
+
+    private void executeTracked(Executor executor, Runnable task) {
+        FutureTask<Void> tracked = new FutureTask<Void>(task, null) {
+            @Override
+            protected void done() {
+                requestFinished();
+            }
+        };
+        try {
+            executor.execute(tracked);
+        } catch (RuntimeException | Error failure) {
+            tracked.cancel(false);
+            throw failure;
+        }
+    }
+
+    private synchronized void requestFinished() {
+        if (--inFlight == 0 && finishWhenIdle) {
+            drained.countDown();
+        }
+    }
+
     @Override
     public void destroy() {
+        synchronized (this) {
+            stopping = true;
+            finishWhenIdle = true;
+            if (inFlight == 0) {
+                drained.countDown();
+            }
+        }
+        Uninterruptibles.awaitUninterruptibly(drained);
         if (batchResponseExecutorService != null) {
             batchResponseExecutorService.shutdown();
+            Uninterruptibles.awaitTerminationUninterruptibly(batchResponseExecutorService);
         }
     }
 
@@ -165,7 +241,7 @@ public class ServerOnRequestProcessor implements RemotingProcessor, Disposable {
                     AbstractMessage msg = msgs.get(i);
                     int msgId = msgIds.get(i);
                     if (PARALLEL_REQUEST_HANDLE) {
-                        CompletableFuture.runAsync(
+                        executeMergedTask(
                                 () -> handleRequestsByMergedWarpMessageBy150(msg, msgId, rpcMessage, ctx, rpcContext));
                     } else {
                         handleRequestsByMergedWarpMessageBy150(msg, msgId, rpcMessage, ctx, rpcContext);
@@ -180,8 +256,10 @@ public class ServerOnRequestProcessor implements RemotingProcessor, Disposable {
                             completableFutures = new ArrayList<>();
                         }
                         int finalI = i;
-                        completableFutures.add(CompletableFuture.supplyAsync(() -> handleRequestsByMergedWarpMessage(
-                                ((MergedWarpMessage) message).msgs.get(finalI), rpcContext)));
+                        completableFutures.add(CompletableFuture.supplyAsync(
+                                () -> handleRequestsByMergedWarpMessage(
+                                        ((MergedWarpMessage) message).msgs.get(finalI), rpcContext),
+                                this::executeMergedTask));
                     } else {
                         results.add(
                                 i,
@@ -261,7 +339,10 @@ public class ServerOnRequestProcessor implements RemotingProcessor, Disposable {
     private class BatchResponseRunnable implements Runnable {
         @Override
         public void run() {
-            while (true) {
+            boolean lastBatch = false;
+            while (!lastBatch) {
+                // Once all producers have finished, make one final pass before the transport closes.
+                lastBatch = batchResponseExecutorService.isShutdown();
                 synchronized (batchResponseLock) {
                     try {
                         batchResponseLock.wait(MAX_BATCH_RESPONSE_MILLS);

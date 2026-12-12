@@ -836,7 +836,13 @@ public class DefaultCoordinator extends AbstractTCInboundHandler implements Tran
         schedulers.put(TX_TIMEOUT_CHECK, timeoutCheck);
         schedulers.put(UNDOLOG_DELETE, undoLogDelete);
         schedulers.values().forEach(ScheduledThreadPoolExecutor::shutdown);
+        if (remotingServer instanceof NettyRemotingServer) {
+            ((NettyRemotingServer) remotingServer).stopAcceptingRequests();
+        }
         schedulers.forEach(DefaultCoordinator::awaitTermination);
+        if (remotingServer instanceof NettyRemotingServer) {
+            ((NettyRemotingServer) remotingServer).drainRequests();
+        }
         // In-flight retries can enqueue branch removals until their last branch completes.
         if (branchRemoveExecutor != null) {
             branchRemoveExecutor.shutdown();

@@ -16,9 +16,11 @@
  */
 package org.apache.seata.core.rpc.netty;
 
+import com.google.common.util.concurrent.Uninterruptibles;
 import io.netty.bootstrap.ServerBootstrap;
 import io.netty.buffer.PooledByteBufAllocator;
 import io.netty.channel.Channel;
+import io.netty.channel.ChannelFuture;
 import io.netty.channel.ChannelHandler;
 import io.netty.channel.ChannelInitializer;
 import io.netty.channel.ChannelOption;
@@ -47,8 +49,9 @@ import org.slf4j.LoggerFactory;
 
 import java.net.InetSocketAddress;
 import java.net.SocketException;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.apache.seata.common.DefaultValues.SERVICE_DEFAULT_PORT;
 
@@ -66,7 +69,10 @@ public class NettyServerBootstrap implements RemotingBootstrap {
     private final NettyServerConfig nettyServerConfig;
     private ChannelHandler[] channelHandlers;
     private int listenPort;
-    private final AtomicBoolean initialized = new AtomicBoolean(false);
+    private Channel listeningChannel;
+    private volatile boolean stopped;
+    private final List<RegistryService<?>> attemptedRegistries = new ArrayList<>();
+    private boolean initialized;
 
     public NettyServerBootstrap(NettyServerConfig nettyServerConfig) {
         this.nettyServerConfig = nettyServerConfig;
@@ -204,17 +210,21 @@ public class NettyServerBootstrap implements RemotingBootstrap {
                 });
 
         try {
-            this.serverBootstrap.bind(port).sync();
+            synchronized (this) {
+                if (stopped) {
+                    return;
+                }
+                ChannelFuture binding = this.serverBootstrap.bind(port);
+                listeningChannel = binding.channel();
+                binding.sync();
+            }
             LOGGER.info("Server started, service listen port: {}", getListenPort());
             Instance instance = Instance.getInstance();
             // Lines 177-180 are just for compatibility with test cases
             if (instance.getTransaction() == null) {
                 Instance.getInstance().setTransaction(new Node.Endpoint(XID.getIpAddress(), XID.getPort(), "netty"));
             }
-            for (RegistryService<?> registryService : MultiRegistryFactory.getInstances()) {
-                registryService.register(Instance.getInstance());
-            }
-            initialized.set(true);
+            registerServices();
         } catch (SocketException se) {
             throw new RuntimeException("Server start failed, the listen port: " + getListenPort(), se);
         } catch (Exception exx) {
@@ -222,25 +232,80 @@ public class NettyServerBootstrap implements RemotingBootstrap {
         }
     }
 
+    private void registerServices() throws Exception {
+        synchronized (attemptedRegistries) {
+            try {
+                for (RegistryService<?> registry : MultiRegistryFactory.getInstances()) {
+                    if (stopped) {
+                        break;
+                    }
+                    attemptedRegistries.add(registry);
+                    registry.register(Instance.getInstance());
+                }
+                initialized = true;
+            } catch (Exception failure) {
+                stopAcceptingConnections();
+                // A registry can apply a registration before its acknowledgement fails to reach the TC.
+                closeRegistries();
+                throw failure;
+            }
+        }
+    }
+
+    synchronized void stopAcceptingConnections() {
+        stopped = true;
+        if (listeningChannel == null) {
+            return;
+        }
+        // Closing the listening socket leaves the accepted RM/TM channels and their event loops running.
+        listeningChannel.close().syncUninterruptibly();
+        listeningChannel = null;
+    }
+
     @Override
     public void shutdown() {
+        stopAcceptingConnections();
         try {
             if (LOGGER.isInfoEnabled()) {
                 LOGGER.info("Shutting server down, the listen port: {}", getListenPort());
             }
-            if (initialized.get()) {
-                for (RegistryService registryService : MultiRegistryFactory.getInstances()) {
-                    registryService.unregister(Instance.getInstance());
-                    registryService.close();
-                }
-                // wait a few seconds for server transport
-                TimeUnit.SECONDS.sleep(nettyServerConfig.getServerShutdownWaitTime());
+            boolean waitForTransport;
+            synchronized (attemptedRegistries) {
+                waitForTransport = initialized;
+                initialized = false;
+                closeRegistries();
             }
-
-            this.eventLoopGroupBoss.shutdownGracefully();
-            this.eventLoopGroupWorker.shutdownGracefully();
+            if (waitForTransport) {
+                // wait a few seconds for server transport
+                Uninterruptibles.sleepUninterruptibly(nettyServerConfig.getServerShutdownWaitTime(), TimeUnit.SECONDS);
+            }
         } catch (Exception exx) {
             LOGGER.error("shutdown execute error: {}", exx.getMessage(), exx);
+        } finally {
+            this.eventLoopGroupBoss.shutdownGracefully();
+            this.eventLoopGroupWorker.shutdownGracefully();
         }
+    }
+
+    private void closeRegistries() {
+        for (RegistryService<?> registryService : attemptedRegistries) {
+            try {
+                registryService.unregister(Instance.getInstance());
+            } catch (Exception ex) {
+                LOGGER.error(
+                        "Failed to unregister TC from {}",
+                        registryService.getClass().getName(),
+                        ex);
+            }
+            try {
+                registryService.close();
+            } catch (Exception ex) {
+                LOGGER.error(
+                        "Failed to close registry {}",
+                        registryService.getClass().getName(),
+                        ex);
+            }
+        }
+        attemptedRegistries.clear();
     }
 }
