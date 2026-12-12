@@ -43,13 +43,33 @@ public class ForySerializerFactory {
 
         // register allow class
         f.getClassResolver().setClassChecker((classResolver, className) -> {
-            if (!SerializerSecurityRegistry.getAllowClassPattern().contains(className)) {
+            if (!isAllowed(className)) {
                 throw new InsecureException("Unrecognized RPC class: " + className);
             }
             return true;
         });
         return f;
     });
+
+    private static boolean isAllowed(String className) {
+        if (className.startsWith("[")) {
+            int component = 1;
+            while (component < className.length() && className.charAt(component) == '[') {
+                component++;
+            }
+            if (component == className.length()) {
+                return false;
+            }
+            if (component == className.length() - 1) {
+                return "ZBCSIJFD".indexOf(className.charAt(component)) >= 0;
+            }
+            if (className.charAt(component) != 'L' || !className.endsWith(";")) {
+                return false;
+            }
+            className = className.substring(component + 1, className.length() - 1);
+        }
+        return SerializerSecurityRegistry.getAllowClassPattern().contains(className);
+    }
 
     public static ForySerializerFactory getInstance() {
         return FACTORY;
