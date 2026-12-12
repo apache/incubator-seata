@@ -18,12 +18,65 @@ package org.apache.seata.core.rpc.netty;
 
 import io.netty.channel.EventLoopGroup;
 import io.netty.channel.MultiThreadIoEventLoopGroup;
+import org.apache.seata.common.metadata.Instance;
+import org.apache.seata.discovery.registry.MultiRegistryFactory;
+import org.apache.seata.discovery.registry.RegistryService;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 
+import java.io.IOException;
+import java.util.Arrays;
+
 class NettyServerBootstrapTest {
+
+    @Test
+    void shutsDownAllRegistriesWhenUnregisterOrCloseFails() throws Exception {
+        RegistryService<?> unregisterFails = Mockito.mock(RegistryService.class);
+        RegistryService<?> closeFails = Mockito.mock(RegistryService.class);
+        RegistryService<?> healthy = Mockito.mock(RegistryService.class);
+        Instance instance = Mockito.mock(Instance.class);
+        try (MockedStatic<MultiRegistryFactory> registries = Mockito.mockStatic(MultiRegistryFactory.class);
+                MockedStatic<Instance> instances = Mockito.mockStatic(Instance.class)) {
+            registries
+                    .when(MultiRegistryFactory::getInstances)
+                    .thenReturn(Arrays.asList(unregisterFails, closeFails, healthy));
+            instances.when(Instance::getInstance).thenReturn(instance);
+            Mockito.doThrow(new IOException("unregister failed"))
+                    .when(unregisterFails)
+                    .unregister(instance);
+            Mockito.doThrow(new IOException("close failed")).when(closeFails).close();
+
+            NettyServerConfig config = Mockito.spy(new NettyServerConfig());
+            Mockito.doReturn(1).when(config).getServerWorkerThreads();
+            Mockito.doReturn(0).when(config).getServerShutdownWaitTime();
+            NettyServerBootstrap bootstrap = new NettyServerBootstrap(config) {
+                @Override
+                public int getListenPort() {
+                    return 0;
+                }
+            };
+            try {
+                bootstrap.start();
+                bootstrap.shutdown();
+                bootstrap.shutdown();
+                for (RegistryService<?> registry : Arrays.asList(unregisterFails, closeFails, healthy)) {
+                    Mockito.verify(registry).register(instance);
+                    Mockito.verify(registry).unregister(instance);
+                    Mockito.verify(registry).close();
+                }
+            } finally {
+                bootstrap.shutdown();
+                getEventLoopGroup(bootstrap, "eventLoopGroupBoss")
+                        .terminationFuture()
+                        .syncUninterruptibly();
+                getEventLoopGroup(bootstrap, "eventLoopGroupWorker")
+                        .terminationFuture()
+                        .syncUninterruptibly();
+            }
+        }
+    }
 
     @Test
     void testNioEventLoopGroups() {

@@ -244,14 +244,24 @@ public class NettyServerBootstrap implements RemotingBootstrap {
                 for (RegistryService registryService : MultiRegistryFactory.getInstances()) {
                     try {
                         registryService.unregister(Instance.getInstance());
-                    } finally {
+                    } catch (Exception ex) {
+                        LOGGER.error(
+                                "Failed to unregister TC from {}",
+                                registryService.getClass().getName(),
+                                ex);
+                    }
+                    try {
                         registryService.close();
+                    } catch (Exception ex) {
+                        LOGGER.error(
+                                "Failed to close registry {}",
+                                registryService.getClass().getName(),
+                                ex);
                     }
                 }
                 // wait a few seconds for server transport
                 Uninterruptibles.sleepUninterruptibly(nettyServerConfig.getServerShutdownWaitTime(), TimeUnit.SECONDS);
             }
-
         } catch (Exception exx) {
             LOGGER.error("shutdown execute error: {}", exx.getMessage(), exx);
         } finally {
