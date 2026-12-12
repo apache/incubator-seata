@@ -21,6 +21,9 @@ import org.apache.fory.ThreadLocalFory;
 import org.apache.fory.ThreadSafeFory;
 import org.apache.fory.config.CompatibleMode;
 import org.apache.fory.config.Language;
+import org.apache.fory.serializer.JdkProxySerializer;
+import org.apache.fory.serializer.LambdaSerializer;
+import org.apache.fory.serializer.Serializer;
 import org.apache.seata.common.executor.Initialize;
 import org.apache.seata.common.loader.LoadLevel;
 import org.apache.seata.rm.datasource.undo.BranchUndoLog;
@@ -30,18 +33,32 @@ import org.apache.seata.rm.datasource.undo.UndoLogParser;
 public class ForyUndoLogParser implements UndoLogParser, Initialize {
     public static final String NAME = "fory";
 
-    private static final ThreadSafeFory FORY = new ThreadLocalFory(classLoader -> Fory.builder()
-            .withLanguage(Language.JAVA)
-            // In JAVA mode, classes cannot be registered by tag, and the different registration order between the
-            // server and the client will cause deserialization failure
-            // In XLANG cross-language mode has problems with Java class serialization, such as enum classes
-            // [https://github.com/apache/fory/issues/1644].
-            .requireClassRegistration(false)
-            // enable reference tracking for shared/circular reference.
-            .withRefTracking(true)
-            .withClassLoader(classLoader)
-            .withCompatibleMode(CompatibleMode.COMPATIBLE)
-            .build());
+    private static final ThreadSafeFory FORY = new ThreadLocalFory(classLoader -> {
+        Fory fory = Fory.builder()
+                .withLanguage(Language.JAVA)
+                // In JAVA mode, classes cannot be registered by tag, and the different registration order between the
+                // server and the client will cause deserialization failure
+                // In XLANG cross-language mode has problems with Java class serialization, such as enum classes
+                // [https://github.com/apache/fory/issues/1644].
+                .requireClassRegistration(false)
+                // enable reference tracking for shared/circular reference.
+                .withRefTracking(true)
+                .withClassLoader(classLoader)
+                .withCompatibleMode(CompatibleMode.COMPATIBLE)
+                .build();
+        fory.getClassResolver().setClassChecker((resolver, name) -> {
+            UndoLogValueTypes.requireAllowed(name);
+            return true;
+        });
+        rejectIndirectType(fory, JdkProxySerializer.ReplaceStub.class);
+        rejectIndirectType(fory, LambdaSerializer.ReplaceStub.class);
+        return fory;
+    });
+
+    private static <T> void rejectIndirectType(Fory fory, Class<T> type) {
+        // Keep the built-in IDs stable. The base serializer rejects both reading and writing.
+        fory.getClassResolver().setSerializer(type, new Serializer<T>(fory, type) {});
+    }
 
     @Override
     public void init() {}

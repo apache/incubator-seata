@@ -19,6 +19,9 @@ package org.apache.seata.rm.datasource.undo.parser;
 import com.alibaba.fastjson2.JSONB;
 import com.alibaba.fastjson2.JSONReader;
 import com.alibaba.fastjson2.JSONWriter;
+import com.alibaba.fastjson2.util.TypeUtils;
+import com.alibaba.fastjson2.writer.ObjectWriter;
+import com.alibaba.fastjson2.writer.ObjectWriterProvider;
 import org.apache.seata.common.executor.Initialize;
 import org.apache.seata.common.json.Fastjson2JsonbParser;
 import org.apache.seata.common.json.Fastjson2ObjectReaderWarmup;
@@ -31,6 +34,7 @@ import org.apache.seata.rm.datasource.undo.SQLUndoLog;
 import org.apache.seata.rm.datasource.undo.UndoLogParser;
 import org.apache.seata.sqlparser.SQLType;
 
+import java.lang.reflect.Type;
 import java.util.ArrayList;
 
 @LoadLevel(name = Fastjson2UndoLogParser.NAME)
@@ -39,6 +43,15 @@ public class Fastjson2UndoLogParser implements UndoLogParser, Initialize {
 
     private JSONReader.Feature[] jsonReaderFeature;
     private JSONWriter.Feature[] jsonWriterFeature;
+    private final ObjectWriterProvider writerProvider = new ObjectWriterProvider() {
+        @Override
+        public ObjectWriter getObjectWriter(Type type, Class objectClass, boolean fieldBased) {
+            if (objectClass != null && !objectClass.isPrimitive() && !objectClass.isInterface()) {
+                UndoLogValueTypes.requireAllowed(objectClass.getName());
+            }
+            return super.getObjectWriter(type, objectClass, fieldBased);
+        }
+    };
 
     @Override
     public void init() {
@@ -49,8 +62,7 @@ public class Fastjson2UndoLogParser implements UndoLogParser, Initialize {
             // It will be safer under FieldBased configuration
             JSONReader.Feature.FieldBased,
             JSONReader.Feature.IgnoreAutoTypeNotMatch,
-            JSONReader.Feature.UseNativeObject,
-            JSONReader.Feature.SupportAutoType
+            JSONReader.Feature.UseNativeObject
         };
 
         jsonWriterFeature = new JSONWriter.Feature[] {
@@ -89,11 +101,16 @@ public class Fastjson2UndoLogParser implements UndoLogParser, Initialize {
 
     @Override
     public byte[] encode(BranchUndoLog branchUndoLog) {
-        return JSONB.toBytes(branchUndoLog, jsonWriterFeature);
+        return JSONB.toBytes(branchUndoLog, new JSONWriter.Context(writerProvider, jsonWriterFeature));
     }
 
     @Override
     public BranchUndoLog decode(byte[] bytes) {
-        return Fastjson2JsonbParser.parseObject(bytes, BranchUndoLog.class, jsonReaderFeature);
+        JSONReader.AutoTypeBeforeHandler types = (name, expected, features) -> {
+            Class<?> mapped = TypeUtils.getMapping(name);
+            UndoLogValueTypes.requireAllowed(mapped == null ? name : mapped.getName());
+            return mapped == null ? TypeUtils.loadClass(name) : mapped;
+        };
+        return Fastjson2JsonbParser.parseObject(bytes, BranchUndoLog.class, types, jsonReaderFeature);
     }
 }
