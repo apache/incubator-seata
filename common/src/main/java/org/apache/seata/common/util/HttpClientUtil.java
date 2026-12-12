@@ -42,6 +42,8 @@ public class HttpClientUtil {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(HttpClientUtil.class);
 
+    private static final Map<Integer, OkHttpClient> MANAGEMENT_CLIENTS = new ConcurrentHashMap<>();
+
     private static final Map<Integer /*timeout*/, OkHttpClient> HTTP_CLIENT_MAP = new ConcurrentHashMap<>();
 
     private static final Map<Integer /*readTimeoutSeconds*/, OkHttpClient> HTTP2_CLIENT_MAP = new ConcurrentHashMap<>();
@@ -73,6 +75,9 @@ public class HttpClientUtil {
     private static void shutdownHttpClients() {
         delayBeforeHttp1ClientShutdown();
         for (OkHttpClient client : HTTP_CLIENT_MAP.values()) {
+            shutdownHttpClient(client);
+        }
+        for (OkHttpClient client : MANAGEMENT_CLIENTS.values()) {
             shutdownHttpClient(client);
         }
         for (OkHttpClient client : HTTP2_CLIENT_MAP.values()) {
@@ -179,6 +184,28 @@ public class HttpClientUtil {
                 .readTimeout(timeoutMillis, TimeUnit.MILLISECONDS)
                 .writeTimeout(timeoutMillis, TimeUnit.MILLISECONDS)
                 .build());
+    }
+
+    public static Response managementRequest(
+            String url, Map<String, String> params, Map<String, String> headers, int timeout, boolean post)
+            throws IOException {
+        if (!url.startsWith("https://")) {
+            throw new IllegalArgumentException("Expected HTTPS for TC management");
+        }
+        Request request = post
+                ? buildRequest(url, headers, createRequestBody(params, headers.get("Content-Type")), "POST")
+                : buildRequest(buildUrlWithParams(url, params), headers, null, "GET");
+        OkHttpClient client = MANAGEMENT_CLIENTS.computeIfAbsent(timeout, key -> new OkHttpClient.Builder()
+                .sslSocketFactory(
+                        ManagementTls.current().context().getSocketFactory(),
+                        ManagementTls.current().trustManager())
+                .protocols(Collections.singletonList(Protocol.HTTP_1_1))
+                .followRedirects(false)
+                .connectTimeout(key, TimeUnit.MILLISECONDS)
+                .readTimeout(key, TimeUnit.MILLISECONDS)
+                .writeTimeout(key, TimeUnit.MILLISECONDS)
+                .build());
+        return client.newCall(request).execute();
     }
 
     private static Request buildRequest(

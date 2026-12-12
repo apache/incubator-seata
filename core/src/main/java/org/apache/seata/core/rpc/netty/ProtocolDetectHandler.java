@@ -60,12 +60,10 @@ public class ProtocolDetectHandler extends ByteToMessageDecoder {
             in.resetReaderIndex();
         }
 
-        byte[] preface = new byte[in.readableBytes()];
-        in.readBytes(preface);
-        LOGGER.error(
-                "Can not recognize protocol from remote {}, preface = {}",
+        LOGGER.warn(
+                "Unrecognized protocol from {}, buffered {} bytes",
                 ctx.channel().remoteAddress(),
-                preface);
+                in.readableBytes());
         in.clear();
         ctx.close();
     }

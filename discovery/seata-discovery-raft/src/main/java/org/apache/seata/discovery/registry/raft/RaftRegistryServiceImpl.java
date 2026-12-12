@@ -35,6 +35,7 @@ import org.apache.seata.common.thread.NamedThreadFactory;
 import org.apache.seata.common.thread.ThreadPoolExecutorFactory;
 import org.apache.seata.common.util.CollectionUtils;
 import org.apache.seata.common.util.HttpClientUtil;
+import org.apache.seata.common.util.ManagementTls;
 import org.apache.seata.common.util.NetUtil;
 import org.apache.seata.common.util.SeataHttpWatch;
 import org.apache.seata.common.util.StringUtils;
@@ -275,7 +276,7 @@ public class RaftRegistryServiceImpl implements RegistryService<ConfigChangeList
     }
 
     private static WatchProtocol resolveWatchProtocol(String clusterName) {
-        if (StringUtils.isBlank(clusterName)) {
+        if (ManagementTls.enabled() || StringUtils.isBlank(clusterName)) {
             return WatchProtocol.HTTP1;
         }
 
@@ -299,6 +300,23 @@ public class RaftRegistryServiceImpl implements RegistryService<ConfigChangeList
         return hasNode ? WatchProtocol.HTTP2 : WatchProtocol.HTTP1;
     }
 
+    private static Response requestTc(
+            String address,
+            String path,
+            Map<String, String> params,
+            Map<String, String> headers,
+            int timeout,
+            boolean post)
+            throws IOException {
+        String url = ManagementTls.scheme() + "://" + address + path;
+        if (ManagementTls.enabled()) {
+            return HttpClientUtil.managementRequest(url, params, headers, timeout, post);
+        }
+        return post
+                ? HttpClientUtil.doPost(url, params, headers, timeout)
+                : HttpClientUtil.doGet(url, params, headers, timeout);
+    }
+
     private static boolean watchHttp1(String clusterName) throws RetryableException {
         Map<String, String> header = new HashMap<>();
         header.put(HTTP.CONTENT_TYPE, ContentType.APPLICATION_FORM_URLENCODED.getMimeType());
@@ -316,8 +334,8 @@ public class RaftRegistryServiceImpl implements RegistryService<ConfigChangeList
             if (StringUtils.isNotBlank(jwtToken)) {
                 header.put(AUTHORIZATION_HEADER, jwtToken);
             }
-            try (Response response = HttpClientUtil.doPost(
-                    "http://" + tcAddress + "/metadata/v1/watch", param, header, (int) WATCH_TIMEOUT_MS)) {
+            try (Response response =
+                    requestTc(tcAddress, "/metadata/v1/watch", param, header, (int) WATCH_TIMEOUT_MS, true)) {
                 if (response != null) {
                     int statusCode = response.code();
                     if (statusCode == HttpStatus.SC_UNAUTHORIZED) {
@@ -770,8 +788,7 @@ public class RaftRegistryServiceImpl implements RegistryService<ConfigChangeList
             Map<String, String> param = new HashMap<>();
             param.put("group", group);
             String response = null;
-            try (Response httpResponse =
-                    HttpClientUtil.doGet("http://" + tcAddress + "/metadata/v1/cluster", param, header, 1000)) {
+            try (Response httpResponse = requestTc(tcAddress, "/metadata/v1/cluster", param, header, 1000, false)) {
                 if (httpResponse != null) {
                     int statusCode = httpResponse.code();
                     if (statusCode == HttpStatus.SC_OK) {
@@ -817,6 +834,9 @@ public class RaftRegistryServiceImpl implements RegistryService<ConfigChangeList
     }
 
     private static void refreshToken(String tcAddress) throws RetryableException {
+        if (ManagementTls.enabled()) {
+            return;
+        }
         if (StringUtils.isBlank(USERNAME) || StringUtils.isBlank(PASSWORD)) {
             return;
         }
@@ -826,8 +846,7 @@ public class RaftRegistryServiceImpl implements RegistryService<ConfigChangeList
         Map<String, String> header = new HashMap<>();
         header.put(HTTP.CONTENT_TYPE, ContentType.APPLICATION_JSON.getMimeType());
         String response = null;
-        try (Response httpResponse =
-                HttpClientUtil.doPost("http://" + tcAddress + "/api/v1/auth/login", param, header, 1000)) {
+        try (Response httpResponse = requestTc(tcAddress, "/api/v1/auth/login", param, header, 1000, true)) {
             if (httpResponse != null) {
                 if (httpResponse.code() == HttpStatus.SC_OK) {
                     if (httpResponse.body() != null) {
