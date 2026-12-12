@@ -74,6 +74,9 @@ public class ExceptionSerializer implements Serializer<Exception, byte[]> {
             "java.lang.StackTraceElement",
             "java.util.ArrayList",
             "java.util.Collections$EmptyList",
+            // Java 8 uses this serializable wrapper for the empty suppressed-exception list.
+            "java.util.Collections$UnmodifiableCollection",
+            "java.util.Collections$UnmodifiableList",
             "org.apache.seata.common.exception.FrameworkException",
             "org.apache.seata.common.exception.FrameworkErrorCode",
             "org.apache.seata.common.exception.SeataRuntimeException",

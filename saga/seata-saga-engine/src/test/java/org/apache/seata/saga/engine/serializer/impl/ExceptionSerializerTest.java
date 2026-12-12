@@ -75,6 +75,25 @@ class ExceptionSerializerTest {
         assertFalse(ExceptionSerializer.isClassAllowed("java.util.PriorityQueue"));
     }
 
+    @Test
+    void readImmutableExceptionDetailsWrittenByEarlierRuntimes() {
+        java.util.List<String> values =
+                Collections.unmodifiableList(new java.util.ArrayList<>(Collections.singletonList("context")));
+        assertEquals(
+                values,
+                ExceptionSerializer.deserializeByObjectInputStream(
+                        ExceptionSerializer.serializeByObjectOutput(values)));
+    }
+
+    @Test
+    void checkWholeArrayDescriptors() {
+        assertTrue(ExceptionSerializer.isClassAllowed("[[I"));
+        assertTrue(ExceptionSerializer.isClassAllowed("[[Ljava.lang.StackTraceElement;"));
+        assertFalse(ExceptionSerializer.isClassAllowed("[["));
+        assertFalse(ExceptionSerializer.isClassAllowed("[V"));
+        assertFalse(ExceptionSerializer.isClassAllowed("[Ljava.lang.String"));
+    }
+
     private static class CustomTaskException extends RuntimeException {
         private static final long serialVersionUID = 1L;
     }
