@@ -45,6 +45,37 @@ class ManagementTlsTest {
     Path directory;
 
     @Test
+    void validateIndependentlySwitchableModes() {
+        String management = "seata.management.tls.enabled";
+        String registration = "seata.management.tls.namingRegistrationEnabled";
+        String previous = System.getProperty(management);
+        String priorRegistration = System.getProperty(registration);
+        try {
+            System.clearProperty(management);
+            System.setProperty(registration, "true");
+            assertEquals("http", ManagementTls.scheme());
+            assertTrue(ManagementTls.namingRegistrationEnabled());
+            System.setProperty(management, "TRUE");
+            System.setProperty(registration, "false");
+            assertEquals("https", ManagementTls.scheme());
+            assertFalse(ManagementTls.namingRegistrationEnabled());
+            System.setProperty(management, "invalid");
+            assertThrows(IllegalArgumentException.class, ManagementTls::enabled);
+        } finally {
+            if (previous == null) {
+                System.clearProperty(management);
+            } else {
+                System.setProperty(management, previous);
+            }
+            if (priorRegistration == null) {
+                System.clearProperty(registration);
+            } else {
+                System.setProperty(registration, priorRegistration);
+            }
+        }
+    }
+
+    @Test
     void namingAndDiscoveryClientsPresentTheirIdentityAndKeepRequestFormats() throws Exception {
         Path file = directory.resolve("peer.p12");
         String password = "temporary-store";
