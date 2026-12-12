@@ -42,13 +42,13 @@ public class WebConfig {
 
     @Bean
     public RestClient restClient(RestClient.Builder restClientBuilder) {
-        ControlEndpointPolicy policy = new ControlEndpointPolicy(allowedControlEndpoints);
         HttpClient httpClient = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofMillis(DEFAULT_REQUEST_TIMEOUT))
                 .version(HttpClient.Version.HTTP_1_1)
                 .build();
         JdkClientHttpRequestFactory requestFactory = new JdkClientHttpRequestFactory(httpClient);
         requestFactory.setReadTimeout(Duration.ofMillis(Math.max(DEFAULT_REQUEST_TIMEOUT, DEFAULT_WRITE_TIMEOUT)));
+        ControlEndpointPolicy policy = new ControlEndpointPolicy(allowedControlEndpoints);
         return restClientBuilder
                 .requestFactory(requestFactory)
                 .requestInterceptor((request, body, execution) -> {
