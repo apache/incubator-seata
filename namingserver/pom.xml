@@ -32,14 +32,22 @@
 
     <properties>
         <java.version>25</java.version>
-        <spring-boot-for-server.version>4.0.6</spring-boot-for-server.version>
-        <spring-framework-for-server.version>7.0.7</spring-framework-for-server.version>
+        <spring-boot-for-server.version>4.0.9</spring-boot-for-server.version>
+        <spring-framework-for-server.version>7.0.10</spring-framework-for-server.version>
         <snakeyaml-for-server.version>2.0</snakeyaml-for-server.version>
-        <tomcat-embed.version>11.0.25</tomcat-embed.version>
+        <tomcat-embed.version>11.0.27</tomcat-embed.version>
     </properties>
 
     <dependencyManagement>
         <dependencies>
+            <!-- Keep Netty aligned with seata-dependencies before the Spring Boot BOM import. -->
+            <dependency>
+                <groupId>io.netty</groupId>
+                <artifactId>netty-bom</artifactId>
+                <version>${netty.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
             <!-- Spring Boot  -->
             <dependency>
                 <groupId>org.springframework.boot</groupId>
@@ -213,6 +221,32 @@
             </plugin>
 
             <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-antrun-plugin</artifactId>
+                <version>${maven-antrun-plugin.version}</version>
+                <executions>
+                    <execution>
+                        <id>prepare-image-legal-files</id>
+                        <phase>prepare-package</phase>
+                        <goals>
+                            <goal>run</goal>
+                        </goals>
+                        <configuration>
+                            <skip>${image.publish.skip}</skip>
+                            <target>
+                                <copy file="${project.basedir}/../distribution/LICENSE-namingserver"
+                                      tofile="${project.build.directory}/image-legal/LICENSE" overwrite="true"/>
+                                <copy file="${project.basedir}/../distribution/NOTICE-namingserver"
+                                      tofile="${project.build.directory}/image-legal/NOTICE" overwrite="true"/>
+                                <copy todir="${project.build.directory}/image-legal/licenses" overwrite="true">
+                                    <fileset dir="${project.basedir}/../distribution/licenses"/>
+                                </copy>
+                            </target>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
+            <plugin>
                 <groupId>com.google.cloud.tools</groupId>
                 <artifactId>jib-maven-plugin</artifactId>
                 <version>${jib-maven-plugin.version}</version>
@@ -267,6 +301,10 @@
                     </container>
                     <extraDirectories>
                         <paths>
+                            <path>
+                                <from>${project.build.directory}/image-legal</from>
+                                <into>/</into>
+                            </path>
                             <path>
                                 <from>src/main/resources/docker</from>
                                 <includes>seata-naming-server-entrypoint.sh</includes>

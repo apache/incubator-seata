@@ -17,12 +17,13 @@
 package org.apache.seata.core.protocol;
 
 import io.netty.channel.Channel;
+import io.netty.util.AttributeKey;
 import org.apache.commons.lang3.StringUtils;
-import org.apache.seata.common.util.NetUtil;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -41,15 +42,20 @@ public class Version {
     private static final String VERSION_0_7_1 = "0.7.1";
     private static final String VERSION_1_5_0 = "1.5.0";
     private static final String VERSION_2_3_0 = "2.3.0";
-    private static final String VERSION_2_6_0 = "2.6.0";
+
+    public static final String VERSION_2_6_0 = "2.6.0";
 
     public static final String VERSION_0_7_0 = "0.7.0";
 
     private static final int MAX_VERSION_DOT = 3;
 
+    private static final AttributeKey<String> PEER_VERSION = AttributeKey.valueOf(Version.class, "peerVersion");
+
     /**
-     * The constant VERSION_MAP.
+     * @deprecated Retained for binary compatibility. The RPC layer no longer populates this map.
+     * Use {@link #getChannelVersion(Channel)} to read the version of a registered peer.
      */
+    @Deprecated
     public static final Map<String, String> VERSION_MAP = new ConcurrentHashMap<>();
 
     private Version() {}
@@ -70,7 +76,7 @@ public class Version {
      * @param v the v
      */
     public static void putChannelVersion(Channel c, String v) {
-        VERSION_MAP.put(NetUtil.toStringAddress(c.remoteAddress()), v);
+        c.attr(PEER_VERSION).set(Objects.requireNonNull(v, "version"));
     }
 
     /**
@@ -80,7 +86,7 @@ public class Version {
      * @return the channel version
      */
     public static String getChannelVersion(Channel c) {
-        return VERSION_MAP.get(NetUtil.toStringAddress(c.remoteAddress()));
+        return c.hasAttr(PEER_VERSION) ? c.attr(PEER_VERSION).get() : null;
     }
 
     /**

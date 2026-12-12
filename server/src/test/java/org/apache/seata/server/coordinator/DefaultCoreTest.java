@@ -33,10 +33,13 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.mockito.MockedStatic;
 import org.springframework.context.ApplicationContext;
 
 import java.util.Collection;
 import java.util.stream.Stream;
+
+import static org.mockito.Mockito.mockStatic;
 
 /**
  * The type Default core test.
@@ -385,15 +388,13 @@ public class DefaultCoreTest extends BaseSpringBootTest {
 
     @Test
     public void commitTimeoutTest() throws Exception {
-        String xid = core.begin(APPLICATION_ID, TX_SERVICE_GROUP, TX_NAME, 1);
-        Thread.sleep(100);
-
-        GlobalStatus status = core.commit(xid);
-        Assertions.assertEquals(GlobalStatus.TimeoutRollbacking, status);
-
-        globalSession = SessionHolder.findGlobalSession(xid);
-        if (globalSession != null) {
-            globalSession.end();
+        GlobalSession expired = GlobalSession.createGlobalSession(APPLICATION_ID, TX_SERVICE_GROUP, TX_NAME, TIMEOUT);
+        expired.setBeginTime(System.currentTimeMillis() - TIMEOUT - 1L);
+        String xid = expired.getXid();
+        // Give commit an expired session without letting the background rollback remove it first.
+        try (MockedStatic<SessionHolder> sessions = mockStatic(SessionHolder.class)) {
+            sessions.when(() -> SessionHolder.findGlobalSession(xid)).thenReturn(expired);
+            Assertions.assertEquals(GlobalStatus.TimeoutRollbacking, core.commit(xid));
         }
     }
 

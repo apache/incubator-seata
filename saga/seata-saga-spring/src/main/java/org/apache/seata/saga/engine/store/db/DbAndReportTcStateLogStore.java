@@ -854,16 +854,19 @@ public class DbAndReportTcStateLogStore extends AbstractStore implements StateLo
     }
 
     private void putLastStateToMap(Map<String, StateInstance> resultMap, StateInstance newState, String key) {
-        if (!resultMap.containsKey(key)) {
-            resultMap.put(key, newState);
-        } else if (newState.getGmtEnd().after(resultMap.get(key).getGmtEnd())) {
-            StateInstance oldState = resultMap.remove(key);
-            oldState.setIgnoreStatus(true);
-
-            resultMap.put(key, newState);
-        } else {
-            newState.setIgnoreStatus(true);
+        StateInstance previous = resultMap.get(key);
+        if (previous != null) {
+            // Rows arrive in start time and ID order. Compare finish times only when both are known.
+            // An earlier success may be superseded, so a recovering Saga can invoke the same compensation again.
+            if (previous.getGmtEnd() != null
+                    && newState.getGmtEnd() != null
+                    && !newState.getGmtEnd().after(previous.getGmtEnd())) {
+                newState.setIgnoreStatus(true);
+                return;
+            }
+            previous.setIgnoreStatus(true);
         }
+        resultMap.put(key, newState);
     }
 
     public void setExceptionSerializer(Serializer<Exception, byte[]> exceptionSerializer) {
