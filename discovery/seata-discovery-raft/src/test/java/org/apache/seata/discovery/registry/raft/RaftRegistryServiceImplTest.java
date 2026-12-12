@@ -233,7 +233,8 @@ class RaftRegistryServiceImplTest {
                     InterruptedException {
         Field tokenTimeStamp = RaftRegistryServiceImpl.class.getDeclaredField("tokenTimeStamp");
         tokenTimeStamp.setAccessible(true);
-        tokenTimeStamp.setLong(RaftRegistryServiceImpl.class, System.currentTimeMillis());
+        // backdate the stamp a bit: sleeping exactly the validity period is a boundary race
+        tokenTimeStamp.setLong(RaftRegistryServiceImpl.class, System.currentTimeMillis() - 500L);
         Method isExpiredMethod = RaftRegistryServiceImpl.class.getDeclaredMethod("isTokenExpired");
         isExpiredMethod.setAccessible(true);
         boolean rst = (boolean) isExpiredMethod.invoke(null);
@@ -1805,5 +1806,45 @@ class RaftRegistryServiceImplTest {
         ThreadPoolExecutor executor2 = (ThreadPoolExecutor) executorField.get(null);
 
         assertSame(executor1, executor2, "Multiple calls should return the same thread pool instance");
+    }
+
+    /**
+     * Test supportsHttp2 with a null node
+     */
+    @Test
+    public void supportsHttp2NullNodeTest() throws Exception {
+        assertFalse(invokeSupportsHttp2(null), "A null node should never support HTTP/2");
+    }
+
+    /**
+     * Test supportsHttp2 with a node carrying a blank version
+     */
+    @Test
+    public void supportsHttp2BlankVersionTest() throws Exception {
+        Node node = new Node();
+        node.setVersion("");
+
+        assertFalse(invokeSupportsHttp2(node), "A blank version should be treated as HTTP/1.1");
+    }
+
+    /**
+     * Test supportsHttp2 with a node carrying a version that cannot be parsed
+     */
+    @Test
+    public void supportsHttp2InvalidVersionTest() throws Exception {
+        Node node = new Node();
+        node.setVersion("not-a-version");
+
+        assertFalse(invokeSupportsHttp2(node), "An unparsable version should fall back to HTTP/1.1");
+    }
+
+    private static boolean invokeSupportsHttp2(Node node) throws Exception {
+        Method supportsHttp2Method = RaftRegistryServiceImpl.class.getDeclaredMethod("supportsHttp2", Node.class);
+        supportsHttp2Method.setAccessible(true);
+        try {
+            return (Boolean) supportsHttp2Method.invoke(null, node);
+        } catch (InvocationTargetException e) {
+            throw (Exception) e.getCause();
+        }
     }
 }
