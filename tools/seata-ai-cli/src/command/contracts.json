@@ -120,5 +120,512 @@
     "confirmation": "delegated",
     "backends": "local",
     "skills": "—"
+  },
+  {
+    "id": "profile.list",
+    "input_schema": {
+      "type": "object",
+      "properties": {},
+      "required": [],
+      "additionalProperties": false
+    },
+    "output_contract": "profiles[]（脱敏摘要）、current_profile",
+    "notes": "",
+    "input_example": {},
+    "remote": false,
+    "path": "seata-ai profile list",
+    "risk": "read",
+    "confirmation": "none",
+    "backends": "filesystem",
+    "skills": "—"
+  },
+  {
+    "id": "profile.get",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "additionalProperties": false
+    },
+    "output_contract": "profile（无 secret/reference 原文）",
+    "notes": "",
+    "input_example": {
+      "name": "prod"
+    },
+    "remote": false,
+    "path": "seata-ai profile get",
+    "risk": "read",
+    "confirmation": "none",
+    "backends": "filesystem",
+    "skills": "—"
+  },
+  {
+    "id": "profile.create",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "config": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"
+            },
+            "environment": {
+              "type": "string",
+              "enum": [
+                "production",
+                "staging",
+                "development"
+              ]
+            },
+            "management": {
+              "type": "object",
+              "properties": {
+                "console_endpoint": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 2048,
+                  "format": "uri"
+                },
+                "naming_endpoint": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 2048,
+                  "format": "uri"
+                },
+                "deployment": {
+                  "type": "string",
+                  "enum": [
+                    "integrated",
+                    "standalone_console"
+                  ]
+                },
+                "compatibility_id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128,
+                  "pattern": "^[A-Za-z0-9_-]+$"
+                },
+                "proxy_mode": {
+                  "type": "string",
+                  "enum": [
+                    "direct",
+                    "explicit"
+                  ]
+                },
+                "proxy_endpoint": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 2048,
+                  "format": "uri"
+                },
+                "ca_ref": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 2048
+                }
+              },
+              "required": [
+                "console_endpoint",
+                "compatibility_id"
+              ],
+              "additionalProperties": false
+            },
+            "target": {
+              "type": "object",
+              "properties": {
+                "namespace": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                "cluster": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                "vgroup": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                }
+              },
+              "required": [
+                "namespace"
+              ],
+              "additionalProperties": false,
+              "oneOf": [
+                {
+                  "required": [
+                    "cluster"
+                  ],
+                  "not": {
+                    "required": [
+                      "vgroup"
+                    ],
+                    "type": "object",
+                    "properties": {
+                      "vgroup": {}
+                    }
+                  },
+                  "type": "object",
+                  "properties": {
+                    "cluster": {}
+                  }
+                },
+                {
+                  "required": [
+                    "vgroup"
+                  ],
+                  "not": {
+                    "required": [
+                      "cluster"
+                    ],
+                    "type": "object",
+                    "properties": {
+                      "cluster": {}
+                    }
+                  },
+                  "type": "object",
+                  "properties": {
+                    "vgroup": {}
+                  }
+                }
+              ]
+            },
+            "policy": {
+              "type": "object",
+              "properties": {
+                "require_https": {
+                  "type": "boolean"
+                },
+                "allow_selector_only_high_risk": {
+                  "type": "boolean"
+                },
+                "storage_policy": {
+                  "type": "string",
+                  "enum": [
+                    "keyring_required",
+                    "protected_file"
+                  ]
+                }
+              },
+              "required": [],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "name",
+            "environment",
+            "management",
+            "target"
+          ],
+          "additionalProperties": false
+        },
+        "accept_target": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "config"
+      ],
+      "additionalProperties": false
+    },
+    "output_contract": "profile、trust",
+    "notes": "未显式接受目标时保存 unverified；管理调用拒绝",
+    "input_example": {
+      "config": {
+        "name": "prod",
+        "environment": "production",
+        "management": {
+          "console_endpoint": "https://console.example.com",
+          "naming_endpoint": "https://naming.example.com",
+          "compatibility_id": "seata-src-41694e14"
+        },
+        "target": {
+          "namespace": "public",
+          "cluster": "default"
+        }
+      }
+    },
+    "remote": false,
+    "path": "seata-ai profile create",
+    "risk": "local_write",
+    "confirmation": "agent_judgment",
+    "backends": "filesystem",
+    "skills": "seata-ai-cli"
+  },
+  {
+    "id": "profile.update",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "expected_revision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "patch": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"
+            },
+            "environment": {
+              "type": "string",
+              "enum": [
+                "production",
+                "staging",
+                "development"
+              ]
+            },
+            "management": {
+              "type": "object",
+              "properties": {
+                "console_endpoint": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 2048,
+                  "format": "uri"
+                },
+                "naming_endpoint": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 2048,
+                  "format": "uri"
+                },
+                "deployment": {
+                  "type": "string",
+                  "enum": [
+                    "integrated",
+                    "standalone_console"
+                  ]
+                },
+                "compatibility_id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128,
+                  "pattern": "^[A-Za-z0-9_-]+$"
+                },
+                "proxy_mode": {
+                  "type": "string",
+                  "enum": [
+                    "direct",
+                    "explicit"
+                  ]
+                },
+                "proxy_endpoint": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 2048,
+                  "format": "uri"
+                },
+                "ca_ref": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 2048
+                }
+              },
+              "required": [
+                "console_endpoint",
+                "compatibility_id"
+              ],
+              "additionalProperties": false
+            },
+            "target": {
+              "type": "object",
+              "properties": {
+                "namespace": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                "cluster": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                "vgroup": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                }
+              },
+              "required": [
+                "namespace"
+              ],
+              "additionalProperties": false,
+              "oneOf": [
+                {
+                  "required": [
+                    "cluster"
+                  ],
+                  "not": {
+                    "required": [
+                      "vgroup"
+                    ],
+                    "type": "object",
+                    "properties": {
+                      "vgroup": {}
+                    }
+                  },
+                  "type": "object",
+                  "properties": {
+                    "cluster": {}
+                  }
+                },
+                {
+                  "required": [
+                    "vgroup"
+                  ],
+                  "not": {
+                    "required": [
+                      "cluster"
+                    ],
+                    "type": "object",
+                    "properties": {
+                      "cluster": {}
+                    }
+                  },
+                  "type": "object",
+                  "properties": {
+                    "vgroup": {}
+                  }
+                }
+              ]
+            },
+            "policy": {
+              "type": "object",
+              "properties": {
+                "require_https": {
+                  "type": "boolean"
+                },
+                "allow_selector_only_high_risk": {
+                  "type": "boolean"
+                },
+                "storage_policy": {
+                  "type": "string",
+                  "enum": [
+                    "keyring_required",
+                    "protected_file"
+                  ]
+                }
+              },
+              "required": [],
+              "additionalProperties": false
+            }
+          },
+          "required": [],
+          "additionalProperties": false,
+          "minProperties": 1
+        },
+        "accept_target": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "expected_revision",
+        "patch"
+      ],
+      "additionalProperties": false
+    },
+    "output_contract": "profile",
+    "notes": "nested management/target 原子整对象替换，不做含混深 merge",
+    "input_example": {
+      "name": "prod",
+      "expected_revision": 1,
+      "patch": {
+        "name": "prod2"
+      }
+    },
+    "remote": false,
+    "path": "seata-ai profile update",
+    "risk": "local_write",
+    "confirmation": "agent_judgment",
+    "backends": "filesystem",
+    "skills": "—"
+  },
+  {
+    "id": "profile.use",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "additionalProperties": false
+    },
+    "output_contract": "current_profile",
+    "notes": "",
+    "input_example": {
+      "name": "prod"
+    },
+    "remote": false,
+    "path": "seata-ai profile use",
+    "risk": "local_write",
+    "confirmation": "agent_judgment",
+    "backends": "filesystem",
+    "skills": "—"
+  },
+  {
+    "id": "profile.delete",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "expected_revision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        }
+      },
+      "required": [
+        "name",
+        "expected_revision"
+      ],
+      "additionalProperties": false
+    },
+    "output_contract": "deleted_profile_id",
+    "notes": "",
+    "input_example": {
+      "name": "prod",
+      "expected_revision": 1
+    },
+    "remote": false,
+    "path": "seata-ai profile delete",
+    "risk": "local_write",
+    "confirmation": "agent_judgment",
+    "backends": "filesystem",
+    "skills": "—"
   }
 ]

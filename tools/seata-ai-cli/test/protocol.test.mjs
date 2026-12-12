@@ -12,9 +12,10 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
-import test from "node:test";
+import test, { after } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -32,9 +33,12 @@ import { renderHelp } from "../dist/help/render.js";
 const root = fileURLToPath(new URL("../", import.meta.url));
 const json = (path) => JSON.parse(readFileSync(resolve(root, path), "utf8"));
 const parse = (text) => parseJson(Buffer.from(text));
-const run = (args, input) =>
+const sandbox = mkdtempSync(resolve(tmpdir(), "seata-protocol-"));
+after(() => rmSync(sandbox, { recursive: true, force: true }));
+const run = (args, input, state = "default") =>
   spawnSync(process.execPath, [resolve(root, "dist/cli.js"), ...args], {
     input,
+    env: { ...process.env, SEATA_AI_STATE_DIR: resolve(sandbox, state) },
     encoding: "utf8",
     cwd: "/tmp",
     timeout: 10000,
@@ -51,7 +55,12 @@ test("public invoke schema accepts every registered target and rejects delegatio
   for (const spec of targets) {
     const example = json("test/contract/r11/examples/invocations/" + spec.id + ".json");
     assert.equal(accepts(example), true, spec.id);
-    const child = run(["invoke"], JSON.stringify(example));
+    if (["profile.get", "profile.update", "profile.use", "profile.delete"].includes(spec.id)) {
+      const create = json("test/contract/r11/examples/invocations/profile.create.json");
+      const prepared = run(["invoke"], JSON.stringify(create), spec.id);
+      assert.equal(prepared.status, 0, prepared.stderr);
+    }
+    const child = run(["invoke"], JSON.stringify(example), spec.id);
     assert.equal(child.status, 0, child.stderr);
     const envelope = JSON.parse(child.stdout);
     assert.equal(envelope.command, spec.id);
@@ -96,17 +105,19 @@ test("registered command IDs, flags and independent invocation fixtures agree", 
     ajv.compile(outputSchemas[spec.id]);
   }
 });
-test("capabilities lists the five executable framework commands", () => {
+test("capabilities lists framework and profile commands without creating a store", () => {
   const result = run(["capabilities"]);
   assert.equal(result.status, 0, result.stderr);
   const data = JSON.parse(result.stdout).data;
   assert.deepEqual(data.commands.map(command => command.command_id).sort(), [
+    "profile.create", "profile.delete", "profile.get", "profile.list", "profile.update", "profile.use",
     "system.capabilities", "system.help", "system.invoke", "system.schema", "system.version",
   ]);
   assert.ok(data.commands.every(command => command.status === "available"));
-  assert.ok(data.commands.every(command => command.backends === "local"));
+  assert.ok(data.commands.every(command => command.backends ===
+    (command.command_id.startsWith("profile.") ? "filesystem" : "local")));
   assert.equal(data.runtime.management_reachable, "not_evaluated");
-  assert.equal(data.runtime.storage_safe, "unavailable");
+  assert.equal(data.runtime.storage_safe, "not_evaluated");
   assert.equal(data.runtime.server_mutations, "disabled");
 });
 test("output DTOs reject incomplete successful payloads", () => {
