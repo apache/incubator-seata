@@ -16,9 +16,12 @@
  */
 package org.apache.seata.serializer.fory;
 
+import org.apache.fory.exception.InsecureException;
+import org.apache.fory.resolver.ClassResolver;
 import org.apache.seata.core.exception.TransactionExceptionCode;
 import org.apache.seata.core.model.BranchStatus;
 import org.apache.seata.core.model.BranchType;
+import org.apache.seata.core.protocol.MergeResultMessage;
 import org.apache.seata.core.protocol.ResultCode;
 import org.apache.seata.core.protocol.transaction.BranchCommitRequest;
 import org.apache.seata.core.protocol.transaction.BranchCommitResponse;
@@ -28,6 +31,8 @@ import org.apache.seata.core.serializer.SerializerType;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+
+import java.util.concurrent.FutureTask;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -79,6 +84,46 @@ public class ForySerializerTest {
         assertThat(t.getBranchStatus()).isEqualTo(branchCommitResponse.getBranchStatus());
         assertThat(t.getMsg()).isEqualTo(branchCommitResponse.getMsg());
         assertThat(t.getResultCode()).isEqualTo(branchCommitResponse.getResultCode());
+    }
+
+    @Test
+    public void testReadResponseArrayOnAnotherThread() throws Exception {
+        BranchCommitResponse response = new BranchCommitResponse();
+        response.setBranchId(123);
+        MergeResultMessage batch = new MergeResultMessage();
+        batch.setMsgs(new BranchCommitResponse[] {response});
+        byte[] bytes = forySerializer.serialize(batch);
+        FutureTask<MergeResultMessage> read = new FutureTask<>(() -> forySerializer.deserialize(bytes));
+        new Thread(read).start();
+        assertThat(((BranchCommitResponse) read.get().getMsgs()[0]).getBranchId())
+                .isEqualTo(123);
+    }
+
+    @Test
+    public void testClassResolutionPolicy() {
+        ForySerializerFactory.getInstance().get().execute(fory -> {
+            ClassResolver resolver = fory.getClassResolver();
+            Assertions.assertTrue(resolver.getClassChecker().checkClass(resolver, BranchCommitRequest.class.getName()));
+            Assertions.assertThrows(InsecureException.class, () -> resolver.getClassChecker()
+                    .checkClass(resolver, ForySerializerTest.class.getName()));
+            return null;
+        });
+    }
+
+    @Test
+    public void testArrayClassResolutionPolicy() {
+        ForySerializerFactory.getInstance().get().execute(fory -> {
+            ClassResolver resolver = fory.getClassResolver();
+            for (String name : new String[] {int[][].class.getName(), String[][].class.getName()}) {
+                Assertions.assertTrue(resolver.getClassChecker().checkClass(resolver, name));
+            }
+            for (String name :
+                    new String[] {"[[", "[V", "[Xname;", "[Ljava.lang.String", ForySerializerTest[].class.getName()}) {
+                Assertions.assertThrows(InsecureException.class, () -> resolver.getClassChecker()
+                        .checkClass(resolver, name));
+            }
+            return null;
+        });
     }
 
     @Test
