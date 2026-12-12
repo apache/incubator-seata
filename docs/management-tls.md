@@ -44,3 +44,30 @@ curl --cacert tc-ca.pem --cert probe.pem --key probe.key https://tc.example.org:
 ```
 
 NamingServer initiates HTTPS for control requests even when a registration advertises HTTP. Use an administrator certificate for NamingServer and limit the TC certificates its dedicated truststore accepts.
+
+## Authenticate NamingServer registration
+
+To identify callers that may register, batch-register or unregister nodes, set
+`-Dseata.management.tls.namingRegistrationEnabled=true` on NamingServer and its naming-registry clients.
+This separate switch defaults to `false`. It covers both the `/naming/v1` and `/api/v1/naming` routes.
+Configure `seata.management.tls.adminFingerprints` **on NamingServer** with the leaf certificate fingerprints
+of the TCs and any delegated registration services that may update registrations.
+An empty list in this mode denies all registration changes. A discovery-only caller can use its own certificate.
+Keep the existing NamingServer login and token configuration.
+
+Enable native HTTPS on NamingServer with Spring Boot's server configuration, for example:
+
+```yaml
+server:
+  ssl:
+    enabled: true
+    key-store: file:/etc/seata/tls/identity.p12
+    key-store-type: PKCS12
+    key-store-password: ${SEATA_MANAGEMENT_KEY_PASSWORD}
+    trust-store: file:/etc/seata/tls/peers.p12
+    trust-store-type: PKCS12
+    trust-store-password: ${SEATA_MANAGEMENT_TRUST_PASSWORD}
+    client-auth: want
+```
+
+Set the dedicated JVM keystore, truststore and password variables from the identity section on NamingServer and each participating client. Put the server address in its certificate SAN. The built-in naming-registry client uses HTTPS for login, discovery, watch, registration and removal when this switch is enabled. A delegated registration tool must present a listed certificate and its existing token. Upgrade callers and stage keys before switching the listener and its callers together. For rotation, list both old and new fingerprints during the overlap.

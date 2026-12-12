@@ -101,9 +101,17 @@ public final class ManagementTls {
     }
 
     public static boolean enabled() {
-        String value = System.getProperty(PREFIX + "enabled", "false");
+        return flag("enabled");
+    }
+
+    public static boolean namingRegistrationEnabled() {
+        return flag("namingRegistrationEnabled");
+    }
+
+    private static boolean flag(String key) {
+        String value = System.getProperty(PREFIX + key, "false");
         if (!"true".equalsIgnoreCase(value) && !"false".equalsIgnoreCase(value)) {
-            throw new IllegalArgumentException("Expected true or false for " + PREFIX + "enabled");
+            throw new IllegalArgumentException("Expected true or false for " + PREFIX + key);
         }
         return Boolean.parseBoolean(value);
     }

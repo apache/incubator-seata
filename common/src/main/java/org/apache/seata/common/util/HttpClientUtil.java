@@ -129,11 +129,7 @@ public class HttpClientUtil {
     }
 
     public static Response doPost(String url, String body, Map<String, String> header, int timeout) throws IOException {
-        String contentType = header != null ? header.get("Content-Type") : "";
-        MediaType mediaType = StringUtils.isNotBlank(contentType) ? MediaType.parse(contentType) : MEDIA_TYPE_JSON;
-        RequestBody requestBody = StringUtils.isNotBlank(body)
-                ? RequestBody.create(body, mediaType)
-                : RequestBody.create(new byte[0], mediaType);
+        RequestBody requestBody = stringBody(body, header);
         Request request = buildRequest(url, header, requestBody, "POST");
         OkHttpClient client = createHttp1ClientWithTimeout(timeout);
         return client.newCall(request).execute();
@@ -158,6 +154,14 @@ public class HttpClientUtil {
         Request request = buildRequest(url, headersWithContentType, requestBody, "POST");
         OkHttpClient client = createHttp1ClientWithTimeout(timeout);
         return client.newCall(request).execute();
+    }
+
+    private static RequestBody stringBody(String body, Map<String, String> header) {
+        String contentType = header != null ? header.get("Content-Type") : "";
+        MediaType mediaType = StringUtils.isNotBlank(contentType) ? MediaType.parse(contentType) : MEDIA_TYPE_JSON;
+        return StringUtils.isNotBlank(body)
+                ? RequestBody.create(body, mediaType)
+                : RequestBody.create(new byte[0], mediaType);
     }
 
     private static RequestBody createRequestBody(Map<String, String> params, String contentType) {
@@ -189,12 +193,25 @@ public class HttpClientUtil {
     public static Response managementRequest(
             String url, Map<String, String> params, Map<String, String> headers, int timeout, boolean post)
             throws IOException {
-        if (!url.startsWith("https://")) {
-            throw new IllegalArgumentException("Expected HTTPS for TC management");
-        }
         Request request = post
-                ? buildRequest(url, headers, createRequestBody(params, headers.get("Content-Type")), "POST")
+                ? buildRequest(
+                        url,
+                        headers,
+                        createRequestBody(params, headers == null ? null : headers.get("Content-Type")),
+                        "POST")
                 : buildRequest(buildUrlWithParams(url, params), headers, null, "GET");
+        return executeManagement(request, timeout);
+    }
+
+    public static Response managementPost(String url, String body, Map<String, String> headers, int timeout)
+            throws IOException {
+        return executeManagement(buildRequest(url, headers, stringBody(body, headers), "POST"), timeout);
+    }
+
+    private static Response executeManagement(Request request, int timeout) throws IOException {
+        if (!request.isHttps()) {
+            throw new IllegalArgumentException("Expected HTTPS for management");
+        }
         OkHttpClient client = MANAGEMENT_CLIENTS.computeIfAbsent(timeout, key -> new OkHttpClient.Builder()
                 .sslSocketFactory(
                         ManagementTls.current().context().getSocketFactory(),
