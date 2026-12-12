@@ -45,6 +45,9 @@
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-surefire-plugin</artifactId>
                 <configuration>
+                    <systemPropertyVariables>
+                        <seata.saga.additionalExceptionTypes>org.apache.seata.saga.engine.mock.DemoException</seata.saga.additionalExceptionTypes>
+                    </systemPropertyVariables>
                     <forkCount>2</forkCount>
                     <reuseForks>true</reuseForks>
                 </configuration>

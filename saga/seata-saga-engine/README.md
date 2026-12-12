@@ -19,7 +19,13 @@
 
 The default exception serializer reads standard exception graphs and Seata engine exceptions, including causes, stack traces and suppressed exceptions. It uses the existing Java serialization format. Deployments that persist application-specific exception types or custom detail fields should configure their exact binary class names before upgrading. Include serializable superclass descriptors used by those types. Dynamic proxies are unsupported.
 
-Configure the serializer on the state log store in the Saga application. For example, when constructing the store in a Spring configuration:
+For the default database store, set the following JVM option on each Saga application before upgrading the binary. Older versions ignore the option. New default serializer instances read this comma-separated list of exact binary names. The default is empty.
+
+```text
+-Dseata.saga.additionalExceptionTypes=com.example.orders.OrderException,com.example.orders.OrderErrorCode
+```
+
+To configure an individual store, supply its own explicit set in the application configuration. This constructor uses the supplied additions independently of the JVM setting:
 
 ```java
 Set<String> additionalTypes = new HashSet<>(Arrays.asList(

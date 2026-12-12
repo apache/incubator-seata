@@ -61,6 +61,8 @@ public class ExceptionSerializer implements Serializer<Exception, byte[]> {
             "java.lang.reflect.InvocationTargetException",
             "java.io.IOException",
             "java.io.EOFException",
+            "java.net.SocketException",
+            "java.net.ConnectException",
             "java.io.FileNotFoundException",
             "java.util.concurrent.TimeoutException",
             "java.util.concurrent.ExecutionException",
@@ -91,7 +93,18 @@ public class ExceptionSerializer implements Serializer<Exception, byte[]> {
     private final Set<String> allowedTypes;
 
     public ExceptionSerializer() {
-        allowedTypes = DEFAULT_TYPES;
+        String configured = System.getProperty("seata.saga.additionalExceptionTypes", "");
+        if (configured.trim().isEmpty()) {
+            allowedTypes = DEFAULT_TYPES;
+        } else {
+            Set<String> types = new HashSet<>(DEFAULT_TYPES);
+            for (String name : configured.split(",")) {
+                if (!name.trim().isEmpty()) {
+                    types.add(name.trim());
+                }
+            }
+            allowedTypes = Collections.unmodifiableSet(types);
+        }
     }
 
     public ExceptionSerializer(Set<String> additionalTypes) {

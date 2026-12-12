@@ -94,6 +94,27 @@ class ExceptionSerializerTest {
         assertFalse(ExceptionSerializer.isClassAllowed("[Ljava.lang.String"));
     }
 
+    @Test
+    void configureAnExistingStoreWithoutReplacingItsSerializer() {
+        String key = "seata.saga.additionalExceptionTypes";
+        String previous = System.getProperty(key);
+        try {
+            System.setProperty(key, " , " + CustomTaskException.class.getName() + ", ");
+            ExceptionSerializer serializer = new ExceptionSerializer();
+            Exception failure = new CustomTaskException();
+            failure.initCause(new java.net.ConnectException("peer unavailable"));
+            Exception restored = serializer.deserialize(serializer.serialize(failure));
+            assertEquals(CustomTaskException.class, restored.getClass());
+            assertEquals(java.net.ConnectException.class, restored.getCause().getClass());
+        } finally {
+            if (previous == null) {
+                System.clearProperty(key);
+            } else {
+                System.setProperty(key, previous);
+            }
+        }
+    }
+
     private static class CustomTaskException extends RuntimeException {
         private static final long serialVersionUID = 1L;
     }
