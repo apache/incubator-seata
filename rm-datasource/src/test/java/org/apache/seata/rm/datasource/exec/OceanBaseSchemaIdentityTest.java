@@ -36,21 +36,21 @@ class OceanBaseSchemaIdentityTest {
 
     @Test
     void lockKeyIncludesResolvedSchema() {
-        Field field = mock(Field.class);
-        when(field.getValue()).thenReturn("1");
-        TableMeta tableMeta = mock(TableMeta.class);
-        when(tableMeta.getTableName()).thenReturn("ORDERS");
-        when(tableMeta.getOriginalTableName()).thenReturn("app_a.orders");
-        when(tableMeta.getPrimaryKeyOnlyName()).thenReturn(Collections.singletonList("ID"));
-        TableRecords tableRecords = mock(TableRecords.class);
-        when(tableRecords.getTableMeta()).thenReturn(tableMeta);
-        when(tableRecords.size()).thenReturn(1);
-        when(tableRecords.pkRows()).thenReturn(Collections.singletonList(Collections.singletonMap("ID", field)));
-        BaseTransactionalExecutor executor = mock(BaseTransactionalExecutor.class);
-        when(executor.buildLockKey(tableRecords)).thenCallRealMethod();
-        when(executor.getDbType()).thenReturn(JdbcConstants.OCEANBASE);
+        assertEquals("APP_A.ORDERS:1", buildLockKey(JdbcConstants.OCEANBASE, "ORDERS", "app_a.orders"));
+    }
 
-        assertEquals("APP_A.ORDERS:1", executor.buildLockKey(tableRecords));
+    @Test
+    void lockKeyFallsBackWhenSchemaIdentityIsUnavailable() {
+        assertEquals("ORDERS:1", buildLockKey(JdbcConstants.MYSQL, "ORDERS", "app_a.orders"));
+        assertEquals("ORDERS:1", buildLockKey(JdbcConstants.OCEANBASE, "ORDERS", null));
+        assertEquals("ORDERS:1", buildLockKey(JdbcConstants.OCEANBASE, "ORDERS", "app_a.orders.archive"));
+    }
+
+    @Test
+    void lockKeyNormalizesQuotedAndShortIdentifiers() {
+        assertEquals("App.Ord\"ers:1", buildLockKey(JdbcConstants.OCEANBASE, "ORDERS", "\"App\".\"Ord\"\"ers\""));
+        assertEquals("A.B:1", buildLockKey(JdbcConstants.OCEANBASE, "ORDERS", "a.b"));
+        assertEquals("\"APP.ORDERS:1", buildLockKey(JdbcConstants.OCEANBASE, "ORDERS", "\"app.orders"));
     }
 
     @Test
@@ -73,5 +73,57 @@ class OceanBaseSchemaIdentityTest {
         assertEquals("APP_A.orders", undoLog.getTableName());
         assertSame(beforeImage, undoLog.getBeforeImage());
         assertSame(afterImage, undoLog.getAfterImage());
+    }
+
+    @Test
+    void undoLogFallsBackToBeforeImageAndRecognizerTable() {
+        TableMeta beforeTableMeta = mock(TableMeta.class);
+        when(beforeTableMeta.getOriginalTableName()).thenReturn("APP_A.orders");
+        assertEquals(
+                "APP_A.orders",
+                buildUndoItem(JdbcConstants.OCEANBASE, beforeTableMeta, null).getTableName());
+
+        TableMeta blankTableMeta = mock(TableMeta.class);
+        when(blankTableMeta.getOriginalTableName()).thenReturn(" ");
+        assertEquals(
+                "orders",
+                buildUndoItem(JdbcConstants.OCEANBASE, blankTableMeta, null).getTableName());
+        assertEquals(
+                "orders", buildUndoItem(JdbcConstants.OCEANBASE, null, null).getTableName());
+        assertEquals(
+                "orders",
+                buildUndoItem(JdbcConstants.MYSQL, null, blankTableMeta).getTableName());
+    }
+
+    private String buildLockKey(String dbType, String tableName, String originalTableName) {
+        Field field = mock(Field.class);
+        when(field.getValue()).thenReturn("1");
+        TableMeta tableMeta = mock(TableMeta.class);
+        when(tableMeta.getTableName()).thenReturn(tableName);
+        when(tableMeta.getOriginalTableName()).thenReturn(originalTableName);
+        when(tableMeta.getPrimaryKeyOnlyName()).thenReturn(Collections.singletonList("ID"));
+        TableRecords tableRecords = mock(TableRecords.class);
+        when(tableRecords.getTableMeta()).thenReturn(tableMeta);
+        when(tableRecords.size()).thenReturn(1);
+        when(tableRecords.pkRows()).thenReturn(Collections.singletonList(Collections.singletonMap("ID", field)));
+        BaseTransactionalExecutor executor = mock(BaseTransactionalExecutor.class);
+        when(executor.buildLockKey(tableRecords)).thenCallRealMethod();
+        when(executor.getDbType()).thenReturn(dbType);
+        return executor.buildLockKey(tableRecords);
+    }
+
+    private SQLUndoLog buildUndoItem(String dbType, TableMeta beforeTableMeta, TableMeta afterTableMeta) {
+        SQLRecognizer recognizer = mock(SQLRecognizer.class);
+        when(recognizer.getSQLType()).thenReturn(SQLType.UPDATE);
+        when(recognizer.getTableName()).thenReturn("orders");
+        TableRecords beforeImage = mock(TableRecords.class);
+        TableRecords afterImage = mock(TableRecords.class);
+        when(beforeImage.getTableMeta()).thenReturn(beforeTableMeta);
+        when(afterImage.getTableMeta()).thenReturn(afterTableMeta);
+        BaseTransactionalExecutor executor = mock(BaseTransactionalExecutor.class);
+        executor.sqlRecognizer = recognizer;
+        when(executor.buildUndoItem(beforeImage, afterImage)).thenCallRealMethod();
+        when(executor.getDbType()).thenReturn(dbType);
+        return executor.buildUndoItem(beforeImage, afterImage);
     }
 }

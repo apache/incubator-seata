@@ -219,6 +219,40 @@ class OceanBaseTableMetaCacheBehaviorTest {
         verify(resultSet).close();
     }
 
+    @Test
+    void failsWhenCurrentSchemaIsBlank() throws Exception {
+        Connection connection = mock(Connection.class);
+        PreparedStatement statement = mock(PreparedStatement.class);
+        ResultSet resultSet = currentSchema(" ");
+        when(connection.prepareStatement(anyString())).thenReturn(statement);
+        when(statement.executeQuery()).thenReturn(resultSet);
+
+        ShouldNeverHappenException error = assertThrows(
+                ShouldNeverHappenException.class,
+                () -> cache.getTableMeta(connection, "orders", "jdbc:unit:blank-schema-" + System.nanoTime()));
+
+        assertInstanceOf(SQLException.class, error.getCause());
+        verify(statement).close();
+        verify(resultSet).close();
+    }
+
+    @Test
+    void refreshHandlesChangedMetadataDifferentResourcesAndResolutionFailures() {
+        FailingRefreshTableMetaCache failingCache = new FailingRefreshTableMetaCache();
+        Connection connection = mock(Connection.class);
+        String resourceId = "jdbc:unit:refresh-resolution-" + System.nanoTime();
+        failingCache.getTableMeta(connection, "orders", resourceId);
+
+        failingCache.changeMetadata = true;
+        assertDoesNotThrow(() -> failingCache.refresh(connection, resourceId));
+        assertDoesNotThrow(() -> failingCache.refresh(connection, resourceId));
+        assertDoesNotThrow(() -> failingCache.refresh(connection, resourceId + "-other"));
+
+        failingCache.failResolution = true;
+        assertDoesNotThrow(() -> failingCache.refresh(connection, resourceId));
+        assertTrue(failingCache.resolveCalls > 1);
+    }
+
     private static ResultSet currentSchema(String schema) throws SQLException {
         ResultSet resultSet = mock(ResultSet.class);
         when(resultSet.next()).thenReturn(true);
@@ -246,6 +280,35 @@ class OceanBaseTableMetaCacheBehaviorTest {
             primaryIndex.setIndextype(IndexType.PRIMARY);
             primaryIndex.getValues().add(primaryKey);
             tableMeta.getAllIndexes().put(primaryIndex.getIndexName(), primaryIndex);
+            return tableMeta;
+        }
+    }
+
+    private static class FailingRefreshTableMetaCache extends AbstractTableMetaCache {
+        private int resolveCalls;
+        private boolean failResolution;
+        private boolean changeMetadata;
+
+        @Override
+        protected String resolveTableName(Connection connection, String tableName) throws SQLException {
+            resolveCalls++;
+            if (failResolution) {
+                throw new SQLException("schema unavailable");
+            }
+            return tableName;
+        }
+
+        @Override
+        protected String getCacheKey(Connection connection, String tableName, String resourceId) {
+            return resourceId + "." + tableName;
+        }
+
+        @Override
+        protected TableMeta fetchSchema(Connection connection, String tableName) {
+            TableMeta tableMeta = new TableMeta();
+            tableMeta.setTableName(tableName);
+            tableMeta.setOriginalTableName(tableName);
+            tableMeta.setCaseSensitive(changeMetadata);
             return tableMeta;
         }
     }

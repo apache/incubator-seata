@@ -192,6 +192,15 @@ public class JdbcUtilsTest {
         assertThrows(
                 IllegalArgumentException.class,
                 () -> JdbcUtils.buildResourceId(OCEANBASE_URL, "oceanbase", "cluster:tenant:app_user:extra"));
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> JdbcUtils.buildResourceId(OCEANBASE_URL, "oceanbase", "app_user@#cluster"));
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> JdbcUtils.buildResourceId(OCEANBASE_URL, "oceanbase", "app_user@tenant#"));
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> JdbcUtils.buildResourceId(OCEANBASE_URL, "oceanbase", "app_user@tenant#cluster#extra"));
     }
 
     @Test
@@ -338,6 +347,28 @@ public class JdbcUtilsTest {
         verify(resource).setResourceId(H2_URL);
         verify(resource).setDbType("h2");
         verify(resource).setDriver(any(Driver.class));
+        verify(resourceManager).registerResource(resource);
+        verify(connection).close();
+        verify(xaConnection).close();
+    }
+
+    @Test
+    public void testInitOceanBaseXADataSourceResourceUsesTenantIdentity() throws SQLException {
+        XADataSource xaDataSource = mock(XADataSource.class);
+        XAConnection xaConnection = mock(XAConnection.class);
+        Connection connection = mock(Connection.class);
+        DatabaseMetaData metaData = mock(DatabaseMetaData.class);
+        BaseDataSourceResource resource = mock(BaseDataSourceResource.class);
+        when(xaDataSource.getXAConnection()).thenReturn(xaConnection);
+        when(xaConnection.getConnection()).thenReturn(connection);
+        when(connection.getMetaData()).thenReturn(metaData);
+        when(metaData.getURL()).thenReturn(OCEANBASE_URL);
+        when(metaData.getUserName()).thenReturn("app_user@app_tenant#cluster");
+
+        JdbcUtils.initXADataSourceResource(resource, xaDataSource, "xa-group");
+
+        verify(resource).setResourceId(OCEANBASE_URL + "/app_tenant#cluster");
+        verify(resource).setDbType("oceanbase");
         verify(resourceManager).registerResource(resource);
         verify(connection).close();
         verify(xaConnection).close();
