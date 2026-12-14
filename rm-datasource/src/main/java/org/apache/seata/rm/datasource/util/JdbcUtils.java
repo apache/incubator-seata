@@ -125,19 +125,25 @@ public final class JdbcUtils {
      */
     public static String buildResourceId(String jdbcUrl, String dbType, String userName) {
         String resourceId = buildResourceId(jdbcUrl);
-        if (isOceanBase(dbType) && userName != null && !userName.isEmpty()) {
-            String tenantIdentity = getOceanBaseTenantIdentity(userName);
-            if (tenantIdentity != null) {
-                return resourceId + "/" + tenantIdentity;
-            }
+        if (!isOceanBase(dbType)) {
+            return resourceId;
         }
-        return resourceId;
+
+        String tenantIdentity = getOceanBaseTenantIdentity(userName);
+        if (tenantIdentity == null) {
+            throw new IllegalArgumentException(
+                    "OceanBase tenant identity is unavailable from JDBC metadata; use a tenant-qualified login");
+        }
+        return resourceId + "/" + tenantIdentity;
     }
 
     private static String getOceanBaseTenantIdentity(String userName) {
+        if (userName == null || userName.isEmpty()) {
+            return null;
+        }
         int tenantSeparator = userName.lastIndexOf('@');
         if (tenantSeparator >= 0 && tenantSeparator < userName.length() - 1) {
-            return userName.substring(tenantSeparator + 1);
+            return normalizeOceanBaseTenantAndCluster(userName.substring(tenantSeparator + 1));
         }
 
         String tenantIdentity = getOceanBaseTenantIdentity(userName, ':');
@@ -159,7 +165,22 @@ public final class JdbcUtils {
                 || userName.indexOf(separator, secondSeparator + 1) >= 0) {
             return null;
         }
-        return userName.substring(0, secondSeparator);
+        String cluster = userName.substring(0, firstSeparator);
+        String tenant = userName.substring(firstSeparator + 1, secondSeparator);
+        return tenant + "#" + cluster;
+    }
+
+    private static String normalizeOceanBaseTenantAndCluster(String tenantAndCluster) {
+        int clusterSeparator = tenantAndCluster.indexOf('#');
+        if (clusterSeparator < 0) {
+            return tenantAndCluster;
+        }
+        if (clusterSeparator == 0
+                || clusterSeparator == tenantAndCluster.length() - 1
+                || tenantAndCluster.indexOf('#', clusterSeparator + 1) >= 0) {
+            return null;
+        }
+        return tenantAndCluster;
     }
 
     private static boolean isOceanBase(String dbType) {

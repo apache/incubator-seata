@@ -26,6 +26,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 
 import java.sql.Connection;
 import java.sql.DatabaseMetaData;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Types;
@@ -173,6 +174,80 @@ class OceanBaseTableMetaCacheBehaviorTest {
         SQLException failure = new SQLException("metadata unavailable");
         when(connection.getMetaData()).thenThrow(failure);
         assertSame(failure, assertThrows(SQLException.class, () -> cache.fetchSchema(connection, "app.orders")));
+    }
+
+    @Test
+    void isolatesUnqualifiedTableMetadataByCurrentSchema() throws Exception {
+        RecordingOceanBaseTableMetaCache recordingCache = new RecordingOceanBaseTableMetaCache();
+        Connection connection = mock(Connection.class);
+        PreparedStatement firstStatement = mock(PreparedStatement.class);
+        PreparedStatement secondStatement = mock(PreparedStatement.class);
+        ResultSet firstSchema = currentSchema("APP_A");
+        ResultSet secondSchema = currentSchema("APP_B");
+        when(firstStatement.executeQuery()).thenReturn(firstSchema);
+        when(secondStatement.executeQuery()).thenReturn(secondSchema);
+        when(connection.prepareStatement(anyString())).thenReturn(firstStatement, secondStatement);
+        String resourceId = "jdbc:unit:schema-isolation-" + System.nanoTime();
+
+        TableMeta first = recordingCache.getTableMeta(connection, "orders", resourceId);
+        TableMeta second = recordingCache.getTableMeta(connection, "orders", resourceId);
+
+        assertEquals(Collections.singletonList("ID_A"), first.getPrimaryKeyOnlyName());
+        assertEquals(Collections.singletonList("ID_B"), second.getPrimaryKeyOnlyName());
+        assertEquals(Arrays.asList("APP_A.orders", "APP_B.orders"), recordingCache.fetchedTableNames);
+        verify(firstStatement).close();
+        verify(secondStatement).close();
+        verify(firstSchema).close();
+        verify(secondSchema).close();
+    }
+
+    @Test
+    void failsWhenCurrentSchemaCannotBeResolved() throws Exception {
+        Connection connection = mock(Connection.class);
+        PreparedStatement statement = mock(PreparedStatement.class);
+        ResultSet resultSet = mock(ResultSet.class);
+        when(connection.prepareStatement(anyString())).thenReturn(statement);
+        when(statement.executeQuery()).thenReturn(resultSet);
+        when(resultSet.next()).thenReturn(false);
+
+        ShouldNeverHappenException error = assertThrows(
+                ShouldNeverHappenException.class,
+                () -> cache.getTableMeta(connection, "orders", "jdbc:unit:missing-schema-" + System.nanoTime()));
+
+        assertInstanceOf(SQLException.class, error.getCause());
+        verify(statement).close();
+        verify(resultSet).close();
+    }
+
+    private static ResultSet currentSchema(String schema) throws SQLException {
+        ResultSet resultSet = mock(ResultSet.class);
+        when(resultSet.next()).thenReturn(true);
+        when(resultSet.getString(1)).thenReturn(schema);
+        return resultSet;
+    }
+
+    private static class RecordingOceanBaseTableMetaCache extends OceanBaseTableMetaCache {
+        private final List<String> fetchedTableNames = new ArrayList<>();
+
+        @Override
+        protected TableMeta fetchSchema(Connection connection, String tableName) {
+            fetchedTableNames.add(tableName);
+            TableMeta tableMeta = new TableMeta();
+            tableMeta.setTableName(tableName);
+            tableMeta.setOriginalTableName(tableName);
+            String schema = tableName.substring(0, tableName.indexOf('.'));
+            org.apache.seata.sqlparser.struct.ColumnMeta primaryKey =
+                    new org.apache.seata.sqlparser.struct.ColumnMeta();
+            primaryKey.setColumnName("APP_A".equals(schema) ? "ID_A" : "ID_B");
+            tableMeta.getAllColumns().put(primaryKey.getColumnName(), primaryKey);
+            org.apache.seata.sqlparser.struct.IndexMeta primaryIndex =
+                    new org.apache.seata.sqlparser.struct.IndexMeta();
+            primaryIndex.setIndexName("PK_" + schema);
+            primaryIndex.setIndextype(IndexType.PRIMARY);
+            primaryIndex.getValues().add(primaryKey);
+            tableMeta.getAllIndexes().put(primaryIndex.getIndexName(), primaryIndex);
+            return tableMeta;
+        }
     }
 
     private static Map<String, Object> row(Object... values) {

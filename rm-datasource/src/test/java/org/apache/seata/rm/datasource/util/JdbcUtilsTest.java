@@ -155,8 +155,11 @@ public class JdbcUtilsTest {
 
     @Test
     public void testBuildOceanBaseResourceIdRequiresTenantIdentity() {
-        assertEquals(OCEANBASE_URL, JdbcUtils.buildResourceId(OCEANBASE_URL, "oceanbase", null));
-        assertEquals(OCEANBASE_URL, JdbcUtils.buildResourceId(OCEANBASE_URL, "oceanbase", ""));
+        assertThrows(IllegalArgumentException.class, () -> JdbcUtils.buildResourceId(OCEANBASE_URL, "oceanbase", null));
+        assertThrows(IllegalArgumentException.class, () -> JdbcUtils.buildResourceId(OCEANBASE_URL, "oceanbase", ""));
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> JdbcUtils.buildResourceId(OCEANBASE_URL, "oceanbase", "app_user"));
         assertEquals(
                 OCEANBASE_URL + "/oracle_tenant",
                 JdbcUtils.buildResourceId(OCEANBASE_URL, "oceanbase_oracle", "app_user@oracle_tenant"));
@@ -164,25 +167,31 @@ public class JdbcUtilsTest {
 
     @Test
     public void testBuildOceanBaseResourceIdSupportsDocumentedProxyLoginFormats() {
+        String expectedResourceId = OCEANBASE_URL + "/tenant#cluster";
         assertEquals(
-                OCEANBASE_URL + "/cluster:tenant",
-                JdbcUtils.buildResourceId(OCEANBASE_URL, "oceanbase", "cluster:tenant:app_user"));
+                expectedResourceId, JdbcUtils.buildResourceId(OCEANBASE_URL, "oceanbase", "app_user@tenant#cluster"));
         assertEquals(
-                OCEANBASE_URL + "/cluster-tenant",
-                JdbcUtils.buildResourceId(OCEANBASE_URL, "oceanbase", "cluster-tenant-app_user"));
+                expectedResourceId, JdbcUtils.buildResourceId(OCEANBASE_URL, "oceanbase", "cluster:tenant:app_user"));
         assertEquals(
-                OCEANBASE_URL + "/cluster.tenant",
-                JdbcUtils.buildResourceId(OCEANBASE_URL, "oceanbase", "cluster.tenant.app_user"));
-        assertEquals(OCEANBASE_URL, JdbcUtils.buildResourceId(OCEANBASE_URL, "oceanbase", "app_user"));
+                expectedResourceId, JdbcUtils.buildResourceId(OCEANBASE_URL, "oceanbase", "cluster-tenant-app_user"));
+        assertEquals(
+                expectedResourceId, JdbcUtils.buildResourceId(OCEANBASE_URL, "oceanbase", "cluster.tenant.app_user"));
     }
 
     @Test
     public void testBuildOceanBaseResourceIdRejectsIncompleteProxyLoginFormats() {
-        assertEquals(OCEANBASE_URL, JdbcUtils.buildResourceId(OCEANBASE_URL, "oceanbase", "app_user@"));
-        assertEquals(OCEANBASE_URL, JdbcUtils.buildResourceId(OCEANBASE_URL, "oceanbase", "cluster::app_user"));
-        assertEquals(OCEANBASE_URL, JdbcUtils.buildResourceId(OCEANBASE_URL, "oceanbase", "cluster:tenant:"));
-        assertEquals(
-                OCEANBASE_URL, JdbcUtils.buildResourceId(OCEANBASE_URL, "oceanbase", "cluster:tenant:app_user:extra"));
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> JdbcUtils.buildResourceId(OCEANBASE_URL, "oceanbase", "app_user@"));
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> JdbcUtils.buildResourceId(OCEANBASE_URL, "oceanbase", "cluster::app_user"));
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> JdbcUtils.buildResourceId(OCEANBASE_URL, "oceanbase", "cluster:tenant:"));
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> JdbcUtils.buildResourceId(OCEANBASE_URL, "oceanbase", "cluster:tenant:app_user:extra"));
     }
 
     @Test
@@ -253,6 +262,26 @@ public class JdbcUtilsTest {
         verify(resource).setDbType("oceanbase");
         verify(resource).setDriver(any(Driver.class));
         verify(resourceManager).registerResource(resource);
+        verify(connection).close();
+    }
+
+    @Test
+    public void testInitOceanBaseDataSourceResourceRejectsMissingTenantIdentity() throws SQLException {
+        DataSource dataSource = mock(DataSource.class);
+        Connection connection = mock(Connection.class);
+        DatabaseMetaData metaData = mock(DatabaseMetaData.class);
+        BaseDataSourceResource resource = mock(BaseDataSourceResource.class);
+        when(dataSource.getConnection()).thenReturn(connection);
+        when(connection.getMetaData()).thenReturn(metaData);
+        when(metaData.getURL()).thenReturn(OCEANBASE_URL);
+        when(metaData.getUserName()).thenReturn("app_user");
+
+        IllegalArgumentException error = assertThrows(
+                IllegalArgumentException.class,
+                () -> JdbcUtils.initDataSourceResource(resource, dataSource, "test-group"));
+
+        assertTrue(error.getMessage().contains("tenant identity"));
+        verify(resourceManager, never()).registerResource(any());
         verify(connection).close();
     }
 
