@@ -52,6 +52,7 @@ import java.net.InetSocketAddress;
 import java.net.SocketException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicIntegerFieldUpdater;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.apache.seata.common.DefaultValues.SERVICE_DEFAULT_PORT;
@@ -64,6 +65,8 @@ import static org.apache.seata.common.DefaultValues.SERVICE_DEFAULT_PORT;
 public class NettyServerBootstrap implements RemotingBootstrap {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(NettyServerBootstrap.class);
+    private static final AtomicIntegerFieldUpdater<NettyServerBootstrap> SHUTDOWN_STARTED_UPDATER =
+            AtomicIntegerFieldUpdater.newUpdater(NettyServerBootstrap.class, "shutdownStarted");
     private final ServerBootstrap serverBootstrap = new ServerBootstrap();
     private final EventLoopGroup eventLoopGroupWorker;
     private final EventLoopGroup eventLoopGroupBoss;
@@ -71,6 +74,7 @@ public class NettyServerBootstrap implements RemotingBootstrap {
     private ChannelHandler[] channelHandlers;
     private int listenPort;
     private final AtomicBoolean initialized = new AtomicBoolean(false);
+    private volatile int shutdownStarted;
     private final AtomicReference<Channel> serverChannel = new AtomicReference<>();
 
     public NettyServerBootstrap(NettyServerConfig nettyServerConfig) {
@@ -232,6 +236,9 @@ public class NettyServerBootstrap implements RemotingBootstrap {
 
     @Override
     public void shutdown() {
+        if (!SHUTDOWN_STARTED_UPDATER.compareAndSet(this, 0, 1)) {
+            return;
+        }
         try {
             if (LOGGER.isInfoEnabled()) {
                 LOGGER.info("Shutting server down, the listen port: {}", getListenPort());

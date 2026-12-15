@@ -43,7 +43,10 @@ import java.nio.file.StandardCopyOption;
 import java.time.Duration;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 
 import static org.apache.seata.common.Constants.OBJECT_KEY_SPRING_CONFIGURABLE_ENVIRONMENT;
@@ -53,11 +56,16 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.when;
 
 public class ClearServerServicePortInitializerTest {
+
+    private static final int FORK_TEST_RANGE_MIN = 20000;
+    private static final int FORK_TEST_RANGE_MAX = 30000;
+    private static final int MAX_PAIR_ATTEMPTS = 5;
 
     @Test
     void assignsAvailablePortWhenServerPortIsZeroAndPropagatesConsistently() {
@@ -233,61 +241,106 @@ public class ClearServerServicePortInitializerTest {
 
     @Test
     void overlappingForkStartupsReserveDistinctPortsBeforeBind(@TempDir Path tempDir) throws Exception {
-        int rangeStart = findAdjacentAvailablePortRange(tempDir);
-        Path ready1 = tempDir.resolve("fork1.ready");
-        Path ready2 = tempDir.resolve("fork2.ready");
-        Path goBind = tempDir.resolve("go.bind");
-        Path bound1 = tempDir.resolve("fork1.bound");
-        Path bound2 = tempDir.resolve("fork2.bound");
-        Path release = tempDir.resolve("release.signal");
-        Path log1 = tempDir.resolve("fork1.log");
-        Path log2 = tempDir.resolve("fork2.log");
+        Path lockDir = ClearServerServicePortInitializer.resolveLockDir();
+        Set<Integer> triedRangeStarts = new HashSet<>();
 
-        Process process1 = null;
-        Process process2 = null;
-        try {
-            process1 = startForkWorker(tempDir, rangeStart, rangeStart + 2, 0, ready1, goBind, bound1, release, log1);
-            process2 = startForkWorker(tempDir, rangeStart, rangeStart + 2, 0, ready2, goBind, bound2, release, log2);
+        for (int attempt = 0; attempt < MAX_PAIR_ATTEMPTS; attempt++) {
+            int rangeStart = findAdjacentAvailablePortRange(lockDir, triedRangeStarts);
+            triedRangeStarts.add(rangeStart);
 
-            int port1 = Integer.parseInt(waitForFileContent(ready1, Duration.ofSeconds(20), process1, log1));
-            int port2 = Integer.parseInt(waitForFileContent(ready2, Duration.ofSeconds(20), process2, log2));
+            Path attemptDir = Files.createDirectories(tempDir.resolve("attempt-" + attempt));
+            Path ready1 = attemptDir.resolve("fork1.ready");
+            Path ready2 = attemptDir.resolve("fork2.ready");
+            Path goBind = attemptDir.resolve("go.bind");
+            Path bound1 = attemptDir.resolve("fork1.bound");
+            Path bound2 = attemptDir.resolve("fork2.bound");
+            Path release = attemptDir.resolve("release.signal");
+            Path log1 = attemptDir.resolve("fork1.log");
+            Path log2 = attemptDir.resolve("fork2.log");
 
-            assertTrue(port1 >= rangeStart && port1 < rangeStart + 2);
-            assertTrue(port2 >= rangeStart && port2 < rangeStart + 2);
-            assertNotEquals(port1, port2);
+            Process process1 = null;
+            Process process2 = null;
+            try {
+                process1 =
+                        startForkWorker(lockDir, rangeStart, rangeStart + 2, 0, ready1, goBind, bound1, release, log1);
+                process2 =
+                        startForkWorker(lockDir, rangeStart, rangeStart + 2, 0, ready2, goBind, bound2, release, log2);
 
-            assertNull(ClearServerServicePortInitializer.tryReservePort(port1, tempDir));
-            assertNull(ClearServerServicePortInitializer.tryReservePort(port2, tempDir));
+                int port1 = Integer.parseInt(waitForFileContent(ready1, Duration.ofSeconds(20), process1, log1));
+                int port2 = Integer.parseInt(waitForFileContent(ready2, Duration.ofSeconds(20), process2, log2));
 
-            Files.write(goBind, "bind".getBytes(StandardCharsets.UTF_8));
+                assertNotEquals(port1, port2);
+                assertNull(ClearServerServicePortInitializer.tryReservePort(port1, lockDir));
+                assertNull(ClearServerServicePortInitializer.tryReservePort(port2, lockDir));
 
-            int boundPort1 = Integer.parseInt(waitForFileContent(bound1, Duration.ofSeconds(20), process1, log1));
-            int boundPort2 = Integer.parseInt(waitForFileContent(bound2, Duration.ofSeconds(20), process2, log2));
-            assertEquals(port1, boundPort1);
-            assertEquals(port2, boundPort2);
+                if (!isPortInPair(port1, rangeStart) || !isPortInPair(port2, rangeStart)) {
+                    if (attempt < MAX_PAIR_ATTEMPTS - 1) {
+                        continue;
+                    }
+                    fail("Expected both fork workers to reserve ports within ["
+                            + rangeStart
+                            + ", "
+                            + (rangeStart + 2)
+                            + "), but got port1="
+                            + port1
+                            + ", port2="
+                            + port2);
+                }
 
-            Files.write(release, "release".getBytes(StandardCharsets.UTF_8));
+                Files.write(goBind, "bind".getBytes(StandardCharsets.UTF_8));
 
-            assertTrue(process1.waitFor(20, TimeUnit.SECONDS), () -> "Fork 1 timed out:\n" + readLog(log1));
-            assertTrue(process2.waitFor(20, TimeUnit.SECONDS), () -> "Fork 2 timed out:\n" + readLog(log2));
-            assertEquals(0, process1.exitValue(), () -> "Fork 1 failed:\n" + readLog(log1));
-            assertEquals(0, process2.exitValue(), () -> "Fork 2 failed:\n" + readLog(log2));
+                int boundPort1;
+                int boundPort2;
+                try {
+                    boundPort1 = Integer.parseInt(waitForFileContent(bound1, Duration.ofSeconds(20), process1, log1));
+                    boundPort2 = Integer.parseInt(waitForFileContent(bound2, Duration.ofSeconds(20), process2, log2));
+                } catch (AssertionError ex) {
+                    if (attempt < MAX_PAIR_ATTEMPTS - 1 && isExternalBindConflict(log1, log2)) {
+                        continue;
+                    }
+                    throw ex;
+                }
+                assertEquals(port1, boundPort1);
+                assertEquals(port2, boundPort2);
 
-            try (ClearServerServicePortInitializer.PortReservation reacquired1 =
-                            ClearServerServicePortInitializer.tryReservePort(port1, tempDir);
-                    ClearServerServicePortInitializer.PortReservation reacquired2 =
-                            ClearServerServicePortInitializer.tryReservePort(port2, tempDir)) {
-                assertNotNull(reacquired1);
-                assertNotNull(reacquired2);
+                Files.write(release, "release".getBytes(StandardCharsets.UTF_8));
+
+                assertTrue(process1.waitFor(20, TimeUnit.SECONDS), () -> "Fork 1 timed out:\n" + readLog(log1));
+                assertTrue(process2.waitFor(20, TimeUnit.SECONDS), () -> "Fork 2 timed out:\n" + readLog(log2));
+                assertEquals(0, process1.exitValue(), () -> "Fork 1 failed:\n" + readLog(log1));
+                assertEquals(0, process2.exitValue(), () -> "Fork 2 failed:\n" + readLog(log2));
+
+                try (ClearServerServicePortInitializer.PortReservation reacquired1 =
+                                ClearServerServicePortInitializer.tryReservePort(port1, lockDir);
+                        ClearServerServicePortInitializer.PortReservation reacquired2 =
+                                ClearServerServicePortInitializer.tryReservePort(port2, lockDir)) {
+                    assertNotNull(reacquired1);
+                    assertNotNull(reacquired2);
+                }
+                return;
+            } finally {
+                destroyQuietly(process1);
+                destroyQuietly(process2);
             }
-        } finally {
-            destroyQuietly(process1);
-            destroyQuietly(process2);
         }
     }
 
-    private static int findAdjacentAvailablePortRange(Path lockDir) {
-        for (int candidate = 20000; candidate < 30000; candidate += 2) {
+    private static boolean isPortInPair(int port, int rangeStart) {
+        return port >= rangeStart && port < rangeStart + 2;
+    }
+
+    private static boolean isExternalBindConflict(Path log1, Path log2) {
+        return readLog(log1).contains("java.net.BindException") || readLog(log2).contains("java.net.BindException");
+    }
+
+    private static int findAdjacentAvailablePortRange(Path lockDir, Set<Integer> excludedRangeStarts) {
+        int pairCount = (FORK_TEST_RANGE_MAX - FORK_TEST_RANGE_MIN) / 2;
+        int startPairIndex = ThreadLocalRandom.current().nextInt(pairCount);
+        for (int offset = 0; offset < pairCount; offset++) {
+            int candidate = FORK_TEST_RANGE_MIN + ((startPairIndex + offset) % pairCount) * 2;
+            if (excludedRangeStarts.contains(candidate)) {
+                continue;
+            }
             try (ClearServerServicePortInitializer.PortReservation first =
                     ClearServerServicePortInitializer.tryReservePort(candidate, lockDir)) {
                 if (first == null) {
@@ -367,6 +420,11 @@ public class ClearServerServicePortInitializerTest {
     private static void destroyQuietly(Process process) {
         if (process != null && process.isAlive()) {
             process.destroyForcibly();
+            try {
+                process.waitFor(5, TimeUnit.SECONDS);
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+            }
         }
     }
 

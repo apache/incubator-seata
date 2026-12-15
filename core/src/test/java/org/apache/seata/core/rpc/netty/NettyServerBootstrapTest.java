@@ -44,6 +44,9 @@ import java.net.ServerSocket;
 import java.net.SocketException;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -298,6 +301,109 @@ class NettyServerBootstrapTest {
 
         Assertions.assertDoesNotThrow(bootstrap::shutdown);
         Mockito.verify(mockWorkerGroup).shutdownGracefully();
+    }
+
+    @Test
+    void testConcurrentShutdownDoesNotCloseTransportWhileFirstShutdownUnregisters() throws Exception {
+        String previousShutdownWait = System.getProperty(ConfigurationKeys.SHUTDOWN_WAIT);
+        System.setProperty(ConfigurationKeys.SHUTDOWN_WAIT, "0");
+        ConfigurationCache.clear();
+        RegistryService<?> registryService = Mockito.mock(RegistryService.class);
+        CountDownLatch enteredUnregister = new CountDownLatch(1);
+        CountDownLatch allowUnregisterToFinish = new CountDownLatch(1);
+        AtomicBoolean registryClosed = new AtomicBoolean(false);
+        Mockito.doAnswer(invocation -> {
+                    enteredUnregister.countDown();
+                    Assertions.assertTrue(
+                            allowUnregisterToFinish.await(5, TimeUnit.SECONDS),
+                            "Timed out waiting to resume first shutdown");
+                    return null;
+                })
+                .when(registryService)
+                .unregister(Mockito.any(Instance.class));
+        Mockito.doAnswer(invocation -> {
+                    registryClosed.set(true);
+                    return null;
+                })
+                .when(registryService)
+                .close();
+
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try (MockedStatic<MultiRegistryFactory> registryFactoryMock = Mockito.mockStatic(MultiRegistryFactory.class)) {
+            registryFactoryMock
+                    .when(MultiRegistryFactory::getInstances)
+                    .thenReturn(Collections.singletonList(registryService));
+
+            int port;
+            try (ServerSocket socket = new ServerSocket(0)) {
+                port = socket.getLocalPort();
+            }
+
+            NettyServerConfig config = new NettyServerConfig();
+            config.setServerListenPort(port);
+            NettyServerBootstrap bootstrap = new NettyServerBootstrap(config);
+            try {
+                bootstrap.start();
+
+                @SuppressWarnings("unchecked")
+                AtomicReference<Channel> serverChannel =
+                        (AtomicReference<Channel>) getField(bootstrap, "serverChannel");
+                Channel boundChannel = serverChannel.get();
+                EventLoopGroup bossGroup = getEventLoopGroup(bootstrap, "eventLoopGroupBoss");
+                EventLoopGroup workerGroup = getEventLoopGroup(bootstrap, "eventLoopGroupWorker");
+                Assertions.assertNotNull(boundChannel);
+                Assertions.assertTrue(boundChannel.isOpen());
+
+                java.util.concurrent.Future<?> concurrentShutdown = executor.submit(() -> {
+                    try {
+                        Assertions.assertTrue(
+                                enteredUnregister.await(5, TimeUnit.SECONDS),
+                                "First shutdown did not enter unregister()");
+                        bootstrap.shutdown();
+                        Assertions.assertTrue(boundChannel.isOpen());
+                        Assertions.assertFalse(bossGroup.isShuttingDown());
+                        Assertions.assertFalse(workerGroup.isShuttingDown());
+                        Assertions.assertFalse(registryClosed.get());
+                        Assertions.assertThrows(IOException.class, () -> {
+                            try (ServerSocket probe = new ServerSocket()) {
+                                probe.setReuseAddress(false);
+                                probe.bind(new InetSocketAddress(port), 1);
+                            }
+                        });
+                    } finally {
+                        allowUnregisterToFinish.countDown();
+                    }
+                    return null;
+                });
+
+                bootstrap.shutdown();
+                concurrentShutdown.get(5, TimeUnit.SECONDS);
+
+                Mockito.verify(registryService, Mockito.times(1)).unregister(Mockito.any(Instance.class));
+                Mockito.verify(registryService, Mockito.times(1)).close();
+                Assertions.assertTrue(registryClosed.get());
+                Assertions.assertFalse(boundChannel.isOpen());
+                Assertions.assertTrue(bossGroup.isShuttingDown());
+                Assertions.assertTrue(workerGroup.isShuttingDown());
+
+                try (ServerSocket rebound = new ServerSocket()) {
+                    rebound.setReuseAddress(false);
+                    rebound.bind(new InetSocketAddress(port), 1);
+                    Assertions.assertEquals(port, rebound.getLocalPort());
+                }
+            } finally {
+                allowUnregisterToFinish.countDown();
+                bootstrap.shutdown();
+            }
+        } finally {
+            executor.shutdownNow();
+            if (previousShutdownWait == null) {
+                System.clearProperty(ConfigurationKeys.SHUTDOWN_WAIT);
+            } else {
+                System.setProperty(ConfigurationKeys.SHUTDOWN_WAIT, previousShutdownWait);
+            }
+            ConfigurationCache.clear();
+        }
     }
 
     private EventLoopGroup getEventLoopGroup(NettyServerBootstrap bootstrap, String fieldName) {
