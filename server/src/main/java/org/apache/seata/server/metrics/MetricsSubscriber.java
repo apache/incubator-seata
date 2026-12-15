@@ -17,6 +17,7 @@
 package org.apache.seata.server.metrics;
 
 import com.google.common.eventbus.Subscribe;
+import org.apache.seata.common.util.CollectionUtils;
 import org.apache.seata.core.event.ExceptionEvent;
 import org.apache.seata.core.event.GlobalTransactionEvent;
 import org.apache.seata.core.event.RateLimitEvent;
@@ -29,6 +30,7 @@ import org.slf4j.LoggerFactory;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
@@ -47,12 +49,25 @@ import static org.apache.seata.metrics.IdConstants.TRANSACTION_NAME_KEY;
 public class MetricsSubscriber {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(MetricsSubscriber.class);
+    private static final String[] TRANSACTION_LABELS = {APP_ID_KEY, GROUP_KEY};
+    private static final String[] RETRY_LABELS = {APP_ID_KEY, GROUP_KEY, TRANSACTION_NAME_KEY};
+    private static final String[] EXCEPTION_LABELS = {APP_ID_KEY};
+    private static final String[] RATE_LIMIT_LABELS = {LIMIT_TYPE_KEY, APP_ID_KEY, HOST_AND_PORT};
+    private static final int MAX_SERIES_PER_METER = 1024;
     private final Registry registry;
+    private final Map<Id, MeterSeries> series = new ConcurrentHashMap<>();
+    private final int maxSeriesPerMeter;
+    private volatile boolean active = true;
 
     private final Map<String, Consumer<GlobalTransactionEvent>> consumers;
 
     public MetricsSubscriber(Registry registry) {
+        this(registry, MAX_SERIES_PER_METER);
+    }
+
+    MetricsSubscriber(Registry registry, int maxSeriesPerMeter) {
         this.registry = registry;
+        this.maxSeriesPerMeter = maxSeriesPerMeter;
         this.consumers = initializeConsumers();
     }
 
@@ -80,34 +95,36 @@ public class MetricsSubscriber {
         return consumerMap;
     }
 
+    private Id meterId(Id template, String[] labelNames, String... values) {
+        return CollectionUtils.computeIfAbsent(
+                        series, template, id -> new MeterSeries(id, labelNames, maxSeriesPerMeter))
+                .resolve(values);
+    }
+
+    private Id transactionId(Id template, GlobalTransactionEvent event) {
+        return meterId(template, TRANSACTION_LABELS, event.getApplicationId(), event.getGroup());
+    }
+
     private void increaseCounter(Id counterId, GlobalTransactionEvent event) {
-        registry.getCounter(
-                        counterId.withTag(APP_ID_KEY, event.getApplicationId()).withTag(GROUP_KEY, event.getGroup()))
-                .increase(1);
+        registry.getCounter(transactionId(counterId, event)).increase(1);
     }
 
     private void decreaseCounter(Id counterId, GlobalTransactionEvent event) {
-        registry.getCounter(
-                        counterId.withTag(APP_ID_KEY, event.getApplicationId()).withTag(GROUP_KEY, event.getGroup()))
-                .decrease(1);
+        registry.getCounter(transactionId(counterId, event)).decrease(1);
     }
 
     private void increaseSummary(Id summaryId, GlobalTransactionEvent event, long value) {
-        registry.getSummary(
-                        summaryId.withTag(APP_ID_KEY, event.getApplicationId()).withTag(GROUP_KEY, event.getGroup()))
-                .increase(value);
+        registry.getSummary(transactionId(summaryId, event)).increase(value);
     }
 
     private void increaseSummaryWithDetail(Id summaryId, GlobalTransactionEvent event, long value) {
-        registry.getSummary(summaryId
-                        .withTag(APP_ID_KEY, event.getApplicationId())
-                        .withTag(GROUP_KEY, event.getGroup())
-                        .withTag(TRANSACTION_NAME_KEY, event.getName()))
+        registry.getSummary(
+                        meterId(summaryId, RETRY_LABELS, event.getApplicationId(), event.getGroup(), event.getName()))
                 .increase(value);
     }
 
     private void increaseTimer(Id timerId, GlobalTransactionEvent event) {
-        registry.getTimer(timerId.withTag(APP_ID_KEY, event.getApplicationId()).withTag(GROUP_KEY, event.getGroup()))
+        registry.getTimer(transactionId(timerId, event))
                 .record(event.getEndTime() - event.getBeginTime(), TimeUnit.MILLISECONDS);
     }
 
@@ -213,25 +230,38 @@ public class MetricsSubscriber {
         increaseTimer(MeterIdConstants.TIMER_FAILED, event);
     }
 
+    // Unregistering from the async event bus leaves callbacks already in its queue.
+    void deactivate() {
+        active = false;
+    }
+
     @Subscribe
     public void recordGlobalTransactionEventForMetrics(GlobalTransactionEvent event) {
-        if (registry != null && consumers.containsKey(event.getStatus())) {
+        if (active && registry != null && consumers.containsKey(event.getStatus())) {
             consumers.get(event.getStatus()).accept(event);
         }
     }
 
     @Subscribe
     public void exceptionEventForMetrics(ExceptionEvent event) {
-        registry.getSummary(MeterIdConstants.SUMMARY_EXP.withTag(APP_ID_KEY, event.getName()))
+        if (!active) {
+            return;
+        }
+        registry.getSummary(meterId(MeterIdConstants.SUMMARY_EXP, EXCEPTION_LABELS, event.getName()))
                 .increase(1);
     }
 
     @Subscribe
     public void recordRateLimitEventForMetrics(RateLimitEvent event) {
-        registry.getSummary(MeterIdConstants.SUMMARY_RATE_LIMIT
-                        .withTag(LIMIT_TYPE_KEY, event.getLimitType())
-                        .withTag(APP_ID_KEY, event.getApplicationId())
-                        .withTag(HOST_AND_PORT, event.getServerIpAddressAndPort()))
+        if (!active) {
+            return;
+        }
+        registry.getSummary(meterId(
+                        MeterIdConstants.SUMMARY_RATE_LIMIT,
+                        RATE_LIMIT_LABELS,
+                        event.getLimitType(),
+                        event.getApplicationId(),
+                        event.getServerIpAddressAndPort()))
                 .increase(1);
     }
 

@@ -40,8 +40,10 @@ ADD conf/ /seata-server/conf
 ADD target /seata-server/target
 ADD LICENSE /LICENSE
 ADD NOTICE /NOTICE
+ADD licenses/ /licenses/
 
 # set extra environment
 ENV LOADER_PATH="/seata-server/lib"
 ENV TZ="Asia/Shanghai"
-CMD ["bash","-c","/seata-server/bin/seata-server.sh && tail -f /dev/null"]
+ENV SEATA_FOREGROUND="true"
+CMD ["bash","/seata-server/bin/seata-server.sh"]

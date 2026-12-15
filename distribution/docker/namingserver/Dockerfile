@@ -39,6 +39,7 @@ ADD conf/ /seata-namingserver/conf
 ADD target /seata-namingserver/target
 ADD LICENSE /LICENSE
 ADD NOTICE /NOTICE
+ADD licenses/ /licenses/
 
 # set extra environment
 ENV LOADER_PATH="/seata-namingserver/lib"

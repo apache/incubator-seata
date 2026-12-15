@@ -19,8 +19,6 @@ package org.apache.seata.core.rpc.netty;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelFuture;
 import io.netty.channel.embedded.EmbeddedChannel;
-import io.netty.util.AttributeKey;
-import io.netty.util.DefaultAttributeMap;
 import org.apache.seata.common.ConfigurationKeys;
 import org.apache.seata.common.exception.FrameworkErrorCode;
 import org.apache.seata.common.exception.FrameworkException;
@@ -53,6 +51,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import static org.apache.seata.core.rpc.ChannelTestUtils.mockChannelWithAttributes;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -689,14 +688,6 @@ class RmNettyClientTest {
         assertTrue(outbound instanceof RpcMessage);
         assertTrue(((RpcMessage) outbound).getBody() instanceof UnregisterRMRequest);
         assertNull(channel.readOutbound());
-    }
-
-    private static Channel mockChannelWithAttributes() {
-        Channel channel = mock(Channel.class);
-        DefaultAttributeMap attributes = new DefaultAttributeMap();
-        when(channel.attr(any()))
-                .thenAnswer(invocation -> attributes.attr(invocation.<AttributeKey<Object>>getArgument(0)));
-        return channel;
     }
 
     private static NettyClientChannelManager newChannelManager() {

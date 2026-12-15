@@ -23,9 +23,11 @@ import org.apache.seata.core.model.GlobalStatus;
 import org.apache.seata.core.protocol.transaction.*;
 import org.apache.seata.core.rpc.RemotingServer;
 import org.apache.seata.core.rpc.netty.ChannelManager;
+import org.apache.seata.core.rpc.netty.NettyServerBootstrap;
 import org.apache.seata.server.BaseSpringBootTest;
 import org.apache.seata.server.session.*;
 import org.junit.jupiter.api.*;
+import org.mockito.MockedConstruction;
 import org.mockito.MockedStatic;
 import org.slf4j.MDC;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -37,12 +39,25 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class CoordinatorRecoveryUnitTest extends BaseSpringBootTest {
+    private static MockedConstruction<NettyServerBootstrap> serverBootstrap;
+
     private DefaultCoordinator coordinator;
     private DefaultCore core;
     private SessionManager manager;
     private ScheduledExecutorService scheduler;
     private RemotingServer remoting;
     private MockedStatic<SessionHolder> holder;
+
+    @BeforeAll
+    static void startWithoutListening() {
+        // Initialize the real coordinator for SessionHelper while the test supplies its own remoting server.
+        serverBootstrap = mockConstruction(NettyServerBootstrap.class);
+    }
+
+    @AfterAll
+    static void releaseBootstrapMock() {
+        serverBootstrap.close();
+    }
 
     @BeforeEach
     void open() {
@@ -90,6 +105,32 @@ class CoordinatorRecoveryUnitTest extends BaseSpringBootTest {
         assertDoesNotThrow(coordinator::handleRollbackingByScheduled);
         coordinator.handleEndStatesByScheduled();
         verify(scheduler, times(5)).schedule(any(Runnable.class), anyLong(), eq(TimeUnit.MILLISECONDS));
+    }
+
+    @Test
+    void recoveryScanFinishesWhenShutdownRacesWithResubmission() {
+        ScheduledThreadPoolExecutor stoppingScheduler = new ScheduledThreadPoolExecutor(1) {
+            @Override
+            public ScheduledFuture<?> schedule(Runnable task, long delay, TimeUnit unit) {
+                // Start shutdown exactly as the running scan submits the next scan.
+                shutdown();
+                return super.schedule(task, delay, unit);
+            }
+        };
+        ReflectionTestUtils.setField(coordinator, "syncProcessing", stoppingScheduler);
+        when(manager.findGlobalSessions(any())).thenReturn(Collections.emptyList());
+
+        assertDoesNotThrow(coordinator::handleCommittingByScheduled);
+        verify(manager).findGlobalSessions(any());
+        assertTrue(stoppingScheduler.isTerminated());
+    }
+
+    @Test
+    void recoveryScanPropagatesRejectionWhileSchedulerIsRunning() {
+        RejectedExecutionException rejection = new RejectedExecutionException("rejected while running");
+        doThrow(rejection).when(scheduler).schedule(any(Runnable.class), anyLong(), eq(TimeUnit.MILLISECONDS));
+
+        assertSame(rejection, assertThrows(RejectedExecutionException.class, coordinator::handleCommittingByScheduled));
     }
 
     @Test

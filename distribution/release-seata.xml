@@ -136,7 +136,7 @@
         </file>
 
         <file>
-            <source>LICENSE</source>
+            <source>${project.build.directory}/LICENSE</source>
             <destName>LICENSE</destName>
         </file>
 
@@ -146,7 +146,7 @@
         </file>
 
         <file>
-            <source>NOTICE</source>
+            <source>${project.build.directory}/NOTICE</source>
             <destName>NOTICE</destName>
         </file>
 

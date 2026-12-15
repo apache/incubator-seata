@@ -46,6 +46,8 @@
         <exclude>**/node_modules/**</exclude>
         <exclude>**/node/**</exclude>
         <exclude>**/dist/**</exclude>
+        <exclude>tools/seata-ai-cli/api/**</exclude>
+        <exclude>tools/seata-ai-cli/schemas/**</exclude>
         <exclude>**/public/saga-statemachine-designer/**</exclude>
       </excludes>
     </fileSet>
