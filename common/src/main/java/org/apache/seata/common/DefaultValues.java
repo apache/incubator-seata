@@ -223,6 +223,10 @@ public interface DefaultValues {
      */
     int DEFAULT_SERVER_CHANNEL_MAX_IDLE_TIME_SECONDS = 30;
 
+    int DEFAULT_MAX_RM_REGISTRATION_RESOURCES = 1024;
+
+    int DEFAULT_MAX_RM_REGISTRATION_LENGTH = 1024 * 1024;
+
     /**
      * The constant DEFAULT_MIN_SERVER_POOL_SIZE.
      */

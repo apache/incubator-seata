@@ -16,13 +16,69 @@
  */
 package org.apache.seata.saga.engine.pcext.handlers;
 
+import org.apache.seata.common.exception.FrameworkErrorCode;
+import org.apache.seata.saga.engine.StateMachineConfig;
+import org.apache.seata.saga.engine.config.AbstractStateMachineConfig;
 import org.apache.seata.saga.engine.exception.EngineExecutionException;
+import org.apache.seata.saga.engine.pcext.StateInstruction;
+import org.apache.seata.saga.proctrl.impl.ProcessContextImpl;
+import org.apache.seata.saga.statelang.domain.DomainConstants;
+import org.apache.seata.saga.statelang.domain.impl.ScriptTaskStateImpl;
 import org.junit.jupiter.api.Test;
 
+import javax.script.ScriptEngine;
+import javax.script.ScriptEngineManager;
+
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 class ScriptTaskStateHandlerTest {
+
+    @Test
+    void defaultConfigurationRejectsScriptTaskBeforeEngineLookup() {
+        StateMachineConfig config = mock(StateMachineConfig.class, CALLS_REAL_METHODS);
+        ProcessContextImpl context = scriptContext(config);
+
+        new ScriptTaskStateHandler().process(context);
+
+        EngineExecutionException error =
+                (EngineExecutionException) context.getVariable(DomainConstants.VAR_NAME_CURRENT_EXCEPTION);
+        assertEquals(FrameworkErrorCode.ParameterRequired, error.getErrcode());
+        verify(config, never()).getScriptEngineManager();
+    }
+
+    @Test
+    void enabledScriptTaskStoresTheEngineResult() throws Exception {
+        AbstractStateMachineConfig config = new AbstractStateMachineConfig() {};
+        ScriptEngineManager manager = mock(ScriptEngineManager.class);
+        ScriptEngine engine = mock(ScriptEngine.class);
+        config.setEnableScriptTask(true);
+        config.setScriptEngineManager(manager);
+        when(manager.getEngineByName("groovy")).thenReturn(engine);
+        when(engine.eval("1 + 2")).thenReturn(3);
+        ProcessContextImpl context = scriptContext(config);
+
+        new ScriptTaskStateHandler().process(context);
+
+        assertEquals(3, context.getVariable(DomainConstants.VAR_NAME_OUTPUT_PARAMS));
+    }
+
+    private ProcessContextImpl scriptContext(StateMachineConfig config) {
+        ScriptTaskStateImpl state = new ScriptTaskStateImpl();
+        state.setScriptContent("1 + 2");
+        StateInstruction instruction = new StateInstruction();
+        instruction.setTemporaryState(state);
+        ProcessContextImpl context = new ProcessContextImpl();
+        context.setInstruction(instruction);
+        context.setVariable(DomainConstants.VAR_NAME_STATEMACHINE_CONFIG, config);
+        return context;
+    }
 
     @Test
     void testValidateScriptSecurity_allowsNormalGroovyScript() {

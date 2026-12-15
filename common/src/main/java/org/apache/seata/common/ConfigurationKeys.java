@@ -597,6 +597,10 @@ public interface ConfigurationKeys {
      */
     String MAX_COMMIT_RETRY_TIMEOUT = SERVER_PREFIX + "maxCommitRetryTimeout";
 
+    String MAX_RM_REGISTRATION_RESOURCES = SERVER_PREFIX + "maxRmRegistrationResources";
+
+    String MAX_RM_REGISTRATION_LENGTH = SERVER_PREFIX + "maxRmRegistrationLength";
+
     /**
      * The constant MAX_ROLLBACK_RETRY_TIMEOUT.
      */
