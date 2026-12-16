@@ -293,7 +293,7 @@ public class DataCompareUtils {
                     if (firstUnderline && j > 0) {
                         rowKey.append("_");
                     }
-                    rowKey.append(rowKeyValue(field));
+                    rowKey.append(escapeRowKeyValue(rowKeyValue(field)));
                     firstUnderline = true;
                 }
                 colsMap.put(field.getName().trim().toUpperCase(), field);
@@ -328,6 +328,14 @@ public class DataCompareUtils {
             }
         }
         return String.valueOf(value);
+    }
+
+    /**
+     * The values of a composite primary key are joined with "_". Escape that separator in each value, so keys such as
+     * ("a_b", "c") and ("a", "b_c") do not build the same row key and one row does not hide the other.
+     */
+    private static String escapeRowKeyValue(String value) {
+        return value.replace("\\", "\\\\").replace("_", "\\_");
     }
 
     private static boolean isDmdbTimestamp(Object obj) {
