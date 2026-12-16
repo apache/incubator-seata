@@ -182,7 +182,7 @@ PR 是更改 Seata 项目文件的唯一方法。为了帮助审查人更好地�
 
 * 对于单元测试，您需要在同一模块的 test 目录中创建一个名为 xxxTest.java 的测试文件。推荐你使用junit5 UT框架
 
-* 对于集成测试，您可以将集成测试放在 test 目录或 seata-test 模块中。推荐使用mockito测试框架。
+* 对于集成测试，您可以将集成测试放在 test 目录或 `test-suite/` 下的模块中（例如 `test-suite/test-new-version`）。推荐使用mockito测试框架。
 
 ## 参与帮助任何事情
 
