@@ -42,6 +42,8 @@ public class HttpClientUtil {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(HttpClientUtil.class);
 
+    private static final Map<Integer, OkHttpClient> MANAGEMENT_CLIENTS = new ConcurrentHashMap<>();
+
     private static final Map<Integer /*timeout*/, OkHttpClient> HTTP_CLIENT_MAP = new ConcurrentHashMap<>();
 
     private static final Map<Integer /*readTimeoutSeconds*/, OkHttpClient> HTTP2_CLIENT_MAP = new ConcurrentHashMap<>();
@@ -73,6 +75,9 @@ public class HttpClientUtil {
     private static void shutdownHttpClients() {
         delayBeforeHttp1ClientShutdown();
         for (OkHttpClient client : HTTP_CLIENT_MAP.values()) {
+            shutdownHttpClient(client);
+        }
+        for (OkHttpClient client : MANAGEMENT_CLIENTS.values()) {
             shutdownHttpClient(client);
         }
         for (OkHttpClient client : HTTP2_CLIENT_MAP.values()) {
@@ -124,11 +129,7 @@ public class HttpClientUtil {
     }
 
     public static Response doPost(String url, String body, Map<String, String> header, int timeout) throws IOException {
-        String contentType = header != null ? header.get("Content-Type") : "";
-        MediaType mediaType = StringUtils.isNotBlank(contentType) ? MediaType.parse(contentType) : MEDIA_TYPE_JSON;
-        RequestBody requestBody = StringUtils.isNotBlank(body)
-                ? RequestBody.create(body, mediaType)
-                : RequestBody.create(new byte[0], mediaType);
+        RequestBody requestBody = stringBody(body, header);
         Request request = buildRequest(url, header, requestBody, "POST");
         OkHttpClient client = createHttp1ClientWithTimeout(timeout);
         return client.newCall(request).execute();
@@ -155,6 +156,14 @@ public class HttpClientUtil {
         return client.newCall(request).execute();
     }
 
+    private static RequestBody stringBody(String body, Map<String, String> header) {
+        String contentType = header != null ? header.get("Content-Type") : "";
+        MediaType mediaType = StringUtils.isNotBlank(contentType) ? MediaType.parse(contentType) : MEDIA_TYPE_JSON;
+        return StringUtils.isNotBlank(body)
+                ? RequestBody.create(body, mediaType)
+                : RequestBody.create(new byte[0], mediaType);
+    }
+
     private static RequestBody createRequestBody(Map<String, String> params, String contentType) {
         if (params == null || params.isEmpty()) {
             return RequestBody.create(new byte[0]);
@@ -179,6 +188,41 @@ public class HttpClientUtil {
                 .readTimeout(timeoutMillis, TimeUnit.MILLISECONDS)
                 .writeTimeout(timeoutMillis, TimeUnit.MILLISECONDS)
                 .build());
+    }
+
+    public static Response managementRequest(
+            String url, Map<String, String> params, Map<String, String> headers, int timeout, boolean post)
+            throws IOException {
+        Request request = post
+                ? buildRequest(
+                        url,
+                        headers,
+                        createRequestBody(params, headers == null ? null : headers.get("Content-Type")),
+                        "POST")
+                : buildRequest(buildUrlWithParams(url, params), headers, null, "GET");
+        return executeManagement(request, timeout);
+    }
+
+    public static Response managementPost(String url, String body, Map<String, String> headers, int timeout)
+            throws IOException {
+        return executeManagement(buildRequest(url, headers, stringBody(body, headers), "POST"), timeout);
+    }
+
+    private static Response executeManagement(Request request, int timeout) throws IOException {
+        if (!request.isHttps()) {
+            throw new IllegalArgumentException("Expected HTTPS for management");
+        }
+        OkHttpClient client = MANAGEMENT_CLIENTS.computeIfAbsent(timeout, key -> new OkHttpClient.Builder()
+                .sslSocketFactory(
+                        ManagementTls.current().context().getSocketFactory(),
+                        ManagementTls.current().trustManager())
+                .protocols(Collections.singletonList(Protocol.HTTP_1_1))
+                .followRedirects(false)
+                .connectTimeout(key, TimeUnit.MILLISECONDS)
+                .readTimeout(key, TimeUnit.MILLISECONDS)
+                .writeTimeout(key, TimeUnit.MILLISECONDS)
+                .build());
+        return client.newCall(request).execute();
     }
 
     private static Request buildRequest(

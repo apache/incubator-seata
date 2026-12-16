@@ -57,6 +57,11 @@ public class HttpDispatchHandler extends BaseHttpChannelHandler<HttpRequest> {
         FullHttpRequest fullHttpRequest = httpRequest instanceof FullHttpRequest ? (FullHttpRequest) httpRequest : null;
         QueryParseResult queryParseResult = RequestParseUtils.parseQuery(httpRequest.uri());
         String path = queryParseResult.getPath();
+        if (!ManagementHttpAccess.permits(ctx, httpRequest.method(), path)) {
+            sendErrorResponse(
+                    ctx, new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.FORBIDDEN), false);
+            return;
+        }
         Map<String, List<String>> queryParams = queryParseResult.getParameters();
         Map<String, List<String>> headerParams = RequestParseUtils.copyHeaders(httpRequest.headers());
         BodyParseResult bodyParseResult = fullHttpRequest != null
