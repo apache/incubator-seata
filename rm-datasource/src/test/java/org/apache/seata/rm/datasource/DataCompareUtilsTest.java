@@ -229,4 +229,57 @@ public class DataCompareUtilsTest {
         Assertions.assertEquals(3, result.size());
         Assertions.assertTrue(result.containsKey("1_2"), "Map should contain key '1_2'");
     }
+
+    @Test
+    public void testRowListToMapKeepsCompositePkValuesWithSeparatorApart() {
+        List<Row> rows = Arrays.asList(compositePkRow("a_b", "c", "x"), compositePkRow("a", "b_c", "x"));
+        Map<String, Map<String, Field>> result = DataCompareUtils.rowListToMap(rows, Arrays.asList("code", "region"));
+        Assertions.assertEquals(2, result.size());
+    }
+
+    @Test
+    public void testChangedRowIsFoundWhenCompositePkValuesContainSeparator() {
+        TableMeta tableMeta = compositePkTableMeta();
+        // only the first row was changed by the branch
+        TableRecords beforeImage =
+                compositePkRecords(tableMeta, compositePkRow("a_b", "c", "old"), compositePkRow("a", "b_c", "new"));
+        TableRecords afterImage =
+                compositePkRecords(tableMeta, compositePkRow("a_b", "c", "new"), compositePkRow("a", "b_c", "new"));
+        Assertions.assertFalse(
+                DataCompareUtils.isRecordsEquals(beforeImage, afterImage).getResult());
+    }
+
+    @Test
+    public void testSameRowsInAnotherOrderAreEqualWhenCompositePkValuesContainSeparator() {
+        TableMeta tableMeta = compositePkTableMeta();
+        TableRecords afterImage =
+                compositePkRecords(tableMeta, compositePkRow("a_b", "c", "new"), compositePkRow("a", "b_c", "new"));
+        TableRecords currentImage =
+                compositePkRecords(tableMeta, compositePkRow("a", "b_c", "new"), compositePkRow("a_b", "c", "new"));
+        Assertions.assertTrue(
+                DataCompareUtils.isRecordsEquals(afterImage, currentImage).getResult());
+    }
+
+    private static TableMeta compositePkTableMeta() {
+        TableMeta tableMeta = Mockito.mock(TableMeta.class);
+        Mockito.when(tableMeta.getPrimaryKeyOnlyName()).thenReturn(Arrays.asList("code", "region"));
+        Mockito.when(tableMeta.getTableName()).thenReturn("sku");
+        return tableMeta;
+    }
+
+    private static Row compositePkRow(String code, String region, String status) {
+        Row row = new Row();
+        row.add(new Field("code", JDBCType.VARCHAR.getVendorTypeNumber(), code));
+        row.add(new Field("region", JDBCType.VARCHAR.getVendorTypeNumber(), region));
+        row.add(new Field("status", JDBCType.VARCHAR.getVendorTypeNumber(), status));
+        return row;
+    }
+
+    private static TableRecords compositePkRecords(TableMeta tableMeta, Row... rows) {
+        TableRecords records = new TableRecords();
+        records.setTableName("sku");
+        records.setTableMeta(tableMeta);
+        records.setRows(new ArrayList<>(Arrays.asList(rows)));
+        return records;
+    }
 }
