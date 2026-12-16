@@ -52,6 +52,12 @@ console:
 #      - 127.0.0.1:8081
 seata:
   namingserver:
+    # Optional comma-separated IP:port pairs for outbound TC control requests.
+    # Example: "192.0.2.10:8091,[2001:db8::1]:8091". Use the advertised control port.
+    # Empty forwards to registered addresses, including DNS names. This setting affects outgoing
+    # requests only. Nodes may still register. To enable, list all trusted TCs
+    # before restarting each NamingServer. Add new nodes here before routing traffic to them.
+    allowed-control-endpoints: ""
     metrics:
       enabled: true
   security:
