@@ -17,6 +17,7 @@
 package org.apache.seata.serializer.seata.protocol.transaction;
 
 import io.netty.buffer.ByteBuf;
+import org.apache.seata.common.util.BufferUtils;
 import org.apache.seata.core.model.BranchType;
 import org.apache.seata.core.protocol.transaction.BranchRegisterRequest;
 
@@ -95,30 +96,26 @@ public class BranchRegisterRequestCodec extends AbstractTransactionRequestToTCCo
         BranchRegisterRequest branchRegisterRequest = (BranchRegisterRequest) t;
 
         short xidLen = in.getShort();
-        if (xidLen > 0) {
-            byte[] bs = new byte[xidLen];
-            in.get(bs);
+        if (xidLen != 0) {
+            byte[] bs = BufferUtils.readBytes(in, xidLen);
             branchRegisterRequest.setXid(new String(bs, UTF8));
         }
         branchRegisterRequest.setBranchType(BranchType.get(in.get()));
         short len = in.getShort();
-        if (len > 0) {
-            byte[] bs = new byte[len];
-            in.get(bs);
+        if (len != 0) {
+            byte[] bs = BufferUtils.readBytes(in, len);
             branchRegisterRequest.setResourceId(new String(bs, UTF8));
         }
 
         int iLen = in.getInt();
-        if (iLen > 0) {
-            byte[] bs = new byte[iLen];
-            in.get(bs);
+        if (iLen != 0) {
+            byte[] bs = BufferUtils.readBytes(in, iLen);
             branchRegisterRequest.setLockKey(new String(bs, UTF8));
         }
 
         int applicationDataLen = in.getInt();
-        if (applicationDataLen > 0) {
-            byte[] bs = new byte[applicationDataLen];
-            in.get(bs);
+        if (applicationDataLen != 0) {
+            byte[] bs = BufferUtils.readBytes(in, applicationDataLen);
             branchRegisterRequest.setApplicationData(new String(bs, UTF8));
         }
     }

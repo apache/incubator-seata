@@ -17,6 +17,7 @@
 package org.apache.seata.common.util;
 
 import java.nio.Buffer;
+import java.nio.ByteBuffer;
 
 /**
  * Explicit cast to {@link Buffer} parent buffer type. It resolves issues with covariant return types in Java 9+ for
@@ -43,6 +44,18 @@ import java.nio.Buffer;
  *
  */
 public class BufferUtils {
+
+    /**
+     * Reads a length-delimited field from the remaining bytes of a message.
+     */
+    public static byte[] readBytes(ByteBuffer buffer, int length) {
+        if (length < 0 || length > buffer.remaining()) {
+            throw new IllegalArgumentException("Invalid field length: " + length);
+        }
+        byte[] bytes = new byte[length];
+        buffer.get(bytes);
+        return bytes;
+    }
 
     /**
      * @param buffer byteBuffer
