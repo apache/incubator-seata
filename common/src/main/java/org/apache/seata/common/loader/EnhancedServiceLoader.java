@@ -169,6 +169,12 @@ public class EnhancedServiceLoader {
                 .load(activateName, argsType, args, findClassLoader(), true);
     }
 
+    /** Loads the selected provider only if it is a prototype, before consulting the instance cache. */
+    public static <S> S loadPrototype(Class<S> service, String activateName, Class<?>[] argsType, Object[] args) {
+        return InnerEnhancedServiceLoader.getServiceLoader(service)
+                .loadExtension(activateName, findClassLoader(), argsType, args, true, true);
+    }
+
     /**
      * get all implements
      *
@@ -450,6 +456,16 @@ public class EnhancedServiceLoader {
         @SuppressWarnings("rawtypes")
         private S loadExtension(
                 String activateName, ClassLoader loader, Class[] argTypes, Object[] args, boolean includeCompatible) {
+            return loadExtension(activateName, loader, argTypes, args, includeCompatible, false);
+        }
+
+        private S loadExtension(
+                String activateName,
+                ClassLoader loader,
+                Class<?>[] argTypes,
+                Object[] args,
+                boolean includeCompatible,
+                boolean requirePrototype) {
             if (StringUtils.isEmpty(activateName)) {
                 throw new IllegalArgumentException(
                         "the name of service provider for [" + type.getName() + "] name is null");
@@ -457,6 +473,12 @@ public class EnhancedServiceLoader {
             try {
                 loadAllExtensionClass(loader, includeCompatible);
                 ExtensionDefinition<S> cachedExtensionDefinition = getCachedExtensionDefinition(activateName);
+                if (requirePrototype
+                        && cachedExtensionDefinition != null
+                        && cachedExtensionDefinition.getScope() != Scope.PROTOTYPE) {
+                    throw new EnhancedServiceNotFoundException("Expected prototype provider for " + type.getName()
+                            + ": " + cachedExtensionDefinition.getServiceClass().getName());
+                }
                 return getExtensionInstance(cachedExtensionDefinition, loader, argTypes, args);
             } catch (Throwable e) {
                 if (e instanceof EnhancedServiceNotFoundException) {
