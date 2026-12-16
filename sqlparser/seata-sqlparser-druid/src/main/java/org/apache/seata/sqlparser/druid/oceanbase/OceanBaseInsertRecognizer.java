@@ -26,10 +26,12 @@ import com.alibaba.druid.sql.ast.expr.SQLValuableExpr;
 import com.alibaba.druid.sql.ast.expr.SQLVariantRefExpr;
 import com.alibaba.druid.sql.ast.statement.SQLExprTableSource;
 import com.alibaba.druid.sql.ast.statement.SQLInsertStatement;
+import com.alibaba.druid.sql.dialect.mysql.ast.statement.MySqlInsertStatement;
 import com.alibaba.druid.sql.dialect.oracle.visitor.OracleOutputVisitor;
 import org.apache.seata.common.util.CollectionUtils;
 import org.apache.seata.sqlparser.SQLInsertRecognizer;
 import org.apache.seata.sqlparser.SQLType;
+import org.apache.seata.sqlparser.druid.mysql.MySQLInsertRecognizer;
 import org.apache.seata.sqlparser.struct.NotPlaceholderExpr;
 import org.apache.seata.sqlparser.struct.Null;
 import org.apache.seata.sqlparser.struct.SqlMethodExpr;
@@ -61,6 +63,10 @@ public class OceanBaseInsertRecognizer extends BaseOceanBaseRecognizer implement
 
     @Override
     public SQLType getSQLType() {
+        if (ast instanceof MySqlInsertStatement
+                && CollectionUtils.isNotEmpty(((MySqlInsertStatement) ast).getDuplicateKeyUpdate())) {
+            return SQLType.INSERT_ON_DUPLICATE_UPDATE;
+        }
         return SQLType.INSERT;
     }
 
@@ -148,7 +154,10 @@ public class OceanBaseInsertRecognizer extends BaseOceanBaseRecognizer implement
 
     @Override
     public List<String> getDuplicateKeyUpdate() {
-        return null;
+        if (!(ast instanceof MySqlInsertStatement)) {
+            return null;
+        }
+        return new MySQLInsertRecognizer(originalSQL, ast).getDuplicateKeyUpdate();
     }
 
     @Override

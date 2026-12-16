@@ -65,12 +65,20 @@ public abstract class AbstractTableMetaCache implements TableMetaCache {
             throw new IllegalArgumentException("TableMeta cannot be fetched without tableName");
         }
 
-        final String key = getCacheKey(connection, tableName, resourceId);
+        final String resolvedTableName;
+        try {
+            resolvedTableName = resolveTableName(connection, tableName);
+        } catch (SQLException e) {
+            throw new ShouldNeverHappenException(
+                    String.format("[xid:%s] Resolve table `%s` failed.", RootContext.getXID(), tableName), e);
+        }
+
+        final String key = getCacheKey(connection, resolvedTableName, resourceId);
         TableMeta tmeta = TABLE_META_CACHE.get(key, mappingFunction -> {
             try {
-                return fetchSchema(connection, tableName);
+                return fetchSchema(connection, resolvedTableName);
             } catch (SQLException e) {
-                LOGGER.error("get table meta of the table `{}` error: {}", tableName, e.getMessage(), e);
+                LOGGER.error("get table meta of the table `{}` error: {}", resolvedTableName, e.getMessage(), e);
                 return null;
             }
         });
@@ -92,20 +100,32 @@ public abstract class AbstractTableMetaCache implements TableMetaCache {
                     ? meta.getTableName()
                     : meta.getOriginalTableName();
 
-            String key = getCacheKey(connection, tableNameForKey, resourceId);
-            if (entry.getKey().equals(key)) {
-                try {
-                    // Reuse tableNameForKey directly, no need to check again
-                    TableMeta tableMeta = fetchSchema(connection, tableNameForKey);
+            try {
+                String resolvedTableName = resolveTableName(connection, tableNameForKey);
+                String key = getCacheKey(connection, resolvedTableName, resourceId);
+                if (entry.getKey().equals(key)) {
+                    TableMeta tableMeta = fetchSchema(connection, resolvedTableName);
                     TABLE_META_CACHE.put(entry.getKey(), tableMeta);
                     if (!tableMeta.equals(entry.getValue())) {
                         LOGGER.info("table meta cache refreshed automatically, table meta changes detected.");
                     }
-                } catch (SQLException e) {
-                    LOGGER.error("get table meta error:{}", e.getMessage(), e);
                 }
+            } catch (SQLException e) {
+                LOGGER.error("get table meta error:{}", e.getMessage(), e);
             }
         }
+    }
+
+    /**
+     * Resolve a table name before using it for both the cache key and metadata lookup.
+     *
+     * @param connection the connection
+     * @param tableName the table name
+     * @return resolved table name
+     * @throws SQLException the SQL exception
+     */
+    protected String resolveTableName(Connection connection, String tableName) throws SQLException {
+        return tableName;
     }
 
     /**

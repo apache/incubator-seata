@@ -49,6 +49,7 @@ public class JdbcUtilsTest {
     private static final String ORACLE_URL = "jdbc:oracle:thin:@localhost:1521:orcl";
     private static final String POSTGRESQL_URL = "jdbc:postgresql://localhost:5432/test";
     private static final String H2_URL = "jdbc:h2:mem:test";
+    private static final String OCEANBASE_URL = "jdbc:oceanbase://localhost:2881/test";
 
     private MockedStatic<DefaultResourceManager> mockedResourceManager;
     private DefaultResourceManager resourceManager;
@@ -131,6 +132,78 @@ public class JdbcUtilsTest {
     }
 
     @Test
+    public void testBuildOceanBaseResourceIdUsesTenantIdentityInsteadOfLogin() {
+        String writerResourceId =
+                JdbcUtils.buildResourceId(OCEANBASE_URL + "?useSSL=false", "oceanbase", "writer@app_tenant#cluster");
+        String batchResourceId =
+                JdbcUtils.buildResourceId(OCEANBASE_URL + "?useSSL=false", "oceanbase", "batch@app_tenant#cluster");
+
+        assertEquals(OCEANBASE_URL + "/app_tenant#cluster", writerResourceId);
+        assertEquals(writerResourceId, batchResourceId);
+        assertNotEquals(
+                writerResourceId,
+                JdbcUtils.buildResourceId(
+                        OCEANBASE_URL + "?useSSL=false", "oceanbase", "writer@another_tenant#cluster"));
+    }
+
+    @Test
+    public void testBuildNonOceanBaseResourceIdDoesNotIncludeUserName() {
+        String resourceId = JdbcUtils.buildResourceId(MYSQL_URL_WITH_PARAMS, "mysql", "app_user");
+
+        assertEquals(MYSQL_URL, resourceId);
+    }
+
+    @Test
+    public void testBuildOceanBaseResourceIdRequiresTenantIdentity() {
+        assertThrows(IllegalArgumentException.class, () -> JdbcUtils.buildResourceId(OCEANBASE_URL, "oceanbase", null));
+        assertThrows(IllegalArgumentException.class, () -> JdbcUtils.buildResourceId(OCEANBASE_URL, "oceanbase", ""));
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> JdbcUtils.buildResourceId(OCEANBASE_URL, "oceanbase", "app_user"));
+        assertEquals(
+                OCEANBASE_URL + "/oracle_tenant",
+                JdbcUtils.buildResourceId(OCEANBASE_URL, "oceanbase_oracle", "app_user@oracle_tenant"));
+    }
+
+    @Test
+    public void testBuildOceanBaseResourceIdSupportsDocumentedProxyLoginFormats() {
+        String expectedResourceId = OCEANBASE_URL + "/tenant#cluster";
+        assertEquals(
+                expectedResourceId, JdbcUtils.buildResourceId(OCEANBASE_URL, "oceanbase", "app_user@tenant#cluster"));
+        assertEquals(
+                expectedResourceId, JdbcUtils.buildResourceId(OCEANBASE_URL, "oceanbase", "cluster:tenant:app_user"));
+        assertEquals(
+                expectedResourceId, JdbcUtils.buildResourceId(OCEANBASE_URL, "oceanbase", "cluster-tenant-app_user"));
+        assertEquals(
+                expectedResourceId, JdbcUtils.buildResourceId(OCEANBASE_URL, "oceanbase", "cluster.tenant.app_user"));
+    }
+
+    @Test
+    public void testBuildOceanBaseResourceIdRejectsIncompleteProxyLoginFormats() {
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> JdbcUtils.buildResourceId(OCEANBASE_URL, "oceanbase", "app_user@"));
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> JdbcUtils.buildResourceId(OCEANBASE_URL, "oceanbase", "cluster::app_user"));
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> JdbcUtils.buildResourceId(OCEANBASE_URL, "oceanbase", "cluster:tenant:"));
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> JdbcUtils.buildResourceId(OCEANBASE_URL, "oceanbase", "cluster:tenant:app_user:extra"));
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> JdbcUtils.buildResourceId(OCEANBASE_URL, "oceanbase", "app_user@#cluster"));
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> JdbcUtils.buildResourceId(OCEANBASE_URL, "oceanbase", "app_user@tenant#"));
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> JdbcUtils.buildResourceId(OCEANBASE_URL, "oceanbase", "app_user@tenant#cluster#extra"));
+    }
+
+    @Test
     public void testLoadDriverWithValidH2Driver() throws SQLException {
         Driver driver = JdbcUtils.loadDriver("org.h2.Driver");
         assertNotNull(driver, "Should load H2 driver successfully");
@@ -178,6 +251,46 @@ public class JdbcUtilsTest {
         verify(resource).setDbType("mysql");
         verify(resource).setDriver(any(Driver.class));
         verify(resourceManager).registerResource(resource);
+        verify(connection).close();
+    }
+
+    @Test
+    public void testInitOceanBaseDataSourceResourceIncludesTenantIdentity() throws SQLException {
+        DataSource dataSource = mock(DataSource.class);
+        Connection connection = mock(Connection.class);
+        DatabaseMetaData metaData = mock(DatabaseMetaData.class);
+        BaseDataSourceResource resource = mock(BaseDataSourceResource.class);
+        when(dataSource.getConnection()).thenReturn(connection);
+        when(connection.getMetaData()).thenReturn(metaData);
+        when(metaData.getURL()).thenReturn(OCEANBASE_URL);
+        when(metaData.getUserName()).thenReturn("app_user@app_tenant#cluster");
+
+        JdbcUtils.initDataSourceResource(resource, dataSource, "test-group");
+
+        verify(resource).setResourceId(OCEANBASE_URL + "/app_tenant#cluster");
+        verify(resource).setDbType("oceanbase");
+        verify(resource).setDriver(any(Driver.class));
+        verify(resourceManager).registerResource(resource);
+        verify(connection).close();
+    }
+
+    @Test
+    public void testInitOceanBaseDataSourceResourceRejectsMissingTenantIdentity() throws SQLException {
+        DataSource dataSource = mock(DataSource.class);
+        Connection connection = mock(Connection.class);
+        DatabaseMetaData metaData = mock(DatabaseMetaData.class);
+        BaseDataSourceResource resource = mock(BaseDataSourceResource.class);
+        when(dataSource.getConnection()).thenReturn(connection);
+        when(connection.getMetaData()).thenReturn(metaData);
+        when(metaData.getURL()).thenReturn(OCEANBASE_URL);
+        when(metaData.getUserName()).thenReturn("app_user");
+
+        IllegalArgumentException error = assertThrows(
+                IllegalArgumentException.class,
+                () -> JdbcUtils.initDataSourceResource(resource, dataSource, "test-group"));
+
+        assertTrue(error.getMessage().contains("tenant identity"));
+        verify(resourceManager, never()).registerResource(any());
         verify(connection).close();
     }
 
@@ -234,6 +347,28 @@ public class JdbcUtilsTest {
         verify(resource).setResourceId(H2_URL);
         verify(resource).setDbType("h2");
         verify(resource).setDriver(any(Driver.class));
+        verify(resourceManager).registerResource(resource);
+        verify(connection).close();
+        verify(xaConnection).close();
+    }
+
+    @Test
+    public void testInitOceanBaseXADataSourceResourceUsesTenantIdentity() throws SQLException {
+        XADataSource xaDataSource = mock(XADataSource.class);
+        XAConnection xaConnection = mock(XAConnection.class);
+        Connection connection = mock(Connection.class);
+        DatabaseMetaData metaData = mock(DatabaseMetaData.class);
+        BaseDataSourceResource resource = mock(BaseDataSourceResource.class);
+        when(xaDataSource.getXAConnection()).thenReturn(xaConnection);
+        when(xaConnection.getConnection()).thenReturn(connection);
+        when(connection.getMetaData()).thenReturn(metaData);
+        when(metaData.getURL()).thenReturn(OCEANBASE_URL);
+        when(metaData.getUserName()).thenReturn("app_user@app_tenant#cluster");
+
+        JdbcUtils.initXADataSourceResource(resource, xaDataSource, "xa-group");
+
+        verify(resource).setResourceId(OCEANBASE_URL + "/app_tenant#cluster");
+        verify(resource).setDbType("oceanbase");
         verify(resourceManager).registerResource(resource);
         verify(connection).close();
         verify(xaConnection).close();

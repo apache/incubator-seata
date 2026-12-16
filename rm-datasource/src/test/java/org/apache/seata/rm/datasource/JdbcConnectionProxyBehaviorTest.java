@@ -24,6 +24,7 @@ import org.apache.seata.sqlparser.SQLRecognizer;
 import org.apache.seata.sqlparser.SQLType;
 import org.apache.seata.sqlparser.struct.TableMeta;
 import org.apache.seata.sqlparser.struct.TableMetaCache;
+import org.apache.seata.sqlparser.util.JdbcConstants;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -120,6 +121,48 @@ class JdbcConnectionProxyBehaviorTest {
                     .thenReturn(Collections.singletonList(recognizer));
             caches.when(() -> TableMetaCacheFactory.getTableMetaCache("oracle")).thenReturn(cache);
             assertSame(prepared, ((PreparedStatementProxy) proxy.prepareStatement("insert")).getTargetStatement());
+        }
+    }
+
+    @Test
+    void oceanBaseInsertWithGeneratedKeysRequestsPrimaryKeyColumnsFromMetadata() throws Exception {
+        Connection target = mock(Connection.class);
+        DataSourceProxy source = mock(DataSourceProxy.class);
+        when(source.getDbType()).thenReturn(JdbcConstants.OCEANBASE);
+        when(source.getResourceId()).thenReturn("resource");
+        AbstractConnectionProxy proxy = new ConnectionProxy(source, target);
+        SQLRecognizer recognizer = mock(SQLRecognizer.class);
+        when(recognizer.getSQLType()).thenReturn(SQLType.INSERT);
+        when(recognizer.getTableName()).thenReturn("orders");
+        TableMetaCache cache = mock(TableMetaCache.class);
+        TableMeta meta = mock(TableMeta.class);
+        when(meta.getPrimaryKeyOnlyName()).thenReturn(Collections.singletonList("ID"));
+        when(cache.getTableMeta(target, "orders", "resource")).thenReturn(meta);
+        PreparedStatement prepared = mock(PreparedStatement.class);
+        when(target.prepareStatement(eq("insert"), eq(new String[] {"ID"}))).thenReturn(prepared);
+        try (MockedStatic<RootContext> context = mockStatic(RootContext.class);
+                MockedStatic<SQLVisitorFactory> visitors = mockStatic(SQLVisitorFactory.class);
+                MockedStatic<TableMetaCacheFactory> caches = mockStatic(TableMetaCacheFactory.class)) {
+            context.when(RootContext::getBranchType).thenReturn(BranchType.AT);
+            visitors.when(() -> SQLVisitorFactory.get("insert", JdbcConstants.OCEANBASE))
+                    .thenReturn(Collections.singletonList(recognizer));
+            caches.when(() -> TableMetaCacheFactory.getTableMetaCache(JdbcConstants.OCEANBASE))
+                    .thenReturn(cache);
+
+            assertSame(
+                    prepared,
+                    ((PreparedStatementProxy) proxy.prepareStatement("insert", Statement.RETURN_GENERATED_KEYS))
+                            .getTargetStatement());
+            verify(target, never()).prepareStatement("insert", Statement.RETURN_GENERATED_KEYS);
+
+            PreparedStatement fallback = mock(PreparedStatement.class);
+            when(source.getDbType()).thenReturn(JdbcConstants.MYSQL);
+            when(target.prepareStatement("insert", Statement.RETURN_GENERATED_KEYS))
+                    .thenReturn(fallback);
+            assertSame(
+                    fallback,
+                    ((PreparedStatementProxy) proxy.prepareStatement("insert", Statement.RETURN_GENERATED_KEYS))
+                            .getTargetStatement());
         }
     }
 
