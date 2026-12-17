@@ -140,6 +140,7 @@ export async function localCommand(
   signal: AbortSignal,
 ): Promise<Obj> {
   const store = new StateStore(undefined, Number(inv.options.timeout_ms));
+  let failed = false;
   try {
     switch (inv.command) {
       case "profile.create": {
@@ -167,9 +168,13 @@ export async function localCommand(
         const patch = object(inv.input.patch);
         const accepted = inv.input.accept_target === true;
         const renameOnly = typeof patch.name === "string" && Object.keys(patch).length === 1;
+        const updated: Obj = { ...settings, name: str(old.name), ...patch };
+        if (patch.policy !== undefined) {
+          updated.policy = { ...object(old.policy), ...object(patch.policy) };
+        }
         const config = renameOnly
           ? profileRecord(str(patch.name), settings, accepted, object(old.trust))
-          : profileConfig(object({ ...settings, name: old.name, ...patch }), accepted);
+          : profileConfig(updated, accepted);
         return await store.call(
           "profile.update",
           {
@@ -184,7 +189,15 @@ export async function localCommand(
       default:
         return await store.call(inv.command, inv.input, signal);
     }
+  } catch (error) {
+    failed = true;
+    throw error;
   } finally {
-    await store.close();
+    try {
+      await store.close();
+    } catch (error) {
+      // Do not replace the operation's cancellation or timeout with cleanup.
+      if (!failed) throw error;
+    }
   }
 }

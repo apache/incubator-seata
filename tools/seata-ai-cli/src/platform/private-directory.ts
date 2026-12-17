@@ -21,6 +21,7 @@ import {
   lstatSync,
   statfsSync,
 } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { resolve, parse, sep } from "node:path";
 import { CliError } from "../protocol/error.js";
 
@@ -33,10 +34,23 @@ export function darwinPath(input: string): string {
   return path;
 }
 
+export function isDarwinApfs(path: string, probe = spawnSync): boolean {
+  // Darwin statfs.type is a dynamically assigned VFS index. With an explicit
+  // path, the system df -T filter checks statfs.f_fstypename and exits nonzero
+  // on a mismatch. Use its status, not its human-readable output.
+  if (!path.startsWith("/")) return false;
+  const result = probe("/bin/df", ["-T", "apfs", path], {
+    stdio: "ignore",
+    timeout: 1000,
+    killSignal: "SIGKILL",
+    env: { LC_ALL: "C" },
+  });
+  return result.status === 0 && !result.error;
+}
+
 function localFilesystem(path: string): boolean {
-  const type = statfsSync(path).type;
-  return process.platform === "darwin" ? type === 26 :
-    [0xef53, 0x01021994, 0x9123683e, 0x58465342, 0x794c7630].includes(type);
+  if (process.platform === "darwin") return isDarwinApfs(path);
+  return [0xef53, 0x01021994, 0x9123683e, 0x58465342, 0x794c7630].includes(statfsSync(path).type);
 }
 
 /** Private state directory with Linux descriptor traversal and verified APFS traversal. */

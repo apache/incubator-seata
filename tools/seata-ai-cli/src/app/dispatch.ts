@@ -32,7 +32,7 @@ export async function dispatch(inv: Invocation, signal: AbortSignal): Promise<Ob
           implementation: "typescript",
         },
         contract_revision: "R9",
-        state_store_id: (await inspectStorage(signal)).id,
+        state_store_id: (await inspectStorage(signal, Number(inv.options.timeout_ms))).id,
       };
     }
     case "system.help": {
@@ -62,7 +62,7 @@ export async function dispatch(inv: Invocation, signal: AbortSignal): Promise<Ob
     case "system.capabilities": {
       const list = inv.input.command_id ? [specFor(str(inv.input.command_id))] : registry;
       const observedAt = new Date().toISOString();
-      const { status: storage } = await inspectStorage(signal);
+      const { status: storage } = await inspectStorage(signal, Number(inv.options.timeout_ms));
       signal.throwIfAborted();
       return {
         commands: list.map(spec => ({

@@ -33,6 +33,8 @@ export class StateStore {
   >();
   private sequence = 0;
   private closed = false;
+  private closing?: Promise<void>;
+  private termination?: Promise<number>;
   private readonly deadline: number;
   constructor(directory = stateDirectory(), budgetMs = 30000) {
     this.deadline = performance.now() + budgetMs;
@@ -139,28 +141,22 @@ export class StateStore {
     const id = ++this.sequence;
     return new Promise<Obj>((resolve, reject) => {
       const aborted = () => {
-        const call = this.pending.get(id);
-        if (!call) return;
-        this.pending.delete(id);
-        call.cleanup();
-        reject(
-          new CliError(
-            "cancelled",
-            "context_cancelled",
-            "Stopped waiting for StateStore; query durable state before retrying.",
-          ),
-        );
+        if (!this.pending.has(id)) return;
+        // The worker may be synchronously waiting on SQLite. A queued close
+        // cannot interrupt that wait, and a submitted write may have committed.
+        this.fail(new CliError(
+          "cancelled",
+          "context_cancelled",
+          "Stopped waiting for StateStore; query durable state before retrying.",
+        ));
       };
       const timeout = setTimeout(() => {
-        this.pending.delete(id);
-        signal?.removeEventListener("abort", aborted);
-        reject(
-          new CliError(
-            "internal",
-            "journal_failure",
-            "StateStore response deadline exceeded; commit outcome may be unknown.",
-          ),
-        );
+        if (!this.pending.has(id)) return;
+        this.fail(new CliError(
+          "internal",
+          "journal_failure",
+          "StateStore response deadline exceeded; commit outcome may be unknown.",
+        ));
       }, op === "close" ? 2000 : Math.max(1, this.deadline - performance.now()) + 500);
       this.pending.set(id, {
         resolve,
@@ -186,18 +182,26 @@ export class StateStore {
       call.reject(error);
     }
     this.pending.clear();
-    void this.worker.terminate();
+    // Store termination so close() waits on the same operation. The error
+    // from the original call is still authoritative if termination fails.
+    void this.terminate().catch(() => {});
   }
-  async close(): Promise<void> {
+  private terminate(): Promise<number> {
+    return this.termination ??= this.worker.terminate();
+  }
+  close(): Promise<void> {
+    return this.closing ??= this.closeOnce();
+  }
+  private async closeOnce(): Promise<void> {
     if (this.closed) {
-      await this.worker.terminate();
+      await this.terminate();
       return;
     }
     try {
       await this.call("close");
     } finally {
       this.closed = true;
-      await this.worker.terminate();
+      await this.terminate();
     }
   }
 }

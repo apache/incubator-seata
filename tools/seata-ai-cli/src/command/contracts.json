@@ -550,7 +550,7 @@
       "additionalProperties": false
     },
     "output_contract": "profile",
-    "notes": "nested management/target 原子整对象替换，不做含混深 merge",
+    "notes": "management/target 整对象替换；policy 按字段更新，未传字段保持不变",
     "input_example": {
       "name": "prod",
       "expected_revision": 1,

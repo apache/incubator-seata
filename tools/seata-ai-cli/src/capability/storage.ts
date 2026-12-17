@@ -20,8 +20,12 @@ import { resolve, join } from "node:path";
 
 export async function inspectStorage(
   signal: AbortSignal,
+  timeoutMs: number,
 ): Promise<{ status: "available" | "unavailable" | "not_evaluated"; id: string | null }> {
-  const path = resolve(stateDirectory());
+  signal.throwIfAborted();
+  const configuredPath = stateDirectory();
+  if (!configuredPath) return { status: "unavailable", id: null };
+  const path = resolve(configuredPath);
   if (!["linux", "darwin"].includes(process.platform) || path === "/") return { status: "unavailable", id: null };
   try {
     if (!lstatSync(path, { throwIfNoEntry: false })) return { status: "not_evaluated", id: null };
@@ -32,7 +36,7 @@ export async function inspectStorage(
     } finally {
       directory.close();
     }
-    const store = new StateStore(path);
+    const store = new StateStore(path, timeoutMs);
     try {
       const info = await store.call("info", {}, signal);
       return { status: "available", id: str(info.state_store_id) };

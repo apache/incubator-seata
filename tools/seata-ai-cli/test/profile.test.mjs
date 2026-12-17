@@ -20,7 +20,8 @@ import { StateStore } from "../dist/adapter/statestore/client.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { isDarwinApfs } from "../dist/platform/private-directory.js";
 import { promisify } from "node:util";
 
 const execute = promisify(execFile);
@@ -31,9 +32,11 @@ function sandbox(t) {
   const root = mkdtempSync(join(tmpdir(), "seata-profiles-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const state = join(root, "private state");
-  async function run(args, expectedExit = 0) {
+  async function run(args, expectedExit = 0, options = {}) {
     const child = await execute(process.execPath, [cli, ...args], {
-      env: { ...process.env, SEATA_AI_STATE_DIR: state }, timeout: 15000,
+      env: { ...process.env, SEATA_AI_STATE_DIR: state },
+      timeout: 15000,
+      ...options,
     }).catch(error => error);
     if (expectedExit !== null) assert.equal(child.code ?? 0, expectedExit, child.stderr || child.stdout);
     return JSON.parse(child.code ? child.stderr : child.stdout);
@@ -259,4 +262,132 @@ test("listing a concurrently renamed selection returns a consistent snapshot", a
   };
   try { await Promise.all([read(), rename()]); assert.ok(reads > 0); }
   finally { done = true; await reader.close(); }
+});
+
+test("policy patches preserve omitted fields and keep proxy validation atomic", async t => {
+  const { run } = sandbox(t);
+  const config = JSON.parse(readFileSync(fixture, "utf8")).input.config;
+  config.policy = { storage_policy: "protected_file", allow_selector_only_high_risk: true };
+  config.management.proxy_mode = "explicit";
+  config.management.proxy_endpoint = "https://proxy.example.test:8443";
+  const created = (await run(["profile", "create", "--config", JSON.stringify(config)])).data.profile;
+  const patch = (revision, value, exit = 0) => run([
+    "profile", "update", "--name", created.name, "--expected-revision", String(revision),
+    "--patch", JSON.stringify(value),
+  ], exit);
+  const updated = (await patch(created.revision, { policy: { allow_selector_only_high_risk: false } })).data.profile;
+  assert.deepEqual(updated.policy, {
+    storage_policy: "protected_file", allow_selector_only_high_risk: false, require_https: true,
+  });
+  assert.deepEqual(updated.management, created.management);
+  assert.equal(updated.revision, created.revision + 1);
+
+  const badPolicy = await patch(updated.revision, { policy: { require_https: false } }, 6);
+  assert.equal(badPolicy.error.subtype, "trust_required");
+  const badProxy = await patch(updated.revision, {
+    management: { ...config.management, proxy_endpoint: "https://proxy.example.test/path" },
+  }, 2);
+  assert.equal(badProxy.error.subtype, "invalid_proxy_endpoint");
+  const saved = (await run(["profile", "get", "--name", created.name])).data.profile;
+  assert.deepEqual(saved, updated);
+});
+
+test("cancel a CLI operation without waiting for a blocked worker's close RPC", async t => {
+  const { run, state } = sandbox(t);
+  await run(["profile", "list"]);
+  const db = new DatabaseSync(join(state, "state.db"));
+  db.exec("PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE");
+  // Signal only once the CLI has posted the request (and installed its handler).
+  const preload = "data:text/javascript," + encodeURIComponent(`
+    import { Worker, isMainThread } from "node:worker_threads";
+    if (isMainThread) {
+      const post = Worker.prototype.postMessage;
+      Worker.prototype.postMessage = function(message, ...args) {
+        const result = post.call(this, message, ...args);
+        if (message.op === "profile.list") process.send("profile-dispatched");
+        return result;
+      };
+    }
+  `);
+  try {
+    for (const signal of ["SIGINT", "SIGTERM"]) {
+      const result = await new Promise((resolve, reject) => {
+        const child = spawn(process.execPath, ["--import", preload, cli, "profile", "list"], {
+          env: { ...process.env, SEATA_AI_STATE_DIR: state },
+          stdio: ["ignore", "pipe", "pipe", "ipc"],
+        });
+        let stdout = "", stderr = "", started = 0;
+        let timer = setTimeout(() => child.kill("SIGKILL"), 15000);
+        child.stdout.setEncoding("utf8").on("data", chunk => { stdout += chunk; });
+        child.stderr.setEncoding("utf8").on("data", chunk => { stderr += chunk; });
+        child.on("message", message => {
+          if (message !== "profile-dispatched" || started) return;
+          started = performance.now();
+          child.kill(signal);
+          clearTimeout(timer);
+          timer = setTimeout(() => child.kill("SIGKILL"), 1800);
+        });
+        child.on("error", error => { clearTimeout(timer); reject(error); });
+        child.on("close", (code, killedBy) => {
+          clearTimeout(timer);
+          resolve({ code, killedBy, stdout, stderr, started });
+        });
+      });
+      assert.ok(result.started, "CLI never posted the request");
+      assert.equal(result.killedBy, null, result.stderr);
+      assert.equal(result.code, 11, result.stderr);
+      assert.equal(result.stdout, "");
+      assert.equal(JSON.parse(result.stderr).error.subtype, "context_cancelled");
+    }
+  } finally {
+    db.close();
+  }
+  assert.deepEqual((await run(["profile", "list"])).data.profiles, []);
+});
+
+test("version and capabilities degrade within the supplied storage budget", async t => {
+  const { run, state } = sandbox(t);
+  await run(["profile", "list"]);
+  assert.match((await run(["version"])).data.state_store_id, /^[a-zA-Z0-9_-]+$/);
+  const db = new DatabaseSync(join(state, "state.db"));
+  db.exec("PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE");
+  try {
+    const [version, capabilities] = await Promise.all([
+      run(["version", "--timeout-ms", "1000"], 0, { timeout: 5000 }),
+      run(["capabilities", "profile.list", "--timeout-ms", "1000"], 0, { timeout: 5000 }),
+    ]);
+    assert.equal(version.data.state_store_id, null);
+    assert.equal(capabilities.data.runtime.storage_safe, "unavailable");
+    assert.equal(capabilities.data.commands[0].reason_code, "private_storage_unavailable");
+  } finally {
+    db.close();
+  }
+});
+
+test("an empty state directory does not inspect the working directory", async t => {
+  const { run, state } = sandbox(t);
+  await run(["profile", "list"]);
+  // This working directory is itself a valid store. resolve("") must not
+  // accidentally report it as the explicitly configured state directory.
+  const options = { cwd: state, env: { ...process.env, SEATA_AI_STATE_DIR: "" } };
+  assert.equal((await run(["version"], 0, options)).data.state_store_id, null);
+  const caps = (await run(["capabilities", "profile.list"], 0, options)).data;
+  assert.equal(caps.runtime.storage_safe, "unavailable");
+  assert.equal((await run(["profile", "list"], 6, options)).error.subtype, "unsafe_path");
+});
+
+test("the Darwin filesystem probe checks APFS by system-tool status, failing closed", () => {
+  const path = "/private/tmp/state with spaces";
+  const response = result => (command, args, options) => {
+    assert.equal(command, "/bin/df");
+    assert.deepEqual(args, ["-T", "apfs", path]);
+    assert.equal(options.stdio, "ignore");
+    assert.ok(options.timeout > 0);
+    assert.ok(!options.shell);
+    return result;
+  };
+  assert.equal(isDarwinApfs(path, response({ status: 0 })), true);
+  assert.equal(isDarwinApfs(path, response({ status: 1 })), false);
+  assert.equal(isDarwinApfs(path, response({ status: null, error: new Error("timed out") })), false);
+  assert.equal(isDarwinApfs("relative", () => assert.fail("invalid path was probed")), false);
 });

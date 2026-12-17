@@ -51,7 +51,8 @@ On Linux or macOS, use `profile create` to save a named management endpoint and
 target. Profile commands work offline. The SQLite database lives under
 `~/.seata-ai`; set `SEATA_AI_STATE_DIR` to use a different private directory.
 The directory must be owned by the current user with no group or other access,
-on a supported local filesystem (APFS on macOS).
+on a supported local filesystem (APFS on macOS, checked using the system
+`/bin/df`).
 
 ```sh
 node dist/cli.js invoke --file test/contract/r11/examples/invocations/profile.create.json
