@@ -14,14 +14,14 @@
 // limitations under the License.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { StateStore } from "../dist/adapter/statestore/client.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFile, spawn } from "node:child_process";
-import { isDarwinApfs } from "../dist/platform/private-directory.js";
+import { darwinAclFree, isDarwinApfs } from "../dist/platform/private-directory.js";
 import { promisify } from "node:util";
 
 const execute = promisify(execFile);
@@ -204,6 +204,27 @@ test("rejecting an unrelated SQLite database leaves its contents and journal mod
   }
 });
 
+test("refusing a foreign hot journal does not recover or remove it", async t => {
+  const { run, state } = sandbox(t);
+  mkdirSync(state, { mode: 0o700 });
+  const path = join(state, "state.db");
+  // Spill dirty pages, then exit without closing SQLite or rolling back.
+  await execute(process.execPath, ["-e", `
+    const db = new (require("node:sqlite").DatabaseSync)(process.argv[1]);
+    db.exec("PRAGMA journal_mode=DELETE; PRAGMA cache_size=5; " +
+      "CREATE TABLE inventory(data BLOB); INSERT INTO inventory VALUES(zeroblob(262144)); " +
+      "BEGIN IMMEDIATE; UPDATE inventory SET data=randomblob(262144)");
+    process.exit(0);
+  `, path]);
+  const journal = path + "-journal";
+  for (const file of [path, journal]) chmodSync(file, 0o600);
+  const before = readFileSync(path), rollback = readFileSync(journal);
+  assert.equal(rollback.subarray(0, 8).toString("hex"), "d9d505f920a163d7");
+  assert.equal((await run(["profile", "list"], 6)).error.subtype, "store_unsafe");
+  assert.deepEqual(readFileSync(journal), rollback);
+  assert.deepEqual(readFileSync(path), before);
+});
+
 test("store waits for an exclusive SQLite lock and reports an exhausted lock budget", async t => {
   const { run, state } = sandbox(t);
   await run(["profile", "list"]);
@@ -267,6 +288,8 @@ test("listing a concurrently renamed selection returns a consistent snapshot", a
 test("policy patches preserve omitted fields and keep proxy validation atomic", async t => {
   const { run } = sandbox(t);
   const config = JSON.parse(readFileSync(fixture, "utf8")).input.config;
+  config.management.console_endpoint = "https://console.example.com/api///";
+  config.management.naming_endpoint = "https://naming.example.com/api//";
   config.policy = { storage_policy: "protected_file", allow_selector_only_high_risk: true };
   config.management.proxy_mode = "explicit";
   config.management.proxy_endpoint = "https://proxy.example.test:8443";
@@ -275,6 +298,8 @@ test("policy patches preserve omitted fields and keep proxy validation atomic", 
     "profile", "update", "--name", created.name, "--expected-revision", String(revision),
     "--patch", JSON.stringify(value),
   ], exit);
+  assert.equal(created.management.console_endpoint, "https://console.example.com/api//");
+  assert.equal(created.management.naming_endpoint, "https://naming.example.com/api/");
   const updated = (await patch(created.revision, { policy: { allow_selector_only_high_risk: false } })).data.profile;
   assert.deepEqual(updated.policy, {
     storage_policy: "protected_file", allow_selector_only_high_risk: false, require_https: true,
@@ -390,4 +415,44 @@ test("the Darwin filesystem probe checks APFS by system-tool status, failing clo
   assert.equal(isDarwinApfs(path, response({ status: 1 })), false);
   assert.equal(isDarwinApfs(path, response({ status: null, error: new Error("timed out") })), false);
   assert.equal(isDarwinApfs("relative", () => assert.fail("invalid path was probed")), false);
+});
+
+test("Darwin private storage rejects ACLs and inconclusive listings", () => {
+  const path = "/private/tmp/private state";
+  const line = "drwx------  2 501 20 64 Dec  1 12:00 " + path + "\n";
+  const check = (stdout, extra = {}) => darwinAclFree(path, (command, args, options) => {
+    assert.equal(command, "/bin/ls");
+    assert.deepEqual(args, ["-ldne", path]);
+    assert.ok(options.timeout > 0);
+    return { status: 0, stdout, stderr: "", ...extra };
+  });
+  assert.ok(check(line));
+  assert.ok(check(line.replace("  2", "@ 2")));
+  assert.ok(!check(line.replace("  2", "+ 2")));
+  assert.ok(!check(line.replace("  2", "@ 2") + " 0: group:everyone allow list\n"));
+  assert.ok(!check(""));
+  assert.ok(!check(line, { stderr: "permission denied" }));
+  assert.ok(!check(line, { status: null, error: new Error("timeout") }));
+});
+
+test("Darwin ACL grants make the directory, database and sidecars unsafe", {
+  skip: process.platform !== "darwin",
+}, async t => {
+  const { state, run } = sandbox(t);
+  await run(["profile", "list"]);
+  for (const suffix of ["", "state.db", "state.db-journal", "state.db-wal", "state.db-shm"]) {
+    const path = join(state, suffix);
+    const sidecar = suffix.startsWith("state.db-");
+    if (sidecar) writeFileSync(path, "", { mode: 0o600 });
+    await execute("/bin/chmod", ["+a", "everyone allow " + (suffix ? "read" : "list"), path]);
+    try {
+      assert.equal(statSync(path).mode & 0o077, 0);
+      assert.equal((await run(["profile", "list"], 6)).error.subtype, "store_unsafe");
+      const caps = await run(["capabilities", "profile.create"]);
+      assert.equal(caps.data.runtime.storage_safe, "unavailable");
+    } finally {
+      await execute("/bin/chmod", ["-N", path]);
+      if (sidecar) rmSync(path);
+    }
+  }
 });

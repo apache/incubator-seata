@@ -14,7 +14,7 @@
 // limitations under the License.
 import { parentPort, workerData } from "node:worker_threads";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
-import { closeSync, fstatSync, statSync } from "node:fs";
+import { closeSync, fstatSync, readSync, statSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { PrivateDirectory } from "../../platform/private-directory.js";
 import { resource } from "../../resources.js";
@@ -129,11 +129,23 @@ function schemaFingerprint(): string {
 function unrecognizedStore(): CliError {
   return new CliError("policy", "store_unsafe", "Unrecognized or unsupported StateStore.");
 }
+// Even the first SQLite query can replay a hot journal. Check the fixed
+// big-endian header fields on the verified descriptor before SQLite opens it.
+// The schema, fingerprints and integrity are still checked on the live DB.
+const applicationId = 0x53454154;
+function checkStoreHeader(fd: number, allowEmpty: boolean): void {
+  const header = Buffer.alloc(100);
+  const bytes = readSync(fd, header, 0, header.length, 0);
+  if (bytes === 0 && allowEmpty) return;
+  if (bytes !== header.length || !header.subarray(0, 16).equals(Buffer.from("SQLite format 3\0")) ||
+      header.readUInt32BE(60) !== 1 || header.readUInt32BE(68) !== applicationId)
+    throw unrecognizedStore();
+}
 function storeVersion(): 0 | 1 {
   const meta = row(
     "SELECT user_version,application_id,EXISTS(SELECT 1 FROM sqlite_schema) AS has_schema FROM pragma_user_version,pragma_application_id",
   );
-  if (meta?.user_version === 1 && meta.application_id === 0x53454154) return 1;
+  if (meta?.user_version === 1 && meta.application_id === applicationId) return 1;
   if (meta?.user_version === 0 && meta.application_id === 0 && meta.has_schema === 0) return 0;
   throw unrecognizedStore();
 }
@@ -147,7 +159,8 @@ function openStore(existing: boolean): void {
   if (db) return;
   directory = new PrivateDirectory(str(object(workerData).directory), !existing);
   databaseFd = directory.file("state.db", !existing);
-  directory.checkAuxiliary();
+  const hasAuxiliary = directory.checkAuxiliary();
+  checkStoreHeader(databaseFd, !existing && !hasAuxiliary);
   const path = directory.path + "/state.db";
   db = waitForLock(() => new DatabaseSync(path, {
     enableForeignKeyConstraints: true,
@@ -173,7 +186,7 @@ function openStore(existing: boolean): void {
         "INSERT INTO store_meta(singleton,state_store_id,schema_version,created_at) VALUES(1,?,1,?)",
         randomUUID(), now(),
       );
-      database().exec("PRAGMA application_id=0x53454154; PRAGMA user_version=1");
+      database().exec(`PRAGMA application_id=${applicationId}; PRAGMA user_version=1`);
       run("INSERT INTO local_settings VALUES(?,?)", "ddl_digest", digest(resource("api/store/schema.sql").toString("utf8")));
       run("INSERT INTO local_settings VALUES(?,?)", "schema_fingerprint", schemaFingerprint());
     });

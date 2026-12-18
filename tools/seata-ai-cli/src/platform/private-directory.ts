@@ -48,6 +48,24 @@ export function isDarwinApfs(path: string, probe = spawnSync): boolean {
   return result.status === 0 && !result.error;
 }
 
+// Mode bits do not describe Darwin ACL grants. Reject any extended ACL,
+// including inherited entries. -e lists entries even when an xattr masks
+// the "+" mode marker. Accept only a single, unambiguous long listing.
+export function darwinAclFree(path: string, probe = spawnSync): boolean {
+  if (!path.startsWith("/") || /[\r\n]/.test(path)) return false;
+  const result = probe("/bin/ls", ["-ldne", path], {
+    encoding: "utf8",
+    timeout: 1000,
+    killSignal: "SIGKILL",
+    env: { LC_ALL: "C" },
+  });
+  if (result.status !== 0 || result.error || result.stderr !== "" ||
+      typeof result.stdout !== "string") return false;
+  const listing = result.stdout;
+  return /^[d-][rwxstST-]{9}[@ ] +[0-9]+ +[0-9]+ +[0-9]+ +[0-9]+ /.test(listing) &&
+    listing.endsWith(" " + path + "\n") && listing.indexOf("\n") === listing.length - 1;
+}
+
 function localFilesystem(path: string): boolean {
   if (process.platform === "darwin") return isDarwinApfs(path);
   return [0xef53, 0x01021994, 0x9123683e, 0x58465342, 0x794c7630].includes(statfsSync(path).type);
@@ -118,7 +136,8 @@ export class PrivateDirectory {
         const final = i === parts.length - 1;
         if (
           final
-            ? stat.uid !== process.getuid() || (stat.mode & 0o077) !== 0
+            ? stat.uid !== process.getuid() || (stat.mode & 0o077) !== 0 ||
+              (process.platform === "darwin" && !darwinAclFree(next))
             : (stat.uid !== 0 && stat.uid !== process.getuid()) ||
               ((stat.mode & 0o022) !== 0 && (stat.mode & 0o1000) === 0)
         )
@@ -163,7 +182,8 @@ export class PrivateDirectory {
         throw new CliError("policy", "store_unsafe", "Private directory path changed.");
     }
     const named = lstatSync(this.path), opened = fstatSync(this.fd);
-    if (named.dev !== opened.dev || named.ino !== opened.ino || !localFilesystem(this.path))
+    if (named.dev !== opened.dev || named.ino !== opened.ino || !localFilesystem(this.path) ||
+        !darwinAclFree(this.path))
       throw new CliError("policy", "store_unsafe", "Private directory identity changed.");
   }
   file(name: string, create = true): number {
@@ -206,7 +226,8 @@ export class PrivateDirectory {
       !stat.isFile() ||
       stat.uid !== process.getuid?.() ||
       (stat.mode & 0o077) !== 0 ||
-      stat.nlink !== 1
+      stat.nlink !== 1 ||
+      (process.platform === "darwin" && !darwinAclFree(this.path + "/" + name))
     ) {
       closeSync(fd);
       throw new CliError(
@@ -217,14 +238,19 @@ export class PrivateDirectory {
     }
     return fd;
   }
-  checkAuxiliary(): void {
+  checkAuxiliary(): boolean {
+    let found = false;
     this.assertCurrent();
     for (const name of ["state.db-wal", "state.db-shm", "state.db-journal"]) {
       const stat = lstatSync(this.path + "/" + name, { throwIfNoEntry: false });
-      if (stat && (!stat.isFile() || stat.uid !== process.getuid?.() ||
-          (stat.mode & 0o077) !== 0 || stat.nlink !== 1))
+      if (!stat) continue;
+      found = true;
+      if (!stat.isFile() || stat.uid !== process.getuid?.() ||
+          (stat.mode & 0o077) !== 0 || stat.nlink !== 1 ||
+          (process.platform === "darwin" && !darwinAclFree(this.path + "/" + name)))
         throw new CliError("policy", "store_unsafe", "Unsafe SQLite auxiliary file.");
     }
+    return found;
   }
   close(): void {
     closeSync(this.fd);

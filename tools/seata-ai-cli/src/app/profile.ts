@@ -22,6 +22,7 @@ export function endpoint(
   raw: string,
   environment: string,
   accepted: boolean,
+  normalize = true,
 ): string {
   if (
     /[\u0000-\u0020\\?#]/.test(raw) ||
@@ -66,18 +67,19 @@ export function endpoint(
       "trust_required",
       "HTTP is allowed only for an explicitly accepted development loopback endpoint.",
     );
-  return url.href.replace(/\/$/, "");
+  return normalize ? url.href.replace(/\/$/, "") : raw;
 }
 export function profileConfig(
   input: Obj,
   accepted: boolean,
+  normalizeManagement = true,
 ): { config: Obj; target_digest: string; trust_digest: string } {
   const environment = str(input.environment),
     m = object(input.management),
     target = object(input.target);
   const management: Obj = {
     ...m,
-    console_endpoint: endpoint(str(m.console_endpoint), environment, accepted),
+    console_endpoint: endpoint(str(m.console_endpoint), environment, accepted, normalizeManagement),
     proxy_mode: m.proxy_mode ?? "direct",
     ca_ref: m.ca_ref ?? "system",
   };
@@ -86,6 +88,7 @@ export function profileConfig(
       str(m.naming_endpoint),
       environment,
       accepted,
+      normalizeManagement,
     );
   if (management.proxy_mode === "explicit" && !m.proxy_endpoint)
     throw new CliError(
@@ -99,7 +102,7 @@ export function profileConfig(
       "invalid_argument",
       "proxy_endpoint requires explicit proxy mode.",
     );
-  if (m.proxy_endpoint)
+  if (normalizeManagement && m.proxy_endpoint)
     // A CONNECT proxy is a separately accepted hop, not the management origin.
     // HTTPS remains mandatory for production Console/Naming endpoints above.
     management.proxy_endpoint = proxyUrl(str(m.proxy_endpoint)).href.replace(/\/$/, "");
@@ -174,7 +177,7 @@ export async function localCommand(
         }
         const config = renameOnly
           ? profileRecord(str(patch.name), settings, accepted, object(old.trust))
-          : profileConfig(updated, accepted);
+          : profileConfig(updated, accepted, patch.management !== undefined);
         return await store.call(
           "profile.update",
           {
