@@ -67,7 +67,10 @@ export function endpoint(
       "trust_required",
       "HTTP is allowed only for an explicitly accepted development loopback endpoint.",
     );
-  return normalize ? url.href.replace(/\/$/, "") : raw;
+  // Only the slash added by URL for a bare origin is redundant. A trailing
+  // slash in a non-root path may be significant to the management server.
+  if (!normalize) return raw;
+  return url.pathname === "/" ? url.origin : url.href;
 }
 export function profileConfig(
   input: Obj,
@@ -107,12 +110,16 @@ export function profileConfig(
     // HTTPS remains mandatory for production Console/Naming endpoints above.
     management.proxy_endpoint = proxyUrl(str(m.proxy_endpoint)).href.replace(/\/$/, "");
   profileProxy(management);
+  const usesHttp = [management.console_endpoint, management.naming_endpoint]
+    .some(value => typeof value === "string" && new URL(value).protocol === "http:");
   const policy: Obj = {
-    require_https: true,
+    require_https: !usesHttp,
     allow_selector_only_high_risk: false,
     storage_policy: "keyring_required",
     ...(input.policy ? object(input.policy) : {}),
   };
+  if (usesHttp && policy.require_https === true)
+    throw new CliError("policy", "trust_required", "Profile policy requires HTTPS management endpoints.");
   if (environment === "production" && policy.require_https === false)
     throw new CliError(
       "policy",
@@ -172,6 +179,14 @@ export async function localCommand(
         const accepted = inv.input.accept_target === true;
         const renameOnly = typeof patch.name === "string" && Object.keys(patch).length === 1;
         const updated: Obj = { ...settings, name: str(old.name), ...patch };
+        if (patch.management !== undefined) {
+          // Public profiles omit ca_ref. Only an explicit value (including
+          // "system") can replace the private reference on a round trip.
+          updated.management = {
+            ca_ref: object(old.management).ca_ref ?? "system",
+            ...object(patch.management),
+          };
+        }
         if (patch.policy !== undefined) {
           updated.policy = { ...object(old.policy), ...object(patch.policy) };
         }

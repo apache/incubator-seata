@@ -71,10 +71,21 @@ function localFilesystem(path: string): boolean {
   return [0xef53, 0x01021994, 0x9123683e, 0x58465342, 0x794c7630].includes(statfsSync(path).type);
 }
 
+class MissingDirectory extends CliError {}
+
 /** Private state directory with Linux descriptor traversal and verified APFS traversal. */
 export class PrivateDirectory {
   readonly fd: number;
   readonly path: string;
+  // Walk and validate existing ancestors even when the leaf is missing.
+  static inspect(input: string): PrivateDirectory | undefined {
+    try {
+      return new PrivateDirectory(input, false);
+    } catch (error) {
+      if (error instanceof MissingDirectory) return undefined;
+      throw error;
+    }
+  }
   constructor(input: string, create = true) {
     if (!["linux", "darwin"].includes(process.platform) || !process.getuid)
       throw new CliError(
@@ -119,6 +130,8 @@ export class PrivateDirectory {
               throw e;
           }
         }
+        if (!create && !lstatSync(next, { throwIfNoEntry: false }))
+          throw new MissingDirectory("policy", "unsafe_path", "State directory does not exist.");
         if (process.platform === "darwin" && lstatSync(next).isSymbolicLink())
           throw new CliError("policy", "unsafe_path", "Private directory contains a symbolic link.");
         const child = openSync(
@@ -242,13 +255,18 @@ export class PrivateDirectory {
     let found = false;
     this.assertCurrent();
     for (const name of ["state.db-wal", "state.db-shm", "state.db-journal"]) {
-      const stat = lstatSync(this.path + "/" + name, { throwIfNoEntry: false });
+      const path = this.path + "/" + name;
+      const stat = lstatSync(path, { throwIfNoEntry: false });
       if (!stat) continue;
-      found = true;
       if (!stat.isFile() || stat.uid !== process.getuid?.() ||
-          (stat.mode & 0o077) !== 0 || stat.nlink !== 1 ||
-          (process.platform === "darwin" && !darwinAclFree(this.path + "/" + name)))
+          (stat.mode & 0o077) !== 0 || stat.nlink !== 1)
         throw new CliError("policy", "store_unsafe", "Unsafe SQLite auxiliary file.");
+      if (process.platform === "darwin" && !darwinAclFree(path)) {
+        // Another connection may have removed its journal during the probe.
+        if (!lstatSync(path, { throwIfNoEntry: false })) continue;
+        throw new CliError("policy", "store_unsafe", "Unsafe SQLite auxiliary ACL.");
+      }
+      found = true;
     }
     return found;
   }

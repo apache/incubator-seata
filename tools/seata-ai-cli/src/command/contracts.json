@@ -343,7 +343,7 @@
       "additionalProperties": false
     },
     "output_contract": "profile、trust",
-    "notes": "未显式接受目标时保存 unverified；管理调用拒绝",
+    "notes": "未显式接受目标时保存 unverified；管理调用拒绝。仅显式接受的开发环境回环地址允许 HTTP，此时 require_https 默认 false，显式 true 拒绝 HTTP",
     "input_example": {
       "config": {
         "name": "prod",
@@ -550,7 +550,7 @@
       "additionalProperties": false
     },
     "output_contract": "profile",
-    "notes": "management/target 整对象替换；policy 按字段更新，未传字段保持不变",
+    "notes": "management/target 整对象替换，但省略 ca_ref 时保留原值，传 system 重置；policy 按字段更新，require_https 为 true 时拒绝 HTTP",
     "input_example": {
       "name": "prod",
       "expected_revision": 1,

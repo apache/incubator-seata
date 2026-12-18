@@ -69,7 +69,15 @@ Renaming a profile preserves its target and trust status.
 
 `profile list` returns the name, ID, environment and revision of each profile,
 with the current selection from the same snapshot. Use `profile get` for details.
-The local CA reference stays in private storage and is omitted from CLI responses.
+An update replaces the supplied `management` or `target` object and merges
+`policy` by field. The private CA reference is omitted from responses and
+preserved when omitted from `management`. Set `ca_ref` to `system` to reset it.
+Console and Naming URLs retain non-root paths, including trailing slashes.
+
+HTTP management endpoints require a development profile, a loopback host
+and explicit target acceptance. For that exception, a new profile defaults
+to `require_https: false`. An explicit or retained `require_https: true`
+rejects HTTP even with target acceptance. Production requires HTTPS.
 
 Run `npm test` for the protocol tests. With Python 3.11 or newer, install the
 dependencies in `test/requirements.txt` and run `npm run check` to include

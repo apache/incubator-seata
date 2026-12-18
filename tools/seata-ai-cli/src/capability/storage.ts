@@ -28,8 +28,8 @@ export async function inspectStorage(
   const path = resolve(configuredPath);
   if (!["linux", "darwin"].includes(process.platform) || path === "/") return { status: "unavailable", id: null };
   try {
-    if (!lstatSync(path, { throwIfNoEntry: false })) return { status: "not_evaluated", id: null };
-    const directory = new PrivateDirectory(path, false);
+    const directory = PrivateDirectory.inspect(path);
+    if (!directory) return { status: "not_evaluated", id: null };
     try {
       if (!lstatSync(join(directory.path, "state.db"), { throwIfNoEntry: false }))
         return { status: "not_evaluated", id: null };

@@ -133,10 +133,25 @@ function unrecognizedStore(): CliError {
 // big-endian header fields on the verified descriptor before SQLite opens it.
 // The schema, fingerprints and integrity are still checked on the live DB.
 const applicationId = 0x53454154;
-function checkStoreHeader(fd: number, allowEmpty: boolean): void {
+function checkStoreHeader(fd: number, dir: PrivateDirectory, existing: boolean): void {
   const header = Buffer.alloc(100);
-  const bytes = readSync(fd, header, 0, header.length, 0);
-  if (bytes === 0 && allowEmpty) return;
+  // The first transaction creates its journal before writing page one.
+  // Never let SQLite recover an unidentified file while waiting for the
+  // initializer to commit or roll back.
+  let bytes: number;
+  for (;;) {
+    const hasAuxiliary = dir.checkAuxiliary();
+    bytes = readSync(fd, header, 0, header.length, 0);
+    if (bytes !== 0) break;
+    if (!hasAuxiliary) {
+      if (existing) throw unrecognizedStore();
+      return;
+    }
+    const remaining = operationDeadline - performance.now();
+    if (remaining <= 0)
+      throw new CliError("conflict", "store_busy", "StateStore initialization did not finish in time.");
+    Atomics.wait(lockWait, 0, 0, Math.min(25, remaining));
+  }
   if (bytes !== header.length || !header.subarray(0, 16).equals(Buffer.from("SQLite format 3\0")) ||
       header.readUInt32BE(60) !== 1 || header.readUInt32BE(68) !== applicationId)
     throw unrecognizedStore();
@@ -159,8 +174,7 @@ function openStore(existing: boolean): void {
   if (db) return;
   directory = new PrivateDirectory(str(object(workerData).directory), !existing);
   databaseFd = directory.file("state.db", !existing);
-  const hasAuxiliary = directory.checkAuxiliary();
-  checkStoreHeader(databaseFd, !existing && !hasAuxiliary);
+  checkStoreHeader(databaseFd, directory, existing);
   const path = directory.path + "/state.db";
   db = waitForLock(() => new DatabaseSync(path, {
     enableForeignKeyConstraints: true,

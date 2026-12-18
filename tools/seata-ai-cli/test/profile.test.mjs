@@ -76,6 +76,44 @@ test("profile selection survives renames; only one writer can use a revision", a
   assert.equal((await run(["profile", "get", "--name", "east"], 3)).error.subtype, "profile_not_found");
 });
 
+test("capabilities checks existing ancestors without creating the missing path", async t => {
+  const { state, run } = sandbox(t);
+  mkdirSync(state);
+  chmodSync(state, 0o777);
+  const options = { env: { ...process.env, SEATA_AI_STATE_DIR: join(state, "missing", "leaf") } };
+  const caps = (await run(["capabilities", "profile.list"], 0, options)).data;
+  assert.equal(caps.commands[0].status, "unavailable");
+  assert.equal(caps.runtime.storage_safe, "unavailable");
+  assert.equal((await run(["profile", "list"], 6, options)).error.subtype, "store_unsafe");
+  assert.equal(existsSync(join(state, "missing")), false);
+});
+
+test("concurrent first opens share one store", async t => {
+  const { run } = sandbox(t);
+  const results = await Promise.all(Array.from({ length: 6 }, () => run(["profile", "list"])));
+  for (const result of results) assert.deepEqual(result.data.profiles, []);
+});
+
+test("an empty database with an initialization journal waits for rollback", async t => {
+  const { state, run } = sandbox(t);
+  mkdirSync(state, { mode: 0o700 });
+  const path = join(state, "state.db");
+  writeFileSync(path, "", { mode: 0o600 });
+  const db = new DatabaseSync(path);
+  try {
+    db.exec("BEGIN IMMEDIATE");
+    db.exec(readFileSync(new URL("../api/store/schema.sql", import.meta.url), "utf8"));
+    assert.equal(statSync(path).size, 0);
+    const journal = readFileSync(path + "-journal");
+    assert.equal((await run(["profile", "list", "--timeout-ms", "1000"], 8)).error.subtype, "store_busy");
+    assert.deepEqual(readFileSync(path + "-journal"), journal);
+    const pending = run(["profile", "list", "--timeout-ms", "5000"]);
+    const timer = setTimeout(() => db.exec("ROLLBACK"), 700);
+    try { assert.deepEqual((await pending).data.profiles, []); }
+    finally { clearTimeout(timer); }
+  } finally { db.close(); }
+});
+
 test("profile storage refuses shared directories and linked database files", async t => {
   const { state, run } = sandbox(t);
   await run(["profile", "list"]);
@@ -101,7 +139,14 @@ test("only an explicitly accepted development profile can use loopback HTTP", as
   config.environment = "production";
   assert.equal((await run([...create(), "--accept-target", "true"], 6)).error.subtype, "trust_required");
   config.environment = "development";
-  const accepted = (await run([...create(), "--accept-target", "true"])).data.trust;
+  config.policy = { require_https: true };
+  assert.equal((await run([...create(), "--accept-target", "true"], 6)).error.subtype, "trust_required");
+  delete config.policy;
+  const created = (await run([...create(), "--accept-target", "true"])).data;
+  assert.equal(created.profile.policy.require_https, false);
+  const accepted = created.trust;
+  assert.equal((await run(["profile", "update", "--name", "local", "--expected-revision", "1",
+    "--accept-target", "true", "--patch", '{"policy":{"require_https":true}}'], 6)).error.subtype, "trust_required");
   assert.equal(accepted.state, "accepted");
   assert.match(accepted.accepted_target_digest, /^sha256:[0-9a-f]{64}$/);
   const renamed = await run(["profile", "update", "--name", "local", "--expected-revision", "1",
@@ -109,6 +154,20 @@ test("only an explicitly accepted development profile can use loopback HTTP", as
   assert.deepEqual(renamed.data.profile.trust, accepted);
   assert.equal((await run(["profile", "update", "--name", "local-dev", "--expected-revision", "2",
     "--patch", '{"target":{"namespace":"other","cluster":"default"}}'], 6)).error.subtype, "trust_required");
+});
+
+test("a retained HTTPS requirement also covers the Naming endpoint", async t => {
+  const { run } = sandbox(t);
+  const config = JSON.parse(readFileSync(fixture, "utf8")).input.config;
+  config.environment = "development";
+  const created = (await run(["profile", "create", "--config", JSON.stringify(config)])).data.profile;
+  assert.equal(created.policy.require_https, true);
+  const management = { ...created.management, naming_endpoint: "http://localhost:7091" };
+  const update = ["profile", "update", "--name", created.name, "--expected-revision",
+    String(created.revision), "--accept-target", "true", "--patch"];
+  assert.equal((await run([...update, JSON.stringify({ management })], 6)).error.subtype, "trust_required");
+  const result = await run([...update, JSON.stringify({ management, policy: { require_https: false } })]);
+  assert.equal(result.data.profile.management.naming_endpoint, management.naming_endpoint);
 });
 
 test("renaming preserves HTTPS trust; changing the target requires a fresh acceptance", async t => {
@@ -186,6 +245,30 @@ test("public responses omit CA references and an unrelated patch preserves the s
     const saved = db.prepare("SELECT config_json FROM profiles WHERE name=?").get(config.name);
     assert.equal(JSON.parse(saved.config_json).management.ca_ref, reference);
   } finally { db.close(); }
+});
+
+test("management round trips retain private CA and path until explicitly changed", async t => {
+  const { state, run } = sandbox(t);
+  const config = JSON.parse(readFileSync(fixture, "utf8")).input.config;
+  config.management.ca_ref = "custom.pem";
+  config.management.console_endpoint += "/api///";
+  config.management.naming_endpoint += "/naming/";
+  await run(["profile", "create", "--config", JSON.stringify(config)]);
+  for (const reset of [false, false, true]) {
+    const { management, revision } = (await run(["profile", "get", "--name", config.name])).data.profile;
+    assert.ok(!Object.hasOwn(management, "ca_ref"));
+    if (reset) management.ca_ref = "system";
+    const updated = (await run(["profile", "update", "--name", config.name, "--expected-revision",
+      String(revision), "--patch", JSON.stringify({ management })])).data.profile;
+    assert.equal(updated.management.console_endpoint, config.management.console_endpoint);
+    assert.equal(updated.management.naming_endpoint, config.management.naming_endpoint);
+    assert.ok(!Object.hasOwn(updated.management, "ca_ref"));
+    const db = new DatabaseSync(join(state, "state.db"), { readOnly: true });
+    try {
+      const row = db.prepare("SELECT config_json FROM profiles WHERE name=?").get(config.name);
+      assert.equal(JSON.parse(row.config_json).management.ca_ref, reset ? "system" : "custom.pem");
+    } finally { db.close(); }
+  }
 });
 
 test("rejecting an unrelated SQLite database leaves its contents and journal mode unchanged", async t => {
@@ -298,8 +381,8 @@ test("policy patches preserve omitted fields and keep proxy validation atomic", 
     "profile", "update", "--name", created.name, "--expected-revision", String(revision),
     "--patch", JSON.stringify(value),
   ], exit);
-  assert.equal(created.management.console_endpoint, "https://console.example.com/api//");
-  assert.equal(created.management.naming_endpoint, "https://naming.example.com/api/");
+  assert.equal(created.management.console_endpoint, config.management.console_endpoint);
+  assert.equal(created.management.naming_endpoint, config.management.naming_endpoint);
   const updated = (await patch(created.revision, { policy: { allow_selector_only_high_risk: false } })).data.profile;
   assert.deepEqual(updated.policy, {
     storage_policy: "protected_file", allow_selector_only_high_risk: false, require_https: true,
