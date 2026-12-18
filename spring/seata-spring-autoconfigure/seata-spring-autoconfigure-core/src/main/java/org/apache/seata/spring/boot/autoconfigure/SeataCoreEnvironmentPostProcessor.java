@@ -41,8 +41,6 @@ import org.apache.seata.spring.boot.autoconfigure.properties.registry.RegistryRe
 import org.apache.seata.spring.boot.autoconfigure.properties.registry.RegistrySofaProperties;
 import org.apache.seata.spring.boot.autoconfigure.properties.registry.RegistryZooKeeperProperties;
 import org.springframework.boot.SpringApplication;
-import org.springframework.boot.env.EnvironmentPostProcessor;
-import org.springframework.core.Ordered;
 import org.springframework.core.env.ConfigurableEnvironment;
 
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -73,18 +71,13 @@ import static org.apache.seata.spring.boot.autoconfigure.StarterConstants.SHUTDO
 import static org.apache.seata.spring.boot.autoconfigure.StarterConstants.THREAD_FACTORY_PREFIX;
 import static org.apache.seata.spring.boot.autoconfigure.StarterConstants.TRANSPORT_PREFIX;
 
-public class SeataCoreEnvironmentPostProcessor implements EnvironmentPostProcessor, Ordered {
+public class SeataCoreEnvironmentPostProcessor implements SeataEnvironmentPostProcessor {
 
     private static final AtomicBoolean INIT = new AtomicBoolean(false);
 
     @Override
     public void postProcessEnvironment(ConfigurableEnvironment environment, SpringApplication application) {
         init();
-    }
-
-    @Override
-    public int getOrder() {
-        return Ordered.HIGHEST_PRECEDENCE;
     }
 
     public static void init() {
