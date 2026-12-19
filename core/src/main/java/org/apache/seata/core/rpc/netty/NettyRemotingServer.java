@@ -18,8 +18,10 @@ package org.apache.seata.core.rpc.netty;
 
 import io.netty.channel.Channel;
 import org.apache.seata.common.thread.ThreadPoolExecutorFactory;
+import org.apache.seata.core.protocol.MergedWarpMessage;
 import org.apache.seata.core.protocol.MessageType;
-import org.apache.seata.core.rpc.ShutdownHook;
+import org.apache.seata.core.protocol.RpcMessage;
+import org.apache.seata.core.protocol.transaction.AbstractTransactionRequestToTC;
 import org.apache.seata.core.rpc.TransactionMessageHandler;
 import org.apache.seata.core.rpc.processor.server.RegRmProcessor;
 import org.apache.seata.core.rpc.processor.server.RegTmProcessor;
@@ -30,6 +32,7 @@ import org.apache.seata.core.rpc.processor.server.UnregRmProcessor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -45,6 +48,9 @@ public class NettyRemotingServer extends AbstractNettyRemotingServer {
 
     private TransactionMessageHandler transactionMessageHandler;
 
+    private volatile boolean drainingRequests;
+    private volatile ServerOnRequestProcessor onRequestProcessor;
+
     private final AtomicBoolean initialized = new AtomicBoolean(false);
 
     private final ThreadPoolExecutor branchResultMessageExecutor = ThreadPoolExecutorFactory.newThreadPoolExecutor(
@@ -57,10 +63,13 @@ public class NettyRemotingServer extends AbstractNettyRemotingServer {
             new ThreadPoolExecutor.CallerRunsPolicy());
 
     @Override
-    public void init() {
-        // registry processor
-        registerProcessor();
-        if (initialized.compareAndSet(false, true)) {
+    public synchronized void init() {
+        if (!drainingRequests && initialized.compareAndSet(false, true)) {
+            registerProcessor();
+            // A concurrent stop may have observed no processor before it was published.
+            if (drainingRequests) {
+                onRequestProcessor.stopAcceptingRequests();
+            }
             super.init();
         }
     }
@@ -102,8 +111,7 @@ public class NettyRemotingServer extends AbstractNettyRemotingServer {
 
     private void registerProcessor() {
         // 1. registry on request message processor
-        ServerOnRequestProcessor onRequestProcessor = new ServerOnRequestProcessor(this, getHandler());
-        ShutdownHook.getInstance().addDisposable(onRequestProcessor);
+        onRequestProcessor = new ServerOnRequestProcessor(this, getHandler());
         super.registerProcessor(MessageType.TYPE_BRANCH_REGISTER, onRequestProcessor, messageExecutor);
         super.registerProcessor(MessageType.TYPE_BRANCH_STATUS_REPORT, onRequestProcessor, messageExecutor);
         super.registerProcessor(MessageType.TYPE_GLOBAL_BEGIN, onRequestProcessor, messageExecutor);
@@ -134,7 +142,40 @@ public class NettyRemotingServer extends AbstractNettyRemotingServer {
     }
 
     @Override
+    protected void dispatch(RpcMessage message, ExecutorService executor, Runnable task) {
+        Object body = message.getBody();
+        if (body instanceof AbstractTransactionRequestToTC || body instanceof MergedWarpMessage) {
+            onRequestProcessor.dispatch(message, executor, task);
+        } else {
+            super.dispatch(message, executor, task);
+        }
+    }
+
+    /** Stop new transactions while keeping established RM channels available for phase-two replies and reports. */
+    public void stopAcceptingRequests() {
+        drainingRequests = true;
+        ServerOnRequestProcessor processor = onRequestProcessor;
+        if (processor != null) {
+            processor.stopAcceptingRequests();
+        }
+        stopAcceptingConnections();
+    }
+
+    /** Wait for queued requests, including their asynchronous work, before closing their downstream resources. */
+    public void drainRequests() {
+        stopAcceptingRequests();
+        // The listener is closed even if init is waiting for an external registry. Finish initialization
+        // before destroying its resources, so a late registration cannot outlive the transport.
+        synchronized (this) {
+            if (onRequestProcessor != null) {
+                onRequestProcessor.destroy();
+            }
+        }
+    }
+
+    @Override
     public void destroy() {
+        drainRequests();
         super.destroy();
         branchResultMessageExecutor.shutdown();
     }

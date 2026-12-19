@@ -140,6 +140,10 @@ public abstract class AbstractNettyRemotingServer extends AbstractNettyRemoting 
         return serverBootstrap.getListenPort();
     }
 
+    protected void stopAcceptingConnections() {
+        serverBootstrap.stopAcceptingConnections();
+    }
+
     @Override
     public void destroy() {
         serverBootstrap.shutdown();

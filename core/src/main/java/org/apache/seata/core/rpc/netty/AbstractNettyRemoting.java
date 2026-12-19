@@ -310,7 +310,7 @@ public abstract class AbstractNettyRemoting implements Disposable {
             if (pair != null) {
                 if (pair.getSecond() != null) {
                     try {
-                        pair.getSecond().execute(() -> {
+                        dispatch(rpcMessage, pair.getSecond(), () -> {
                             try {
                                 pair.getFirst().process(ctx, rpcMessage);
                             } catch (Throwable th) {
@@ -350,6 +350,10 @@ public abstract class AbstractNettyRemoting implements Disposable {
         } else {
             LOGGER.error("This rpcMessage body[{}] is not MessageTypeAware type.", body);
         }
+    }
+
+    protected void dispatch(RpcMessage message, ExecutorService executor, Runnable task) {
+        executor.execute(task);
     }
 
     /**

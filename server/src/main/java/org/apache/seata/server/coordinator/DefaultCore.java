@@ -19,7 +19,6 @@ package org.apache.seata.server.coordinator;
 import org.apache.seata.common.DefaultValues;
 import org.apache.seata.common.exception.NotSupportYetException;
 import org.apache.seata.common.loader.EnhancedServiceLoader;
-import org.apache.seata.common.util.CollectionUtils;
 import org.apache.seata.config.ConfigurationFactory;
 import org.apache.seata.core.context.RootContext;
 import org.apache.seata.core.exception.TransactionException;
@@ -56,12 +55,10 @@ public class DefaultCore implements Core {
     private static final int RETRY_XAER_NOTA_TIMEOUT = ConfigurationFactory.getInstance()
             .getInt(XAER_NOTA_RETRY_TIMEOUT, DefaultValues.DEFAULT_XAER_NOTA_RETRY_TIMEOUT);
 
-    private static final Map<BranchType, AbstractCore> CORE_MAP = new ConcurrentHashMap<>();
-
     private static final boolean PARALLEL_HANDLE_BRANCH =
             ConfigurationFactory.getInstance().getBoolean(ENABLE_PARALLEL_HANDLE_BRANCH_KEY, false);
 
-    private static volatile DefaultCore instance;
+    private final Map<BranchType, AbstractCore> cores = new ConcurrentHashMap<>();
 
     /**
      * get the Default core.
@@ -69,12 +66,11 @@ public class DefaultCore implements Core {
      * @param remotingServer the remoting server
      */
     public DefaultCore(RemotingServer remotingServer) {
-        List<AbstractCore> allCore = EnhancedServiceLoader.loadAll(
+        // Each provider sends phase-two requests through this coordinator's remoting server.
+        List<AbstractCore> allCore = EnhancedServiceLoader.loadAllNewInstances(
                 AbstractCore.class, new Class[] {RemotingServer.class}, new Object[] {remotingServer});
-        if (CollectionUtils.isNotEmpty(allCore)) {
-            for (AbstractCore core : allCore) {
-                CORE_MAP.put(core.getHandleBranchType(), core);
-            }
+        for (AbstractCore core : allCore) {
+            cores.put(core.getHandleBranchType(), core);
         }
     }
     /**
@@ -84,7 +80,7 @@ public class DefaultCore implements Core {
      * @return the core
      */
     public AbstractCore getCore(BranchType branchType) {
-        AbstractCore core = CORE_MAP.get(branchType);
+        AbstractCore core = cores.get(branchType);
         if (core == null) {
             throw new NotSupportYetException("unsupported type:" + branchType.name());
         }
@@ -98,7 +94,7 @@ public class DefaultCore implements Core {
      * @param core       the core
      */
     public void mockCore(BranchType branchType, AbstractCore core) {
-        CORE_MAP.put(branchType, core);
+        cores.put(branchType, core);
     }
 
     @Override
