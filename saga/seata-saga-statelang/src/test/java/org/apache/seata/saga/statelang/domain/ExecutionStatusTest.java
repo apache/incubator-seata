@@ -29,10 +29,11 @@ public class ExecutionStatusTest {
         assertEquals("Failed", ExecutionStatus.FA.getStatusString());
         assertEquals("Unknown", ExecutionStatus.UN.getStatusString());
         assertEquals("Skipped", ExecutionStatus.SK.getStatusString());
+        assertEquals("Waiting", ExecutionStatus.WA.getStatusString());
     }
 
     @Test
     public void testExecutionStatusConstants() {
-        assertEquals(5, ExecutionStatus.values().length);
+        assertEquals(6, ExecutionStatus.values().length);
     }
 }

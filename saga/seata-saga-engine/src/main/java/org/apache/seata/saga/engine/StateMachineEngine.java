@@ -99,6 +99,14 @@ public interface StateMachineEngine {
             throws ForwardInvalidException;
 
     /**
+     * Resume only if the named step instance is still the last one. A late event must never
+     * trigger recovery of a different action that has since failed.
+     */
+    default StateMachineInstance forwardFrom(String stateMachineInstId, String expectedStepId) {
+        throw new UnsupportedOperationException("Conditional forward is not supported by this engine");
+    }
+
+    /**
      * forward restart a failed state machine instance asynchronously
      *
      * @param stateMachineInstId the state machine instance id

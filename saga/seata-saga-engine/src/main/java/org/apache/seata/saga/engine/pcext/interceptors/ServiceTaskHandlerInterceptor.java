@@ -28,6 +28,8 @@ import org.apache.seata.saga.engine.expression.Expression;
 import org.apache.seata.saga.engine.expression.ExpressionResolver;
 import org.apache.seata.saga.engine.expression.exception.ExceptionMatchExpression;
 import org.apache.seata.saga.engine.pcext.InterceptableStateHandler;
+import org.apache.seata.saga.engine.pcext.PaymentState;
+import org.apache.seata.saga.engine.pcext.ServiceTaskResultMatcher;
 import org.apache.seata.saga.engine.pcext.StateHandlerInterceptor;
 import org.apache.seata.saga.engine.pcext.StateInstruction;
 import org.apache.seata.saga.engine.pcext.handlers.ServiceTaskStateHandler;
@@ -241,9 +243,17 @@ public class ServiceTaskHandlerInterceptor implements StateHandlerInterceptor {
         if (exp == null) {
             exp = (Exception) context.getVariable(DomainConstants.VAR_NAME_CURRENT_EXCEPTION);
         }
+        boolean checkOutput = exp == null && state instanceof ServiceTaskResultMatcher;
+        if (checkOutput) {
+            exp = checkResult(context, (ServiceTaskResultMatcher) state, stateInstance);
+        }
         stateInstance.setException(exp);
-
-        decideExecutionStatus(context, stateInstance, state, exp);
+        if (!checkOutput && state instanceof PaymentState) {
+            // Even a transport exception may have happened after the debit was committed.
+            stateInstance.setStatus(ExecutionStatus.UN);
+        } else if (!checkOutput) {
+            decideExecutionStatus(context, stateInstance, state, exp);
+        }
 
         if (ExecutionStatus.SU.equals(stateInstance.getStatus()) && exp != null) {
 
@@ -297,13 +307,46 @@ public class ServiceTaskHandlerInterceptor implements StateHandlerInterceptor {
             stateMachineConfig.getStateLogStore().recordStateFinished(stateInstance, context);
         }
 
-        if (exp != null
-                && context.getVariable(DomainConstants.VAR_NAME_IS_EXCEPTION_NOT_CATCH) != null
-                && (Boolean) context.getVariable(DomainConstants.VAR_NAME_IS_EXCEPTION_NOT_CATCH)) {
-            // If there is an exception and there is no catch, need to exit the state machine to execute.
+        if (stateInstance.getStatus() == ExecutionStatus.WA && state instanceof PaymentState) {
+            stateMachineInstance.setStatus(ExecutionStatus.WA);
+            EngineUtils.endStateMachine(context);
+            return;
+        }
 
+        // An unknown output stops here after recording the step, outside the action's exception rules.
+        if (exp != null
+                && (checkOutput
+                        || Boolean.TRUE.equals(context.getVariable(DomainConstants.VAR_NAME_IS_EXCEPTION_NOT_CATCH)))) {
             context.removeVariable(DomainConstants.VAR_NAME_IS_EXCEPTION_NOT_CATCH);
             EngineUtils.failStateMachine(context, exp);
+        }
+    }
+
+    private static Exception checkResult(
+            ProcessContext context, ServiceTaskResultMatcher matcher, StateInstance instance) {
+        try {
+            ExecutionStatus status = matcher.match(instance.getOutputParams());
+            if (status == ExecutionStatus.SU || (status == ExecutionStatus.WA && matcher instanceof PaymentState)) {
+                instance.setStatus(status);
+                return null;
+            }
+            if (status == ExecutionStatus.FA && !instance.isForCompensation()) {
+                String route = matcher.getRejectionRoute();
+                if (StringUtils.hasLength(route)) {
+                    // Reuse TaskStateRouter's one-shot override without fabricating a service exception.
+                    ((HierarchicalProcessContext) context)
+                            .setVariableLocally(DomainConstants.VAR_NAME_CURRENT_EXCEPTION_ROUTE, route);
+                    instance.setStatus(status);
+                    return null;
+                }
+            }
+            instance.setStatus(ExecutionStatus.UN);
+            return new EngineExecutionException(
+                    "Unconfirmed result for state [" + instance.getName() + "]", FrameworkErrorCode.NoMatchedStatus);
+        } catch (RuntimeException e) {
+            // Repeating the action because the result check failed could apply an update twice.
+            instance.setStatus(ExecutionStatus.UN);
+            return e;
         }
     }
 

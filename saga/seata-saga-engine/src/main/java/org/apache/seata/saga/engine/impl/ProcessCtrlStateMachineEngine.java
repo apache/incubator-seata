@@ -24,6 +24,10 @@ import org.apache.seata.saga.engine.StateMachineConfig;
 import org.apache.seata.saga.engine.StateMachineEngine;
 import org.apache.seata.saga.engine.exception.EngineExecutionException;
 import org.apache.seata.saga.engine.exception.ForwardInvalidException;
+import org.apache.seata.saga.engine.exception.JavaActionFailure;
+import org.apache.seata.saga.engine.pcext.BooleanChoiceState;
+import org.apache.seata.saga.engine.pcext.PaymentState;
+import org.apache.seata.saga.engine.pcext.ServiceTaskResultMatcher;
 import org.apache.seata.saga.engine.pcext.StateInstruction;
 import org.apache.seata.saga.engine.pcext.utils.EngineUtils;
 import org.apache.seata.saga.engine.pcext.utils.LoopTaskUtils;
@@ -47,6 +51,7 @@ import org.apache.seata.saga.statelang.domain.impl.StateMachineInstanceImpl;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.Comparator;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
@@ -240,23 +245,75 @@ public class ProcessCtrlStateMachineEngine implements StateMachineEngine {
             AsyncCallback callback)
             throws EngineExecutionException {
 
+        return forwardInternal(stateMachineInstId, replaceParams, skip, async, callback, null);
+    }
+
+    @Override
+    public StateMachineInstance forwardFrom(String stateMachineInstId, String expectedStepId) {
+        if (!StringUtils.hasLength(expectedStepId)) {
+            throw new IllegalArgumentException("Expected a step instance ID");
+        }
+        return forwardInternal(stateMachineInstId, null, false, false, null, expectedStepId);
+    }
+
+    private StateMachineInstance forwardInternal(
+            String stateMachineInstId,
+            Map<String, Object> replaceParams,
+            boolean skip,
+            boolean async,
+            AsyncCallback callback,
+            String expectedStepId) {
         StateMachineInstance stateMachineInstance = reloadStateMachineInstance(stateMachineInstId);
 
         if (stateMachineInstance == null) {
             throw new ForwardInvalidException(
                     "StateMachineInstance is not exits", FrameworkErrorCode.StateMachineInstanceNotExists);
         }
+        boolean javaDefinition = stateMachineInstance.getStateMachine() != null
+                && DomainConstants.STATE_MACHINE_TYPE_JAVA.equals(
+                        stateMachineInstance.getStateMachine().getType());
+        if (javaDefinition && ExecutionStatus.SU.equals(stateMachineInstance.getCompensationStatus())) {
+            return stateMachineInstance;
+        }
+        List<StateInstance> actList = stateMachineInstance.getStateList();
+        if (expectedStepId != null
+                && (CollectionUtils.isEmpty(actList)
+                        || !expectedStepId.equals(
+                                CollectionUtils.getLast(actList).getId()))) {
+            return stateMachineInstance;
+        }
+        // The machine row may still say SU when a refund was logged before a crash.
+        if (javaDefinition && hasStartedCompensation(stateMachineInstance)) {
+            throw new ForwardInvalidException(
+                    "Compensation has started for " + stateMachineInstId + ". Resume compensation instead.",
+                    FrameworkErrorCode.OperationDenied);
+        }
+
         if (ExecutionStatus.SU.equals(stateMachineInstance.getStatus())
                 && stateMachineInstance.getCompensationStatus() == null) {
             return stateMachineInstance;
         }
-
-        ExecutionStatus[] acceptStatus =
-                new ExecutionStatus[] {ExecutionStatus.FA, ExecutionStatus.UN, ExecutionStatus.RU};
+        ExecutionStatus[] acceptStatus = javaDefinition
+                ? new ExecutionStatus[] {ExecutionStatus.FA, ExecutionStatus.UN, ExecutionStatus.RU, ExecutionStatus.WA}
+                : new ExecutionStatus[] {ExecutionStatus.FA, ExecutionStatus.UN, ExecutionStatus.RU};
         checkStatus(stateMachineInstance, acceptStatus, null, stateMachineInstance.getStatus(), null, "forward");
 
-        List<StateInstance> actList = stateMachineInstance.getStateList();
+        checkJavaRequest(stateMachineInstance, replaceParams);
         if (CollectionUtils.isEmpty(actList)) {
+            // The business key may already be committed when dispatch of the first step is lost.
+            // checkStatus excludes active owners. A stale owner must also lose the step insert.
+            if (javaDefinition
+                    && !skip
+                    && stateMachineInstance.isRunning()
+                    && stateMachineInstance.getStatus() == ExecutionStatus.RU
+                    && stateMachineInstance.getStateMachine().isPersist()
+                    && stateMachineConfig.getStateLogStore().isStepStartGuarded(stateMachineInstance)) {
+                ProcessContext initial = forwardContext(stateMachineInstance, null, replaceParams, async, callback);
+                StateInstruction first = new StateInstruction(
+                        stateMachineInstance.getStateMachine().getName(), stateMachineInstance.getTenantId());
+                dispatchForward(stateMachineInstance, initial, first, async);
+                return stateMachineInstance;
+            }
             throw new ForwardInvalidException(
                     "StateMachineInstance[id:" + stateMachineInstId
                             + "] has no stateInstance, please start a new StateMachine execution instead",
@@ -272,34 +329,20 @@ public class ProcessCtrlStateMachineEngine implements StateMachineEngine {
                     FrameworkErrorCode.OperationDenied);
         }
 
-        ProcessContextBuilder contextBuilder = ProcessContextBuilder.create()
-                .withProcessType(ProcessType.STATE_LANG)
-                .withOperationName(DomainConstants.OPERATION_NAME_FORWARD)
-                .withAsyncCallback(callback)
-                .withStateMachineInstance(stateMachineInstance)
-                .withStateInstance(lastForwardState)
-                .withStateMachineConfig(getStateMachineConfig())
-                .withStateMachineEngine(this);
-
-        contextBuilder.withIsAsyncExecution(async);
-
-        ProcessContext context = contextBuilder.build();
-
-        Map<String, Object> contextVariables = getStateMachineContextVariables(stateMachineInstance);
-
-        if (replaceParams != null) {
-            contextVariables.putAll(replaceParams);
-        }
-        putBusinessKeyToContextVariables(stateMachineInstance, contextVariables);
-
-        ConcurrentHashMap<String, Object> concurrentContextVariables = new ConcurrentHashMap<>(contextVariables.size());
-        nullSafeCopy(contextVariables, concurrentContextVariables);
-
-        context.setVariable(DomainConstants.VAR_NAME_STATEMACHINE_CONTEXT, concurrentContextVariables);
-        stateMachineInstance.setContext(concurrentContextVariables);
-
         String originStateName = EngineUtils.getOriginStateName(lastForwardState);
         State lastState = stateMachineInstance.getStateMachine().getState(originStateName);
+        if (stateMachineInstance.getStatus() == ExecutionStatus.WA
+                && (!(lastState instanceof PaymentState) || !((PaymentState) lastState).isWait())) {
+            throw new ForwardInvalidException(
+                    "Missing payment wait for " + stateMachineInstId, FrameworkErrorCode.OperationDenied);
+        }
+        if (lastState instanceof PaymentState && unresolved(lastForwardState)) {
+            // TC retries (including skipAndForward) must not be able to manufacture a payment.
+            return stateMachineInstance;
+        }
+        String rejectionRoute = javaDefinition ? resolveJavaRecovery(lastState, lastForwardState) : null;
+
+        ProcessContext context = forwardContext(stateMachineInstance, lastForwardState, replaceParams, async, callback);
         Loop loop = LoopTaskUtils.getLoopConfig(context, lastState);
         if (null != loop && ExecutionStatus.SU.equals(lastForwardState.getStatus())) {
             lastForwardState = LoopTaskUtils.findOutLastNeedForwardStateInstance(context);
@@ -313,7 +356,7 @@ public class ProcessCtrlStateMachineEngine implements StateMachineEngine {
             context.setVariable(DomainConstants.VAR_NAME_IS_FOR_SUB_STATMACHINE_FORWARD, true);
         }
 
-        if (!ExecutionStatus.SU.equals(lastForwardState.getStatus())) {
+        if (!ExecutionStatus.SU.equals(lastForwardState.getStatus()) && !StringUtils.hasLength(rejectionRoute)) {
             lastForwardState.setIgnoreStatus(true);
         }
 
@@ -321,7 +364,9 @@ public class ProcessCtrlStateMachineEngine implements StateMachineEngine {
             StateInstruction inst = new StateInstruction();
             inst.setTenantId(stateMachineInstance.getTenantId());
             inst.setStateMachineName(stateMachineInstance.getStateMachine().getName());
-            if (skip || ExecutionStatus.SU.equals(lastForwardState.getStatus())) {
+            if (StringUtils.hasLength(rejectionRoute)) {
+                inst.setStateName(rejectionRoute);
+            } else if (skip || ExecutionStatus.SU.equals(lastForwardState.getStatus())) {
 
                 String next = null;
                 State state = stateMachineInstance
@@ -349,35 +394,163 @@ public class ProcessCtrlStateMachineEngine implements StateMachineEngine {
 
                 inst.setStateName(EngineUtils.getOriginStateName(lastForwardState));
             }
-            context.setInstruction(inst);
-
-            stateMachineInstance.setStatus(ExecutionStatus.RU);
-            stateMachineInstance.setRunning(true);
-
-            if (LOGGER.isInfoEnabled()) {
-                LOGGER.info(
-                        "Operation [forward] started  stateMachineInstance[id:" + stateMachineInstance.getId() + "]");
-            }
-
-            if (stateMachineInstance.getStateMachine().isPersist()) {
-                stateMachineConfig.getStateLogStore().recordStateMachineRestarted(stateMachineInstance, context);
-            }
-
-            loop = LoopTaskUtils.getLoopConfig(context, inst.getState(context));
-            if (null != loop) {
-                inst.setTemporaryState(new LoopStartStateImpl());
-            }
-
-            if (async) {
-                stateMachineConfig.getAsyncProcessCtrlEventPublisher().publish(context);
-            } else {
-                stateMachineConfig.getProcessCtrlEventPublisher().publish(context);
-            }
+            dispatchForward(stateMachineInstance, context, inst, async);
         } catch (EngineExecutionException e) {
             LOGGER.error("Operation [forward] failed", e);
             throw e;
         }
         return stateMachineInstance;
+    }
+
+    private ProcessContext forwardContext(
+            StateMachineInstance stateMachineInstance,
+            StateInstance lastForwardState,
+            Map<String, Object> replaceParams,
+            boolean async,
+            AsyncCallback callback) {
+        ProcessContextBuilder contextBuilder = ProcessContextBuilder.create()
+                .withProcessType(ProcessType.STATE_LANG)
+                .withOperationName(DomainConstants.OPERATION_NAME_FORWARD)
+                .withAsyncCallback(callback)
+                .withStateMachineInstance(stateMachineInstance)
+                .withStateInstance(lastForwardState)
+                .withStateMachineConfig(getStateMachineConfig())
+                .withStateMachineEngine(this);
+
+        contextBuilder.withIsAsyncExecution(async);
+
+        ProcessContext context = contextBuilder.build();
+
+        Map<String, Object> contextVariables = getStateMachineContextVariables(stateMachineInstance);
+
+        if (replaceParams != null) {
+            contextVariables.putAll(replaceParams);
+        }
+        putBusinessKeyToContextVariables(stateMachineInstance, contextVariables);
+
+        ConcurrentHashMap<String, Object> concurrentContextVariables = new ConcurrentHashMap<>(contextVariables.size());
+        nullSafeCopy(contextVariables, concurrentContextVariables);
+
+        context.setVariable(DomainConstants.VAR_NAME_STATEMACHINE_CONTEXT, concurrentContextVariables);
+        stateMachineInstance.setContext(concurrentContextVariables);
+        return context;
+    }
+
+    private void dispatchForward(
+            StateMachineInstance stateMachineInstance, ProcessContext context, StateInstruction inst, boolean async) {
+        context.setInstruction(inst);
+
+        stateMachineInstance.setStatus(ExecutionStatus.RU);
+        stateMachineInstance.setRunning(true);
+
+        if (LOGGER.isInfoEnabled()) {
+            LOGGER.info("Operation [forward] started  stateMachineInstance[id:" + stateMachineInstance.getId() + "]");
+        }
+
+        if (stateMachineInstance.getStateMachine().isPersist()) {
+            stateMachineConfig.getStateLogStore().recordStateMachineRestarted(stateMachineInstance, context);
+        }
+
+        Loop loop = LoopTaskUtils.getLoopConfig(context, inst.getState(context));
+        if (null != loop) {
+            inst.setTemporaryState(new LoopStartStateImpl());
+        }
+
+        if (async) {
+            stateMachineConfig.getAsyncProcessCtrlEventPublisher().publish(context);
+        } else {
+            stateMachineConfig.getProcessCtrlEventPublisher().publish(context);
+        }
+    }
+
+    private static boolean unresolved(StateInstance step) {
+        return step.getStatus() == ExecutionStatus.WA
+                || step.getStatus() == ExecutionStatus.UN
+                || step.getStatus() == ExecutionStatus.RU;
+    }
+
+    private static boolean hasStartedCompensation(StateMachineInstance instance) {
+        List<StateInstance> history = instance.getStateList();
+        return instance.getCompensationStatus() != null
+                || (CollectionUtils.isNotEmpty(history)
+                        && history.stream()
+                                .anyMatch(step -> step.isForCompensation() || step.getCompensationStatus() != null));
+    }
+
+    private static void checkJavaRequest(StateMachineInstance instance, Map<String, Object> replacements) {
+        // An idempotency key in the request is meaningful only for the original order.
+        if (replacements != null
+                && replacements.containsKey(DomainConstants.VAR_NAME_JAVA_REQUEST)
+                && DomainConstants.STATE_MACHINE_TYPE_JAVA.equals(
+                        instance.getStateMachine().getType())) {
+            throw new EngineExecutionException(
+                    "Cannot replace the original Java Saga request during recovery",
+                    FrameworkErrorCode.OperationDenied);
+        }
+    }
+
+    // A step can be durable while its next dispatch is lost. Resolve the decision before
+    // changing any retry flags or merging replacement parameters into the recovered context.
+    private static String resolveJavaRecovery(State state, StateInstance step) {
+        if (!(state instanceof ServiceTaskResultMatcher) || !(state instanceof AbstractTaskState)) {
+            throw new ForwardInvalidException(
+                    "Missing Java action " + step.getName(), FrameworkErrorCode.OperationDenied);
+        }
+        if (state instanceof PaymentState
+                && (step.getException() != null
+                        || !(step.getOutputParams() instanceof Boolean)
+                        || step.getStatus()
+                                != (Boolean.TRUE.equals(step.getOutputParams())
+                                        ? ExecutionStatus.SU
+                                        : ExecutionStatus.FA))) {
+            throw new ForwardInvalidException(
+                    "Missing or inconsistent payment confirmation for " + step.getName(),
+                    FrameworkErrorCode.OperationDenied);
+        }
+        State next = state.getNext() == null ? null : state.getStateMachine().getState(state.getNext());
+        if (next instanceof BooleanChoiceState
+                && step.getException() == null
+                && (step.getStatus() == ExecutionStatus.SU || step.getStatus() == ExecutionStatus.FA)
+                && ((BooleanChoiceState) next).resultOf(step) == null) {
+            throw new ForwardInvalidException(
+                    "Missing or inconsistent boolean result for " + step.getName(), FrameworkErrorCode.OperationDenied);
+        }
+        if (step.getStatus() == ExecutionStatus.SU) {
+            return null;
+        }
+        ServiceTaskResultMatcher matcher = (ServiceTaskResultMatcher) state;
+        if (step.getStatus() == ExecutionStatus.FA) {
+            if (step.getException() == null) {
+                if (!StringUtils.hasLength(matcher.getRejectionRoute())) {
+                    throw new ForwardInvalidException(
+                            "Missing rejection route for " + step.getName(), FrameworkErrorCode.OperationDenied);
+                }
+                return matcher.getRejectionRoute();
+            }
+            AbstractTaskState task = (AbstractTaskState) state;
+            if (step.getException() instanceof JavaActionFailure) {
+                String route = ((JavaActionFailure) step.getException()).getRoute();
+                if (StringUtils.hasLength(route)) {
+                    if (CollectionUtils.isEmpty(task.getCatches())
+                            || task.getCatches().stream().noneMatch(rule -> route.equals(rule.getNext()))) {
+                        throw new ForwardInvalidException(
+                                "Changed rollback route for " + step.getName(), FrameworkErrorCode.OperationDenied);
+                    }
+                    return route;
+                }
+            } else if (CollectionUtils.isNotEmpty(task.getCatches())) {
+                // Older summaries do not distinguish a matched rollbackOn from a connection failure.
+                throw new ForwardInvalidException(
+                        "Missing exception decision for " + step.getName(), FrameworkErrorCode.OperationDenied);
+            }
+        }
+        if (!matcher.isForwardRetryAllowed()) {
+            throw new ForwardInvalidException(
+                    "Cannot replay " + step.getName()
+                            + " without an idempotent action. Reconcile the original result first.",
+                    FrameworkErrorCode.OperationDenied);
+        }
+        return null;
     }
 
     private Map<String, Object> getStateMachineContextVariables(StateMachineInstance stateMachineInstance) {
@@ -519,6 +692,24 @@ public class ProcessCtrlStateMachineEngine implements StateMachineEngine {
             return stateMachineInstance;
         }
 
+        if (DomainConstants.STATE_MACHINE_TYPE_JAVA.equals(
+                stateMachineInstance.getStateMachine().getType())) {
+            if (stateMachineInstance.getStatus() == ExecutionStatus.WA
+                    || stateMachineInstance.getStateList().stream()
+                            .anyMatch(step -> unresolved(step)
+                                    && stateMachineInstance.getStateMachine().getState(step.getName())
+                                            instanceof PaymentState)) {
+                throw new EngineExecutionException(
+                        "Resolve the pending payment before compensation", FrameworkErrorCode.OperationDenied);
+            }
+            if (stateMachineInstance.isRunning()
+                    && !EngineUtils.isTimeout(
+                            stateMachineInstance.getGmtUpdated(), stateMachineConfig.getTransOperationTimeout())) {
+                throw new EngineExecutionException(
+                        "Cannot compensate a running Java Saga", FrameworkErrorCode.OperationDenied);
+            }
+        }
+
         if (stateMachineInstance.getCompensationStatus() != null) {
             ExecutionStatus[] denyStatus = new ExecutionStatus[] {ExecutionStatus.SU};
             checkStatus(
@@ -530,6 +721,7 @@ public class ProcessCtrlStateMachineEngine implements StateMachineEngine {
                     "compensate");
         }
 
+        checkJavaRequest(stateMachineInstance, replaceParams);
         if (replaceParams != null) {
             stateMachineInstance.getEndParams().putAll(replaceParams);
         }
@@ -636,11 +828,30 @@ public class ProcessCtrlStateMachineEngine implements StateMachineEngine {
                 }
             }
 
+            if (DomainConstants.STATE_MACHINE_TYPE_JAVA.equals(stateMachine.getType())
+                    && inst.getStateList().size() > 1) {
+                orderJavaSteps(stateMachine, inst.getStateList());
+            }
             if (CollectionUtils.isEmpty(inst.getEndParams())) {
                 inst.setEndParams(replayContextVariables(inst));
             }
         }
         return inst;
+    }
+
+    // Every edge points to a later call site, including unrolled iterations. The next worker's
+    // clock can run behind the one that suspended the payment. Prefer graph order to wall time.
+    private static void orderJavaSteps(StateMachine machine, List<StateInstance> history) {
+        Map<String, Integer> positions = new HashMap<>();
+        for (String name : machine.getStates().keySet()) {
+            positions.put(name, positions.size());
+        }
+        history.sort(Comparator.comparingInt((StateInstance step) -> {
+                    int position = positions.getOrDefault(step.getName(), positions.size());
+                    return step.isForCompensation() ? Integer.MAX_VALUE - position : position;
+                })
+                .thenComparing(step -> !step.isIgnoreStatus())
+                .thenComparing(StateInstance::getGmtStarted));
     }
 
     /**

@@ -154,6 +154,11 @@ public class StateLogStoreSqls {
         return updateStateMachineRunningStatusSql;
     }
 
+    public String getResumeJavaMachineSql() {
+        return "UPDATE " + tablePrefix + "state_machine_inst SET is_running = ?, gmt_updated = ?, status = 'RU' "
+                + "WHERE id = ? AND gmt_updated = ?";
+    }
+
     public String getGetStateMachineInstanceByIdSql(String dbType) {
         return getStateMachineInstanceByIdSql;
     }
@@ -172,6 +177,14 @@ public class StateLogStoreSqls {
 
     public String getRecordStateFinishedSql(String dbType) {
         return recordStateFinishedSql;
+    }
+
+    public String getConfirmPaymentSql() {
+        return "UPDATE " + tablePrefix
+                + "state_inst SET gmt_end = ?, excep = NULL, status = ?, output_params = ?, gmt_updated = ? "
+                + "WHERE machine_inst_id = ? AND id = ? AND name = ? AND status = ? "
+                + "AND EXISTS (SELECT 1 FROM " + tablePrefix + "state_machine_inst WHERE id = ? AND machine_id = ? "
+                + "AND gmt_updated = ? AND compensation_status IS NULL)";
     }
 
     public String getUpdateStateExecutionStatusSql(String dbType) {
