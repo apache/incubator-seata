@@ -45,7 +45,10 @@ public enum ExecutionStatus {
     /**
      * Skipped
      */
-    SK("Skipped");
+    SK("Skipped"),
+
+    /** Suspended on an explicit external event. No business action is running. */
+    WA("Waiting");
 
     private String statusString;
 
@@ -72,6 +75,8 @@ public enum ExecutionStatus {
                 return UN;
             case SK:
                 return SK;
+            case WA:
+                return WA;
             default:
                 throw new IllegalArgumentException("Cannot convert " + target.name());
         }
@@ -89,6 +94,8 @@ public enum ExecutionStatus {
                 return org.apache.seata.saga.statelang.domain.ExecutionStatus.UN;
             case SK:
                 return org.apache.seata.saga.statelang.domain.ExecutionStatus.SK;
+            case WA:
+                return org.apache.seata.saga.statelang.domain.ExecutionStatus.WA;
             default:
                 throw new IllegalArgumentException("Cannot convert " + this.name());
         }
