@@ -26,6 +26,7 @@ import org.apache.seata.saga.engine.annotation.SagaFlow;
 import org.apache.seata.saga.engine.annotation.SagaStep;
 import org.apache.seata.saga.engine.config.DbStateMachineConfig;
 import org.apache.seata.saga.engine.exception.EngineExecutionException;
+import org.apache.seata.saga.engine.exception.ForwardInvalidException;
 import org.apache.seata.saga.engine.impl.ProcessCtrlStateMachineEngine;
 import org.apache.seata.saga.engine.store.db.DbAndReportTcStateLogStore;
 import org.apache.seata.saga.proctrl.ProcessContext;
@@ -256,6 +257,64 @@ class AnnotatedSagaPaymentTest {
     }
 
     @ParameterizedTest
+    @ValueSource(strings = {"SU", "FA"})
+    void inconsistentPaymentEvidenceCannotDispatchOrAcknowledgeARedelivery(String status) {
+        StateMachineInstance waiting = checkout(ExecutionStatus.WA);
+        String id = waiting.getId();
+        String stepId = last(waiting).getId();
+        // Simulate an incomplete or contradictory record left by an older writer.
+        boolean paid = "SU".equals(status);
+        assertEquals(
+                1,
+                new JdbcTemplate(database)
+                        .update(
+                                "update seata_state_inst set status = ?, output_params = ? where machine_inst_id = ? and id = ?",
+                                status,
+                                paid ? null : "true",
+                                id,
+                                stepId));
+        try (AnnotationConfigApplicationContext context = start()) {
+            StateMachineEngine engine = context.getBean(StateMachineEngine.class);
+            assertThrows(ForwardInvalidException.class, () -> engine.forward(id, null));
+            assertThrows(ForwardInvalidException.class, () -> engine.skipAndForward(id, null));
+            PaymentResult sameStatus = paid ? PaymentResult.PAID : PaymentResult.DECLINED;
+            assertThrows(IllegalArgumentException.class, () -> SagaFlow.resumePayment(engine, id, stepId, sameStatus));
+            StateMachineInstance saved = engine.reloadStateMachineInstance(id);
+            assertEquals(ExecutionStatus.WA, saved.getStatus());
+            assertEquals(stepId, last(saved).getId());
+            assertEquals(Arrays.asList("reserve/A", "pay/A", "card/A"), calls);
+        }
+    }
+
+    @Test
+    void anEarlyNotificationCannotTakeOverAnActiveDebit() {
+        result = PaymentResult.PAID;
+        try (AnnotationConfigApplicationContext callback = start()) {
+            StateMachineEngine receiver = callback.getBean(StateMachineEngine.class);
+            DbAndReportTcStateLogStore sender = new DbAndReportTcStateLogStore() {
+                @Override
+                public void recordStateStarted(StateInstance step, ProcessContext context) {
+                    super.recordStateStarted(step, context);
+                    if ("account.pay".equals(step.getName())) {
+                        String id = step.getMachineInstanceId();
+                        calls.add("early-decline");
+                        assertThrows(
+                                IllegalArgumentException.class,
+                                () -> SagaFlow.resumePayment(receiver, id, step.getId(), PaymentResult.DECLINED));
+                        assertEquals(
+                                ExecutionStatus.RU,
+                                last(receiver.reloadStateMachineInstance(id)).getStatus());
+                    }
+                }
+            };
+            try (AnnotationConfigApplicationContext context = start(sender)) {
+                context.getBean(Checkout.class).placeOrder("A");
+            }
+        }
+        assertEquals(Arrays.asList("reserve/A", "early-decline", "pay/A", "create/A"), calls);
+    }
+
+    @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void resumeAfterSavingTheCallbackButLosingTheDispatch(boolean redelivery) {
         StateMachineInstance waiting = checkout(ExecutionStatus.WA);
@@ -279,6 +338,12 @@ class AnnotatedSagaPaymentTest {
             StateMachineInstance saved = engine.reloadStateMachineInstance(id);
             assertEquals(ExecutionStatus.WA, saved.getStatus());
             assertEquals(ExecutionStatus.SU, last(saved).getStatus());
+            // An old dispatch for the first card cannot claim the second card's continuation.
+            String originalAttempt = saved.getStateList().get(1).getId();
+            assertThrows(IllegalArgumentException.class, () -> engine.forwardFrom(id, ""));
+            assertEquals(
+                    ExecutionStatus.WA, engine.forwardFrom(id, originalAttempt).getStatus());
+            assertEquals(Arrays.asList("reserve/A", "pay/A", "card/A"), calls);
             assertCompleted(
                     redelivery
                             ? SagaFlow.resumePayment(engine, id, stepId, PaymentResult.PAID)

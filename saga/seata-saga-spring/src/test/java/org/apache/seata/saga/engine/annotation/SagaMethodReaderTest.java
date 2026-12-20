@@ -113,6 +113,17 @@ class SagaMethodReaderTest {
     }
 
     @Test
+    void largeCounterConstantsAndInclusiveBoundsKeepBothEndpoints() throws Exception {
+        List<SagaMethodReader.Call> calls = read("boundedRange");
+        String[] expected = {"reserve", "requestCard", "reserve", "requestCard", "create"};
+        assertEquals(expected.length, calls.size());
+        for (int i = 0; i < expected.length; i++) {
+            assertEquals(expected[i], calls.get(i).method);
+            assertEquals(i + 1 == expected.length ? END : i + 1, calls.get(i).next);
+        }
+    }
+
+    @Test
     void confirmedPaymentAndCallbackShareTheSameContinuation() throws Exception {
         List<SagaMethodReader.Call> calls = read("payment");
         assertEquals(4, calls.size());
@@ -125,8 +136,25 @@ class SagaMethodReaderTest {
 
     @Test
     void rejectUnsupportedControlFlowAndLookalikeMarkers() {
-        for (String name :
-                new String[] {"continueAfterRollback", "fakeMarker", "unbounded", "tooLarge", "negativeBound"}) {
+        assertUnsupported("continueAfterRollback", "fakeMarker", "unbounded", "tooLarge", "negativeBound");
+        assertUnsupported("catchPaymentFailure", "deferredRollback", "switchOnStatus", "excessiveLocalWork");
+    }
+
+    @Test
+    void rejectConditionsThatWouldLoseTheOriginalPaymentOutcome() {
+        assertUnsupported("comparePaymentEnum", "checkForNull", "interpretStatusCode", "inspectReceipt");
+    }
+
+    @Test
+    void rejectReplacedRequestsAndMethodsWithoutAnAction() {
+        assertUnsupported("copiedRequest", "fixedRequest", "newRequest", "nullRequest", "empty");
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> SagaMethodReader.read(Service.class.getMethod("create", String.class)));
+    }
+
+    private static void assertUnsupported(String... names) {
+        for (String name : names) {
             IllegalArgumentException failure = assertThrows(IllegalArgumentException.class, () -> read(name), name);
             assertTrue(failure.getMessage().contains("Unsupported @Saga"), name);
         }
@@ -148,6 +176,10 @@ class SagaMethodReaderTest {
         boolean pay(String id);
 
         PaymentResult attempt(String id);
+
+        int status(String id);
+
+        String receipt(String id);
 
         void create(String id);
 
@@ -256,6 +288,96 @@ class SagaMethodReaderTest {
             }
             service.create(id);
         }
+
+        void boundedRange(String id) {
+            for (int i = 40_000; i <= 40_002; i++) {
+                if (i != 40_001) {
+                    service.reserve(id);
+                }
+                if (i >= 40_001) {
+                    service.requestCard(id);
+                }
+            }
+            service.create(id);
+        }
+
+        void excessiveLocalWork(String id) {
+            // Bounding the number of service calls alone cannot bound the work at startup.
+            int i = 0;
+            while (i < 100_000) {
+                i++;
+            }
+            service.create(id);
+        }
+
+        void catchPaymentFailure(String id) {
+            try {
+                service.pay(id);
+            } catch (RuntimeException ex) {
+                service.requestCard(id);
+            }
+        }
+
+        void deferredRollback(String id) {
+            Runnable undo = SagaFlow::rollback;
+            undo.run();
+        }
+
+        void switchOnStatus(String id) {
+            switch (service.status(id)) {
+                case 200:
+                    service.create(id);
+                    break;
+                case 402:
+                    service.requestCard(id);
+                    break;
+                default:
+                    SagaFlow.rollback();
+            }
+        }
+
+        void comparePaymentEnum(String id) {
+            if (service.attempt(id) == PaymentResult.PAID) {
+                service.create(id);
+            }
+        }
+
+        void checkForNull(String id) {
+            if (service.receipt(id) != null) {
+                service.create(id);
+            }
+        }
+
+        void interpretStatusCode(String id) {
+            if (service.status(id) == 0) {
+                service.create(id);
+            }
+        }
+
+        void inspectReceipt(String id) {
+            if (service.receipt(id).isEmpty()) {
+                service.requestCard(id);
+            }
+        }
+
+        void copiedRequest(String id) {
+            String copy = id;
+            service.create(copy);
+        }
+
+        void fixedRequest(String id) {
+            service.create("other");
+        }
+
+        void newRequest(String id) {
+            service.create(new String(id));
+        }
+
+        void nullRequest(String id) {
+            service.create(null);
+        }
+
+        void empty(String id) {}
 
         void unbounded(String id) {
             for (; ; ) {

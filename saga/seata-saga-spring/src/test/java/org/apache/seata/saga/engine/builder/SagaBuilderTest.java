@@ -24,9 +24,11 @@ import org.apache.seata.saga.statelang.domain.impl.StateMachineImpl;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.net.SocketTimeoutException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -35,6 +37,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -59,10 +62,13 @@ class SagaBuilderTest {
 
     @Test
     void invalidGraphFailsBeforeRegistration() {
+        assertThrows(IllegalArgumentException.class, () -> factory.create("checkout", int.class));
         SagaBuilder<String> builder = factory.create("checkout", String.class);
         assertThrows(IllegalStateException.class, () -> builder.actionVoid(id -> {}));
         assertThrows(IllegalStateException.class, builder::build);
-        builder.version("1").step("pay");
+        builder.version("1");
+        assertThrows(IllegalStateException.class, builder::build);
+        builder.step("pay");
         assertThrows(IllegalStateException.class, builder::build);
         assertThrows(IllegalArgumentException.class, () -> builder.step("pay"));
         assertThrows(IllegalArgumentException.class, () -> builder.step("~rollback"));
@@ -78,6 +84,69 @@ class SagaBuilderTest {
         builder.compensate(id -> true, Boolean.TRUE::equals);
         assertThrows(IllegalStateException.class, () -> builder.compensateVoid(id -> {}));
         assertEquals(ExecutionStatus.SU, builder.build().execute("A").getStatus());
+    }
+
+    @Test
+    void persistedNamesReserveSpaceForTheVersionAndCompensationPrefix() {
+        assertThrows(IllegalArgumentException.class, () -> factory.create("checkout@1", String.class));
+        String name = String.join("", Collections.nCopies(121, "x"));
+        SagaBuilder<String> builder = factory.create(name, String.class).version("10");
+        assertThrows(IllegalArgumentException.class, () -> builder.step(" "));
+        assertThrows(IllegalArgumentException.class, () -> builder.step("pay-loop-1"));
+        assertThrows(IllegalArgumentException.class, () -> builder.step(name + "ab"));
+        builder.step(name + "a").actionVoid(id -> {}).compensateVoid(id -> {});
+        assertThrows(IllegalArgumentException.class, builder::build);
+        StateMachineInstance order = builder.version("1").build().execute("A");
+        assertEquals(128, order.getStateMachine().getName().length());
+        assertEquals(ExecutionStatus.SU, order.getStatus());
+    }
+
+    @Test
+    void invalidTargetsAndDuplicatePoliciesCannotOverwriteAConfiguredStep() {
+        SagaBuilder<String> builder = factory.create("checkout", String.class)
+                .version("1")
+                .step("reserve")
+                .actionVoid(id -> {})
+                .step("confirm");
+        assertThrows(IllegalArgumentException.class, () -> builder.next(" "));
+        assertThrows(IllegalArgumentException.class, () -> builder.next("reserve"));
+        assertThrows(IllegalArgumentException.class, () -> builder.next("~undo~reserve"));
+        builder.next(SagaBuilder.SUCCESS);
+        assertThrows(IllegalStateException.class, () -> builder.next(SagaBuilder.ROLLBACK));
+        assertThrows(IllegalStateException.class, () -> builder.branch(id -> false, "ship", SagaBuilder.ROLLBACK));
+        assertThrows(IllegalStateException.class, () -> builder.payment(id -> false, "ship", SagaBuilder.ROLLBACK));
+        builder.actionVoid(id -> {}).retry(SocketTimeoutException.class, 1).rollbackOn(IllegalArgumentException.class);
+        assertThrows(IllegalStateException.class, () -> builder.retry(Exception.class, 2));
+        assertThrows(IllegalStateException.class, () -> builder.rollbackOn(Exception.class));
+        assertEquals(ExecutionStatus.SU, builder.build().execute("A").getStatus());
+    }
+
+    @Test
+    void aPaymentTimeoutRequiresReconciliationEvenWithAnExplicitDeclineRoute() {
+        List<String> calls = new ArrayList<>();
+        Supplier<SagaBuilder<String>> checkout = () -> factory.create("checkout", String.class)
+                .version("1")
+                .step("reserve")
+                .actionVoid(id -> calls.add("reserve"))
+                .compensateVoid(id -> calls.add("release"))
+                .step("pay")
+                .payment(
+                        id -> {
+                            calls.add("pay/" + id);
+                            throw new SocketTimeoutException("missing response");
+                        },
+                        SagaBuilder.SUCCESS,
+                        SagaBuilder.ROLLBACK);
+        assertThrows(
+                IllegalStateException.class,
+                () -> checkout.get().retry(SocketTimeoutException.class, 1).build());
+        assertThrows(
+                IllegalStateException.class,
+                () -> checkout.get().rollbackOn(SocketTimeoutException.class).build());
+        StateMachineInstance pending = checkout.get().build().execute("A");
+        assertEquals(ExecutionStatus.UN, pending.getStatus());
+        assertNull(pending.getCompensationStatus());
+        assertEquals(Arrays.asList("reserve", "pay/A"), calls);
     }
 
     @Test
