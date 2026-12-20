@@ -42,8 +42,7 @@ public class SpringELExpression implements ELExpression {
     @Override
     public Object getValue(Object elContext) {
         if (evaluationContext instanceof StandardEvaluationContext) {
-            ((StandardEvaluationContext) evaluationContext).setRootObject(elContext);
-            return expression.getValue(evaluationContext);
+            return expression.getValue(evaluationContext, elContext);
         }
         return expression.getValue(elContext);
     }
@@ -51,8 +50,7 @@ public class SpringELExpression implements ELExpression {
     @Override
     public void setValue(Object value, Object elContext) {
         if (evaluationContext instanceof StandardEvaluationContext) {
-            ((StandardEvaluationContext) evaluationContext).setRootObject(elContext);
-            expression.setValue(evaluationContext, value);
+            expression.setValue(evaluationContext, elContext, value);
             return;
         }
         expression.setValue(elContext, value);
