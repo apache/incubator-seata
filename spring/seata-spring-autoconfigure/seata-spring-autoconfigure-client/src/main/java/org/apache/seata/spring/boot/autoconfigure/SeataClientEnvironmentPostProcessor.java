@@ -30,8 +30,6 @@ import org.apache.seata.spring.boot.autoconfigure.properties.client.TmProperties
 import org.apache.seata.spring.boot.autoconfigure.properties.client.UndoCompressProperties;
 import org.apache.seata.spring.boot.autoconfigure.properties.client.UndoProperties;
 import org.springframework.boot.SpringApplication;
-import org.springframework.boot.env.EnvironmentPostProcessor;
-import org.springframework.core.Ordered;
 import org.springframework.core.env.ConfigurableEnvironment;
 
 import static org.apache.seata.common.Constants.OBJECT_KEY_SPRING_CONFIGURABLE_ENVIRONMENT;
@@ -50,7 +48,7 @@ import static org.apache.seata.spring.boot.autoconfigure.StarterConstants.SERVIC
 import static org.apache.seata.spring.boot.autoconfigure.StarterConstants.TCC_FENCE_PREFIX;
 import static org.apache.seata.spring.boot.autoconfigure.StarterConstants.UNDO_PREFIX;
 
-public class SeataClientEnvironmentPostProcessor implements EnvironmentPostProcessor, Ordered {
+public class SeataClientEnvironmentPostProcessor implements SeataEnvironmentPostProcessor {
 
     @Override
     public void postProcessEnvironment(ConfigurableEnvironment environment, SpringApplication application) {
@@ -70,10 +68,5 @@ public class SeataClientEnvironmentPostProcessor implements EnvironmentPostProce
         PROPERTY_BEAN_MAP.put(SAGA_STATE_MACHINE_PREFIX, StateMachineConfig.class);
         PROPERTY_BEAN_MAP.put(SAGA_ASYNC_THREAD_POOL_PREFIX, SagaAsyncThreadPoolProperties.class);
         PROPERTY_BEAN_MAP.put(JSON_PREFIX, SeataJsonProperties.class);
-    }
-
-    @Override
-    public int getOrder() {
-        return Ordered.HIGHEST_PRECEDENCE;
     }
 }
