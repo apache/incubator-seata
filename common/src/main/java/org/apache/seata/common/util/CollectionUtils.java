@@ -20,6 +20,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.function.Function;
 
@@ -290,7 +291,7 @@ public class CollectionUtils {
         List<String> destList = new ArrayList<>(sourceList.size());
         for (String element : sourceList) {
             if (element != null) {
-                destList.add(element.toUpperCase());
+                destList.add(element.toUpperCase(Locale.ROOT));
             } else {
                 destList.add(null);
             }

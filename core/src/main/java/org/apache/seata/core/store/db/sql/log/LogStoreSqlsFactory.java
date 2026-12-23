@@ -19,6 +19,7 @@ package org.apache.seata.core.store.db.sql.log;
 import org.apache.seata.common.loader.EnhancedServiceLoader;
 import org.apache.seata.common.util.CollectionUtils;
 
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -35,6 +36,6 @@ public class LogStoreSqlsFactory {
         return CollectionUtils.computeIfAbsent(
                 LOG_STORE_SQLS_MAP,
                 dbType,
-                key -> EnhancedServiceLoader.load(LogStoreSqls.class, dbType.toLowerCase()));
+                key -> EnhancedServiceLoader.load(LogStoreSqls.class, dbType.toLowerCase(Locale.ROOT)));
     }
 }

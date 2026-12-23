@@ -32,6 +32,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -53,7 +54,7 @@ public class OracleTableMetaCache extends AbstractTableMetaCache {
             cacheKey.append(tableName.replace("\"", ""));
         } else {
             // oracle default store in upper case
-            cacheKey.append(tableName.toUpperCase());
+            cacheKey.append(tableName.toUpperCase(Locale.ROOT));
         }
 
         return cacheKey.toString();
@@ -81,14 +82,14 @@ public class OracleTableMetaCache extends AbstractTableMetaCache {
         if (schemaName.contains("\"")) {
             schemaName = schemaName.replace("\"", "");
         } else {
-            schemaName = schemaName.toUpperCase();
+            schemaName = schemaName.toUpperCase(Locale.ROOT);
         }
 
         if (tableName.contains("\"")) {
             tableName = tableName.replace("\"", "");
 
         } else {
-            tableName = tableName.toUpperCase();
+            tableName = tableName.toUpperCase(Locale.ROOT);
         }
         //   https://github.com/apache/incubator-seata/issues/6612
         //   The parsed table name may contain both uppercase and lowercase letters,
