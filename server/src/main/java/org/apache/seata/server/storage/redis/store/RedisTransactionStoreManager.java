@@ -98,6 +98,19 @@ public class RedisTransactionStoreManager extends AbstractTransactionStoreManage
     /**the key of global transaction status for begin*/
     protected static final String REDIS_SEATA_BEGIN_TRANSACTIONS_KEY = "SEATA_BEGIN_TRANSACTIONS";
 
+    /**
+     * Maximum number of global transactions processed per pipelined batch deletion chunk so large
+     * batches do not build unbounded pipelines or hold a Jedis connection indefinitely.
+     * Package-private for Redis store subclasses and unit tests.
+     */
+    static final int MAX_BATCH_DELETE_SIZE = 500;
+
+    /**
+     * Maximum number of per-item WATCH/MULTI/EXEC retries after a batch WATCH abort.
+     * Package-private for unit tests.
+     */
+    static final int MAX_WATCH_DELETE_RETRIES = 5;
+
     private static volatile RedisTransactionStoreManager instance;
 
     private static final String OK = "OK";
@@ -185,6 +198,23 @@ public class RedisTransactionStoreManager extends AbstractTransactionStoreManage
         } else {
             throw new StoreException("Unknown LogOperation:" + logOperation.name());
         }
+    }
+
+    @Override
+    public boolean removeGlobalSessions(List<GlobalSession> sessions) {
+        if (CollectionUtils.isEmpty(sessions)) {
+            return true;
+        }
+        List<GlobalTransactionDO> globalTransactionDOs = new ArrayList<>(sessions.size());
+        for (GlobalSession session : sessions) {
+            if (session != null) {
+                globalTransactionDOs.add(SessionConverter.convertGlobalTransactionDO(session));
+            }
+        }
+        if (globalTransactionDOs.isEmpty()) {
+            return true;
+        }
+        return deleteGlobalTransactionDOs(globalTransactionDOs);
     }
 
     /**
@@ -324,6 +354,240 @@ public class RedisTransactionStoreManager extends AbstractTransactionStoreManage
             return true;
         } catch (Exception ex) {
             throw new RedisException(ex);
+        }
+    }
+
+    /**
+     * Batch delete global transactions in chunked pipeline mode.
+     *
+     * @param globalTransactionDOs the global transaction dos
+     * @return the boolean
+     */
+    protected boolean deleteGlobalTransactionDOs(List<GlobalTransactionDO> globalTransactionDOs) {
+        if (CollectionUtils.isEmpty(globalTransactionDOs)) {
+            return true;
+        }
+        List<GlobalTransactionDO> validDOs = new ArrayList<>(globalTransactionDOs.size());
+        for (GlobalTransactionDO globalTransactionDO : globalTransactionDOs) {
+            if (globalTransactionDO != null) {
+                validDOs.add(globalTransactionDO);
+            }
+        }
+        if (validDOs.isEmpty()) {
+            return true;
+        }
+        for (int start = 0; start < validDOs.size(); start += MAX_BATCH_DELETE_SIZE) {
+            int end = Math.min(start + MAX_BATCH_DELETE_SIZE, validDOs.size());
+            deleteGlobalTransactionDOsChunk(validDOs.subList(start, end));
+        }
+        return true;
+    }
+
+    private void deleteGlobalTransactionDOsChunk(List<GlobalTransactionDO> chunk) {
+        try (Jedis jedis = JedisPooledFactory.getJedisInstance()) {
+            String[] globalKeys = new String[chunk.size()];
+            for (int i = 0; i < chunk.size(); i++) {
+                globalKeys[i] = buildGlobalKeyByTransactionId(chunk.get(i).getTransactionId());
+            }
+            boolean watching = false;
+            boolean watchAborted = false;
+            try {
+                jedis.watch(globalKeys);
+                watching = true;
+                List<Object> hmgetResults;
+                try (Pipeline checkPipeline = jedis.pipelined()) {
+                    for (String globalKey : globalKeys) {
+                        checkPipeline.hmget(globalKey, REDIS_KEY_GLOBAL_XID, REDIS_KEY_GLOBAL_STATUS);
+                    }
+                    hmgetResults = checkPipeline.syncAndReturnAll();
+                }
+                List<GlobalDeleteAction> actions = new ArrayList<>(chunk.size());
+                for (int i = 0; i < chunk.size(); i++) {
+                    Object rawEntry = (hmgetResults != null && i < hmgetResults.size()) ? hmgetResults.get(i) : null;
+                    String[] fields = parseHmgetFields(rawEntry);
+                    GlobalDeleteAction action =
+                            buildGlobalDeleteAction(chunk.get(i), globalKeys[i], fields[0], fields[1]);
+                    if (action.hasCommands()) {
+                        actions.add(action);
+                    }
+                }
+                if (actions.isEmpty()) {
+                    return;
+                }
+                List<Object> execResults;
+                try (Transaction multi = jedis.multi()) {
+                    for (GlobalDeleteAction action : actions) {
+                        enqueueGlobalDeleteAction(multi, action);
+                    }
+                    execResults = multi.exec();
+                    watching = false;
+                }
+                if (CollectionUtils.isEmpty(execResults)) {
+                    watchAborted = true;
+                } else {
+                    checkRedisResults(execResults);
+                }
+            } finally {
+                if (watching) {
+                    safeUnwatch(jedis);
+                }
+            }
+            if (watchAborted) {
+                for (GlobalTransactionDO globalTransactionDO : chunk) {
+                    deleteGlobalTransactionDOWithWatch(jedis, globalTransactionDO);
+                }
+            }
+        } catch (RedisException ex) {
+            throw ex;
+        } catch (Exception ex) {
+            throw new RedisException(ex);
+        }
+    }
+
+    private void deleteGlobalTransactionDOWithWatch(Jedis jedis, GlobalTransactionDO globalTransactionDO) {
+        String globalKey = buildGlobalKeyByTransactionId(globalTransactionDO.getTransactionId());
+        for (int attempt = 0; attempt < MAX_WATCH_DELETE_RETRIES; attempt++) {
+            boolean watching = false;
+            try {
+                jedis.watch(globalKey);
+                watching = true;
+                List<String> fields = jedis.hmget(globalKey, REDIS_KEY_GLOBAL_XID, REDIS_KEY_GLOBAL_STATUS);
+                String[] parsedFields = parseHmgetFields(fields);
+                GlobalDeleteAction action =
+                        buildGlobalDeleteAction(globalTransactionDO, globalKey, parsedFields[0], parsedFields[1]);
+                if (!action.hasCommands()) {
+                    return;
+                }
+                List<Object> execResults;
+                try (Transaction multi = jedis.multi()) {
+                    enqueueGlobalDeleteAction(multi, action);
+                    execResults = multi.exec();
+                    watching = false;
+                }
+                if (!CollectionUtils.isEmpty(execResults)) {
+                    checkRedisResults(execResults);
+                    return;
+                }
+            } finally {
+                if (watching) {
+                    safeUnwatch(jedis);
+                }
+            }
+        }
+        throw new RedisException("Failed to delete global transaction after " + MAX_WATCH_DELETE_RETRIES
+                + " watch retries, xid = " + globalTransactionDO.getXid());
+    }
+
+    private GlobalDeleteAction buildGlobalDeleteAction(
+            GlobalTransactionDO globalTransactionDO, String globalKey, String existedXid, String persistedStatusRaw) {
+        Integer callerStatus = globalTransactionDO.getStatus();
+        if (StringUtils.isEmpty(existedXid)) {
+            LOGGER.warn(
+                    "Global transaction is not exist,xid = {}.Maybe has been deleted by another tc server",
+                    globalTransactionDO.getXid());
+            String callerXid = globalTransactionDO.getXid();
+            String statusListKey = (callerStatus != null && StringUtils.isNotEmpty(callerXid))
+                    ? buildGlobalStatus(callerStatus)
+                    : null;
+            boolean removeTimeoutIndex = isTimeoutStatus(callerStatus);
+            return new GlobalDeleteAction(globalKey, statusListKey, callerXid, false, removeTimeoutIndex);
+        }
+        Integer actualStatus = parsePersistedStatus(persistedStatusRaw, callerStatus);
+        String statusListKey = (actualStatus != null) ? buildGlobalStatus(actualStatus) : null;
+        boolean removeTimeoutIndex = isTimeoutStatus(actualStatus) || isTimeoutStatus(callerStatus);
+        return new GlobalDeleteAction(globalKey, statusListKey, existedXid, true, removeTimeoutIndex);
+    }
+
+    private String[] parseHmgetFields(Object rawEntry) {
+        if (rawEntry == null) {
+            return new String[] {null, null};
+        }
+        if (rawEntry instanceof Throwable) {
+            throw new RedisException((Throwable) rawEntry);
+        }
+        if (!(rawEntry instanceof List<?>)) {
+            throw new RedisException(
+                    "Unexpected Redis HMGET reply type: " + rawEntry.getClass().getName());
+        }
+        List<?> fields = (List<?>) rawEntry;
+        for (Object value : fields) {
+            if (value instanceof Throwable) {
+                throw new RedisException((Throwable) value);
+            }
+        }
+        String existedXid = (!fields.isEmpty() && fields.get(0) != null) ? String.valueOf(fields.get(0)) : null;
+        String persistedStatus = (fields.size() > 1 && fields.get(1) != null) ? String.valueOf(fields.get(1)) : null;
+        return new String[] {existedXid, persistedStatus};
+    }
+
+    private Integer parsePersistedStatus(String persistedStatusRaw, Integer fallbackStatus) {
+        if (StringUtils.isEmpty(persistedStatusRaw)) {
+            return fallbackStatus;
+        }
+        try {
+            return Integer.valueOf(persistedStatusRaw.trim());
+        } catch (NumberFormatException ex) {
+            LOGGER.warn(
+                    "Invalid persisted global status: {}, fallback to caller status: {}",
+                    persistedStatusRaw,
+                    fallbackStatus);
+            return fallbackStatus;
+        }
+    }
+
+    private boolean isTimeoutStatus(Integer status) {
+        return status != null && (GlobalStatus.Begin.getCode() == status || GlobalStatus.UnKnown.getCode() == status);
+    }
+
+    private void enqueueGlobalDeleteAction(Transaction multi, GlobalDeleteAction action) {
+        if (action.statusListKey != null) {
+            multi.lrem(action.statusListKey, 0, action.xid);
+        }
+        if (action.deleteHash) {
+            multi.del(action.globalKey);
+        }
+        if (action.removeTimeoutIndex) {
+            multi.zrem(REDIS_SEATA_BEGIN_TRANSACTIONS_KEY, action.globalKey);
+        }
+    }
+
+    private void checkRedisResults(List<Object> results) {
+        if (results == null) {
+            return;
+        }
+        for (Object result : results) {
+            if (result instanceof Throwable) {
+                throw new RedisException((Throwable) result);
+            }
+        }
+    }
+
+    private void safeUnwatch(Jedis jedis) {
+        try {
+            jedis.unwatch();
+        } catch (Exception ex) {
+            LOGGER.warn("Failed to unwatch redis keys", ex);
+        }
+    }
+
+    private static final class GlobalDeleteAction {
+        private final String globalKey;
+        private final String statusListKey;
+        private final String xid;
+        private final boolean deleteHash;
+        private final boolean removeTimeoutIndex;
+
+        private GlobalDeleteAction(
+                String globalKey, String statusListKey, String xid, boolean deleteHash, boolean removeTimeoutIndex) {
+            this.globalKey = globalKey;
+            this.statusListKey = statusListKey;
+            this.xid = xid;
+            this.deleteHash = deleteHash;
+            this.removeTimeoutIndex = removeTimeoutIndex;
+        }
+
+        private boolean hasCommands() {
+            return statusListKey != null || deleteHash || removeTimeoutIndex;
         }
     }
 

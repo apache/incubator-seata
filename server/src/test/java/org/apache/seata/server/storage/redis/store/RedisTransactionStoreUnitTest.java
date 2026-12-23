@@ -35,6 +35,7 @@ import org.junit.jupiter.api.*;
 import org.mockito.MockedStatic;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import redis.clients.jedis.*;
+import redis.clients.jedis.exceptions.JedisDataException;
 
 import java.util.*;
 import java.util.function.Function;
@@ -294,5 +295,296 @@ class RedisTransactionStoreUnitTest extends BaseSpringBootTest {
         assertTrue(store.writeSession(LogOperation.BRANCH_ADD, branch));
         verify(pipeline).hmset(eq("SEATA_GLOBAL_42"), anyMap());
         verify(pipeline).hmset(eq("SEATA_BRANCH_7"), anyMap());
+    }
+
+    @Test
+    void batchDeleteGlobalSessionsUsesPipelinedCheckAndDelete() {
+        assertTrue(store.removeGlobalSessions(null));
+        assertTrue(store.removeGlobalSessions(Collections.emptyList()));
+        assertTrue(store.removeGlobalSessions(Collections.singletonList(null)));
+        assertTrue(store.deleteGlobalTransactionDOs(null));
+        assertTrue(store.deleteGlobalTransactionDOs(Collections.emptyList()));
+        assertTrue(store.deleteGlobalTransactionDOs(Collections.singletonList(null)));
+        factory.verify(JedisPooledFactory::getJedisInstance, never());
+
+        GlobalSession beginSession = new GlobalSession("app", "group", "tx1", 1000);
+        beginSession.setXid("127.0.0.1:8091:101");
+        beginSession.setTransactionId(101L);
+        beginSession.setStatus(GlobalStatus.Begin);
+
+        GlobalSession unknownSession = new GlobalSession("app", "group", "tx2", 1000);
+        unknownSession.setXid("127.0.0.1:8091:102");
+        unknownSession.setTransactionId(102L);
+        unknownSession.setStatus(GlobalStatus.UnKnown);
+
+        GlobalSession committedSession = new GlobalSession("app", "group", "tx3", 1000);
+        committedSession.setXid("127.0.0.1:8091:103");
+        committedSession.setTransactionId(103L);
+        committedSession.setStatus(GlobalStatus.Committed);
+
+        GlobalSession missingSession = new GlobalSession("app", "group", "tx4", 1000);
+        missingSession.setXid("127.0.0.1:8091:104");
+        missingSession.setTransactionId(104L);
+        missingSession.setStatus(GlobalStatus.Begin);
+
+        when(pipeline.syncAndReturnAll())
+                .thenReturn(Arrays.asList(
+                        Arrays.asList(beginSession.getXid(), String.valueOf(GlobalStatus.Begin.getCode())),
+                        Arrays.asList(unknownSession.getXid(), String.valueOf(GlobalStatus.UnKnown.getCode())),
+                        Arrays.asList(committedSession.getXid(), String.valueOf(GlobalStatus.Committed.getCode())),
+                        Arrays.asList(null, null)));
+        when(transaction.exec()).thenReturn(Collections.singletonList(1L));
+
+        assertTrue(store.removeGlobalSessions(
+                Arrays.asList(beginSession, unknownSession, committedSession, missingSession)));
+
+        verify(jedis).watch("SEATA_GLOBAL_101", "SEATA_GLOBAL_102", "SEATA_GLOBAL_103", "SEATA_GLOBAL_104");
+        verify(pipeline).hmget("SEATA_GLOBAL_101", "xid", "status");
+        verify(pipeline).hmget("SEATA_GLOBAL_102", "xid", "status");
+        verify(pipeline).hmget("SEATA_GLOBAL_103", "xid", "status");
+        verify(pipeline).hmget("SEATA_GLOBAL_104", "xid", "status");
+
+        verify(transaction).lrem("SEATA_STATUS_" + GlobalStatus.Begin.getCode(), 0, beginSession.getXid());
+        verify(transaction).del("SEATA_GLOBAL_101");
+        verify(transaction).zrem("SEATA_BEGIN_TRANSACTIONS", "SEATA_GLOBAL_101");
+
+        verify(transaction).lrem("SEATA_STATUS_" + GlobalStatus.UnKnown.getCode(), 0, unknownSession.getXid());
+        verify(transaction).del("SEATA_GLOBAL_102");
+        verify(transaction).zrem("SEATA_BEGIN_TRANSACTIONS", "SEATA_GLOBAL_102");
+
+        verify(transaction).lrem("SEATA_STATUS_" + GlobalStatus.Committed.getCode(), 0, committedSession.getXid());
+        verify(transaction).del("SEATA_GLOBAL_103");
+        verify(transaction, never()).zrem("SEATA_BEGIN_TRANSACTIONS", "SEATA_GLOBAL_103");
+
+        verify(transaction).lrem("SEATA_STATUS_" + GlobalStatus.Begin.getCode(), 0, missingSession.getXid());
+        verify(transaction).zrem("SEATA_BEGIN_TRANSACTIONS", "SEATA_GLOBAL_104");
+        verify(transaction, never()).del("SEATA_GLOBAL_104");
+        verify(transaction, times(1)).exec();
+        verify(jedis, times(1)).pipelined();
+        verify(jedis, times(1)).multi();
+        verify(jedis, never()).unwatch();
+        verify(jedis, times(1)).close();
+    }
+
+    @Test
+    void batchDeleteIsIdempotentWhenAllMissingAndWrapsErrors() {
+        GlobalTransactionDO missingBegin = global();
+        GlobalTransactionDO missingUnknown = global();
+        missingUnknown.setTransactionId(43L);
+        missingUnknown.setXid("127.0.0.1:8091:43");
+        missingUnknown.setStatus(GlobalStatus.UnKnown.getCode());
+
+        when(pipeline.syncAndReturnAll()).thenReturn(Arrays.asList(Arrays.asList(null, null), Arrays.asList("", null)));
+        when(transaction.exec()).thenReturn(Collections.singletonList(1L));
+        assertTrue(store.deleteGlobalTransactionDOs(Arrays.asList(missingBegin, missingUnknown)));
+        verify(transaction).lrem("SEATA_STATUS_" + GlobalStatus.Begin.getCode(), 0, missingBegin.getXid());
+        verify(transaction).zrem("SEATA_BEGIN_TRANSACTIONS", "SEATA_GLOBAL_42");
+        verify(transaction).lrem("SEATA_STATUS_" + GlobalStatus.UnKnown.getCode(), 0, missingUnknown.getXid());
+        verify(transaction).zrem("SEATA_BEGIN_TRANSACTIONS", "SEATA_GLOBAL_43");
+        verify(transaction, never()).del(anyString());
+        verify(transaction, times(1)).exec();
+        verify(jedis, never()).unwatch();
+
+        clearInvocations(jedis, pipeline, transaction);
+        GlobalTransactionDO missingCommitted = global();
+        missingCommitted.setTransactionId(44L);
+        missingCommitted.setXid("127.0.0.1:8091:44");
+        missingCommitted.setStatus(GlobalStatus.Committed.getCode());
+        when(pipeline.syncAndReturnAll()).thenReturn(Collections.singletonList(Arrays.asList(null, null)));
+        assertTrue(store.deleteGlobalTransactionDOs(Collections.singletonList(missingCommitted)));
+        verify(transaction).lrem("SEATA_STATUS_" + GlobalStatus.Committed.getCode(), 0, missingCommitted.getXid());
+        verify(transaction, never()).zrem(anyString(), anyString());
+        verify(transaction, never()).del(anyString());
+
+        clearInvocations(jedis, pipeline, transaction);
+        GlobalTransactionDO emptyMissing = new GlobalTransactionDO();
+        emptyMissing.setTransactionId(45L);
+        when(pipeline.syncAndReturnAll()).thenReturn(Collections.singletonList(Arrays.asList(null, null)));
+        assertTrue(store.deleteGlobalTransactionDOs(Collections.singletonList(emptyMissing)));
+        verify(jedis, never()).multi();
+        verify(jedis, times(1)).unwatch();
+
+        clearInvocations(jedis, pipeline, transaction);
+        when(pipeline.syncAndReturnAll()).thenReturn(Collections.singletonList(new RuntimeException("redis err")));
+        assertThrows(
+                RedisException.class, () -> store.deleteGlobalTransactionDOs(Collections.singletonList(missingBegin)));
+        verify(jedis, times(1)).unwatch();
+
+        clearInvocations(jedis, pipeline, transaction);
+        when(pipeline.syncAndReturnAll())
+                .thenReturn(Collections.singletonList(Arrays.asList(new JedisDataException("ERR"), null)));
+        assertThrows(
+                RedisException.class, () -> store.deleteGlobalTransactionDOs(Collections.singletonList(missingBegin)));
+        verify(jedis, times(1)).unwatch();
+
+        factory.when(JedisPooledFactory::getJedisInstance).thenThrow(new IllegalStateException("offline"));
+        assertThrows(
+                RedisException.class, () -> store.deleteGlobalTransactionDOs(Collections.singletonList(missingBegin)));
+    }
+
+    @Test
+    void batchDeletePropagatesCommandErrorsFromExec() {
+        GlobalTransactionDO item = global();
+        item.setStatus(GlobalStatus.Committed.getCode());
+
+        when(pipeline.syncAndReturnAll())
+                .thenReturn(Collections.singletonList(
+                        Arrays.asList(item.getXid(), String.valueOf(GlobalStatus.Committed.getCode()))));
+        when(transaction.exec())
+                .thenReturn(Arrays.asList(
+                        1L, new JedisDataException("READONLY You can't write against a read only replica.")));
+
+        RedisException exception = assertThrows(
+                RedisException.class, () -> store.deleteGlobalTransactionDOs(Collections.singletonList(item)));
+        assertInstanceOf(JedisDataException.class, exception.getCause());
+    }
+
+    @Test
+    void batchDeleteUsesPersistedStatusAndCleansTimeoutIndex() {
+        GlobalTransactionDO asyncToCommitted = global();
+        asyncToCommitted.setTransactionId(201L);
+        asyncToCommitted.setXid("127.0.0.1:8091:201");
+        asyncToCommitted.setStatus(GlobalStatus.AsyncCommitting.getCode());
+
+        GlobalTransactionDO beginToCommitted = global();
+        beginToCommitted.setTransactionId(202L);
+        beginToCommitted.setXid("127.0.0.1:8091:202");
+        beginToCommitted.setStatus(GlobalStatus.Begin.getCode());
+
+        GlobalTransactionDO committedToBegin = global();
+        committedToBegin.setTransactionId(203L);
+        committedToBegin.setXid("127.0.0.1:8091:203");
+        committedToBegin.setStatus(GlobalStatus.Committed.getCode());
+
+        GlobalTransactionDO missingPersistedStatus = global();
+        missingPersistedStatus.setTransactionId(204L);
+        missingPersistedStatus.setXid("127.0.0.1:8091:204");
+        missingPersistedStatus.setStatus(GlobalStatus.AsyncCommitting.getCode());
+
+        GlobalTransactionDO invalidPersistedStatus = global();
+        invalidPersistedStatus.setTransactionId(205L);
+        invalidPersistedStatus.setXid("127.0.0.1:8091:205");
+        invalidPersistedStatus.setStatus(GlobalStatus.Rollbacking.getCode());
+
+        when(pipeline.syncAndReturnAll())
+                .thenReturn(Arrays.asList(
+                        Arrays.asList(asyncToCommitted.getXid(), String.valueOf(GlobalStatus.Committed.getCode())),
+                        Arrays.asList(beginToCommitted.getXid(), String.valueOf(GlobalStatus.Committed.getCode())),
+                        Arrays.asList(committedToBegin.getXid(), String.valueOf(GlobalStatus.Begin.getCode())),
+                        Arrays.asList(missingPersistedStatus.getXid(), null),
+                        Arrays.asList(invalidPersistedStatus.getXid(), "invalid-status")));
+        when(transaction.exec()).thenReturn(Collections.singletonList(1L));
+
+        assertTrue(store.deleteGlobalTransactionDOs(Arrays.asList(
+                asyncToCommitted, beginToCommitted, committedToBegin, missingPersistedStatus, invalidPersistedStatus)));
+
+        verify(transaction).lrem("SEATA_STATUS_" + GlobalStatus.Committed.getCode(), 0, asyncToCommitted.getXid());
+        verify(transaction, never())
+                .lrem("SEATA_STATUS_" + GlobalStatus.AsyncCommitting.getCode(), 0, asyncToCommitted.getXid());
+        verify(transaction).del("SEATA_GLOBAL_201");
+        verify(transaction, never()).zrem("SEATA_BEGIN_TRANSACTIONS", "SEATA_GLOBAL_201");
+
+        verify(transaction).lrem("SEATA_STATUS_" + GlobalStatus.Committed.getCode(), 0, beginToCommitted.getXid());
+        verify(transaction).del("SEATA_GLOBAL_202");
+        verify(transaction).zrem("SEATA_BEGIN_TRANSACTIONS", "SEATA_GLOBAL_202");
+
+        verify(transaction).lrem("SEATA_STATUS_" + GlobalStatus.Begin.getCode(), 0, committedToBegin.getXid());
+        verify(transaction).del("SEATA_GLOBAL_203");
+        verify(transaction).zrem("SEATA_BEGIN_TRANSACTIONS", "SEATA_GLOBAL_203");
+
+        verify(transaction)
+                .lrem("SEATA_STATUS_" + GlobalStatus.AsyncCommitting.getCode(), 0, missingPersistedStatus.getXid());
+        verify(transaction).del("SEATA_GLOBAL_204");
+
+        verify(transaction)
+                .lrem("SEATA_STATUS_" + GlobalStatus.Rollbacking.getCode(), 0, invalidPersistedStatus.getXid());
+        verify(transaction).del("SEATA_GLOBAL_205");
+    }
+
+    @Test
+    void batchDeleteRetriesPerItemOnWatchAbortAndUnwatchesOnFailure() {
+        GlobalTransactionDO item = global();
+        item.setTransactionId(301L);
+        item.setXid("127.0.0.1:8091:301");
+        item.setStatus(GlobalStatus.AsyncCommitting.getCode());
+
+        when(pipeline.syncAndReturnAll())
+                .thenReturn(Collections.singletonList(
+                        Arrays.asList(item.getXid(), String.valueOf(GlobalStatus.AsyncCommitting.getCode()))));
+        when(jedis.hmget("SEATA_GLOBAL_301", "xid", "status"))
+                .thenReturn(Arrays.asList(item.getXid(), String.valueOf(GlobalStatus.Committed.getCode())));
+        when(transaction.exec()).thenReturn(null, Arrays.asList(1L, 1L));
+
+        assertTrue(store.deleteGlobalTransactionDOs(Collections.singletonList(item)));
+        verify(jedis, times(2)).watch("SEATA_GLOBAL_301");
+        verify(jedis).hmget("SEATA_GLOBAL_301", "xid", "status");
+        verify(transaction).lrem("SEATA_STATUS_" + GlobalStatus.Committed.getCode(), 0, item.getXid());
+        verify(transaction, times(2)).del("SEATA_GLOBAL_301");
+        verify(transaction, times(2)).exec();
+        verify(jedis, never()).unwatch();
+
+        clearInvocations(jedis, pipeline, transaction);
+        when(pipeline.syncAndReturnAll())
+                .thenReturn(Collections.singletonList(
+                        Arrays.asList(item.getXid(), String.valueOf(GlobalStatus.AsyncCommitting.getCode()))));
+        when(jedis.hmget("SEATA_GLOBAL_301", "xid", "status"))
+                .thenReturn(Arrays.asList(item.getXid(), String.valueOf(GlobalStatus.Committed.getCode())));
+        when(transaction.exec()).thenReturn(null, Arrays.asList(1L, new JedisDataException("NOPERM")));
+        assertThrows(RedisException.class, () -> store.deleteGlobalTransactionDOs(Collections.singletonList(item)));
+
+        clearInvocations(jedis, pipeline, transaction);
+        when(pipeline.syncAndReturnAll())
+                .thenReturn(Collections.singletonList(
+                        Arrays.asList(item.getXid(), String.valueOf(GlobalStatus.AsyncCommitting.getCode()))));
+        when(jedis.hmget("SEATA_GLOBAL_301", "xid", "status"))
+                .thenReturn(Arrays.asList(item.getXid(), String.valueOf(GlobalStatus.Committed.getCode())));
+        when(transaction.exec()).thenReturn(null);
+        assertThrows(RedisException.class, () -> store.deleteGlobalTransactionDOs(Collections.singletonList(item)));
+        verify(jedis, times(RedisTransactionStoreManager.MAX_WATCH_DELETE_RETRIES + 1))
+                .watch(any(String[].class));
+
+        clearInvocations(jedis, pipeline, transaction);
+        when(pipeline.syncAndReturnAll())
+                .thenReturn(Collections.singletonList(
+                        Arrays.asList(item.getXid(), String.valueOf(GlobalStatus.AsyncCommitting.getCode()))));
+        when(transaction.exec()).thenReturn(null);
+        when(jedis.hmget("SEATA_GLOBAL_301", "xid", "status")).thenThrow(new JedisDataException("boom"));
+        assertThrows(RedisException.class, () -> store.deleteGlobalTransactionDOs(Collections.singletonList(item)));
+        verify(jedis, times(1)).unwatch();
+    }
+
+    @Test
+    void batchDeleteChunksLargeBatchesAcrossPipelines() {
+        int total = RedisTransactionStoreManager.MAX_BATCH_DELETE_SIZE + 20;
+        List<GlobalTransactionDO> items = new ArrayList<>(total);
+        List<Object> firstChunkFields = new ArrayList<>(RedisTransactionStoreManager.MAX_BATCH_DELETE_SIZE);
+        List<Object> secondChunkFields = new ArrayList<>(20);
+        String committedStatus = String.valueOf(GlobalStatus.Committed.getCode());
+        for (int i = 0; i < total; i++) {
+            GlobalTransactionDO item = new GlobalTransactionDO();
+            String xid = "127.0.0.1:8091:" + (1000 + i);
+            item.setXid(xid);
+            item.setTransactionId(1000L + i);
+            item.setStatus(GlobalStatus.Committed.getCode());
+            items.add(item);
+            if (i < RedisTransactionStoreManager.MAX_BATCH_DELETE_SIZE) {
+                firstChunkFields.add(Arrays.asList(xid, committedStatus));
+            } else {
+                secondChunkFields.add(Arrays.asList(xid, committedStatus));
+            }
+        }
+        when(pipeline.syncAndReturnAll()).thenReturn(firstChunkFields, secondChunkFields);
+        when(transaction.exec()).thenReturn(Collections.singletonList(1L));
+
+        assertTrue(store.deleteGlobalTransactionDOs(items));
+        // 2 chunks: each chunk watches keys, checks via pipeline, and executes MULTI/EXEC transaction
+        verify(jedis, times(2)).close();
+        verify(jedis, times(2)).watch(any(String[].class));
+        verify(jedis, times(2)).pipelined();
+        verify(jedis, times(2)).multi();
+        verify(pipeline, times(2)).syncAndReturnAll();
+        verify(pipeline, times(total)).hmget(anyString(), eq("xid"), eq("status"));
+        verify(transaction, times(2)).exec();
+        verify(transaction, times(total)).del(anyString());
     }
 }
