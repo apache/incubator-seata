@@ -18,6 +18,8 @@ package org.apache.seata.rm.datasource.undo;
 
 import org.apache.seata.common.exception.NotSupportYetException;
 
+import java.util.Locale;
+
 /**
  * The type Undo executor factory.
  *
@@ -33,7 +35,7 @@ public class UndoExecutorFactory {
      */
     public static AbstractUndoExecutor getUndoExecutor(String dbType, SQLUndoLog sqlUndoLog) {
         AbstractUndoExecutor result = null;
-        UndoExecutorHolder holder = UndoExecutorHolderFactory.getUndoExecutorHolder(dbType.toLowerCase());
+        UndoExecutorHolder holder = UndoExecutorHolderFactory.getUndoExecutorHolder(dbType.toLowerCase(Locale.ROOT));
         switch (sqlUndoLog.getSqlType()) {
             case INSERT:
                 result = holder.getInsertExecutor(sqlUndoLog);

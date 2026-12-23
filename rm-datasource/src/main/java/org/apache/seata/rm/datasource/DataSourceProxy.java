@@ -40,6 +40,7 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.HashMap;
+import java.util.Locale;
 import java.util.Map;
 
 import static org.apache.seata.common.DefaultValues.DEFAULT_TRANSACTION_UNDO_LOG_TABLE;
@@ -260,7 +261,7 @@ public class DataSourceProxy extends AbstractDataSourceProxy implements Resource
                 String name = rs.getString(1);
                 String value = rs.getString(2);
                 if (StringUtils.isNotBlank(name)) {
-                    variables.put(name.toLowerCase(), value);
+                    variables.put(name.toLowerCase(Locale.ROOT), value);
                 }
             }
             String version = variables.get("version");

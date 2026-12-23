@@ -20,6 +20,7 @@ import com.google.common.collect.Maps;
 import org.apache.seata.common.loader.EnhancedServiceLoader;
 import org.apache.seata.common.util.CollectionUtils;
 
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -41,6 +42,6 @@ public class LockStoreSqlFactory {
         return CollectionUtils.computeIfAbsent(
                 LOCK_STORE_SQL_MAP,
                 dbType,
-                key -> EnhancedServiceLoader.load(LockStoreSql.class, dbType.toLowerCase()));
+                key -> EnhancedServiceLoader.load(LockStoreSql.class, dbType.toLowerCase(Locale.ROOT)));
     }
 }
