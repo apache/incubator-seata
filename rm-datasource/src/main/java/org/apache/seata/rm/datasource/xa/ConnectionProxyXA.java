@@ -46,6 +46,7 @@ import static org.apache.seata.common.ConfigurationKeys.XA_BRANCH_EXECUTION_TIME
 public class ConnectionProxyXA extends AbstractConnectionProxyXA implements Holdable {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(ConnectionProxyXA.class);
+    private static final String OCEANBASE_ORACLE_XA_RESOURCE_CLASS = "com.oceanbase.jdbc.OceanBaseXaResource";
 
     private static final int BRANCH_EXECUTION_TIMEOUT = ConfigurationFactory.getInstance()
             .getInt(XA_BRANCH_EXECUTION_TIMEOUT, DefaultValues.DEFAULT_XA_BRANCH_EXECUTION_TIMEOUT);
@@ -279,7 +280,7 @@ public class ConnectionProxyXA extends AbstractConnectionProxyXA implements Hold
     private void start() throws XAException, SQLException {
         try (ResourceLock ignored = resourceLock.obtain()) {
             // 3. XA Start
-            if (JdbcConstants.ORACLE.equals(resource.getDbType())) {
+            if (usesOracleLooseCoupling()) {
                 xaResource.start(this.xaBranchXid, SeataXAResource.ORATRANSLOOSE);
             } else {
                 xaResource.start(this.xaBranchXid, XAResource.TMNOFLAGS);
@@ -296,6 +297,14 @@ public class ConnectionProxyXA extends AbstractConnectionProxyXA implements Hold
                 throw e;
             }
         }
+    }
+
+    private boolean usesOracleLooseCoupling() {
+        String dbType = resource.getDbType();
+        return JdbcConstants.ORACLE.equals(dbType)
+                || JdbcConstants.OCEANBASE_ORACLE.equals(dbType)
+                || OCEANBASE_ORACLE_XA_RESOURCE_CLASS.equals(
+                        xaResource.getClass().getName());
     }
 
     private synchronized void end(int flags) throws XAException, SQLException {

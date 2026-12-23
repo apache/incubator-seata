@@ -26,6 +26,7 @@ import org.apache.seata.sqlparser.util.JdbcConstants;
 
 import java.sql.Connection;
 import java.sql.DatabaseMetaData;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
@@ -37,6 +38,26 @@ import java.util.Map;
  */
 @LoadLevel(name = JdbcConstants.OCEANBASE)
 public class OceanBaseTableMetaCache extends AbstractTableMetaCache {
+
+    private static final String CURRENT_SCHEMA_SQL = "SELECT SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA') FROM DUAL";
+
+    @Override
+    protected String resolveTableName(Connection connection, String tableName) throws SQLException {
+        if (tableName.indexOf('.') >= 0) {
+            return tableName;
+        }
+        try (PreparedStatement statement = connection.prepareStatement(CURRENT_SCHEMA_SQL);
+                ResultSet resultSet = statement.executeQuery()) {
+            if (!resultSet.next()) {
+                throw new SQLException("OceanBase current schema is unavailable");
+            }
+            String schemaName = resultSet.getString(1);
+            if (StringUtils.isBlank(schemaName)) {
+                throw new SQLException("OceanBase current schema is unavailable");
+            }
+            return schemaName + "." + tableName;
+        }
+    }
 
     @Override
     protected String getCacheKey(Connection connection, String tableName, String resourceId) {
@@ -166,21 +187,14 @@ public class OceanBaseTableMetaCache extends AbstractTableMetaCache {
                 }
             }
             if (!pkcol.isEmpty()) {
-                int matchCols = 0;
                 for (Map.Entry<String, IndexMeta> entry : tm.getAllIndexes().entrySet()) {
                     IndexMeta index = entry.getValue();
-                    if (index.getIndextype().value() == IndexType.UNIQUE.value()) {
-                        for (ColumnMeta col : index.getValues()) {
-                            if (pkcol.contains(col.getColumnName())) {
-                                matchCols++;
-                            }
-                        }
-                        if (matchCols == pkcol.size()) {
-                            index.setIndextype(IndexType.PRIMARY);
-                            break;
-                        } else {
-                            matchCols = 0;
-                        }
+                    boolean matchesPrimaryKey = index.getIndextype() == IndexType.UNIQUE
+                            && index.getValues().size() == pkcol.size()
+                            && index.getValues().stream().allMatch(column -> pkcol.contains(column.getColumnName()));
+                    if (matchesPrimaryKey) {
+                        index.setIndextype(IndexType.PRIMARY);
+                        break;
                     }
                 }
             }

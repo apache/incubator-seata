@@ -40,6 +40,7 @@ import org.apache.seata.sqlparser.SQLType;
 import org.apache.seata.sqlparser.WhereRecognizer;
 import org.apache.seata.sqlparser.struct.TableMeta;
 import org.apache.seata.sqlparser.util.ColumnUtils;
+import org.apache.seata.sqlparser.util.JdbcConstants;
 
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -47,6 +48,7 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.StringJoiner;
@@ -446,7 +448,7 @@ public abstract class BaseTransactionalExecutor<T, S extends Statement> implemen
             return null;
         }
         StringBuilder sb = new StringBuilder();
-        sb.append(rowsIncludingPK.getTableMeta().getTableName());
+        sb.append(getTableNameForLockKey(rowsIncludingPK.getTableMeta()));
         sb.append(":");
         int rowSequence = 0;
         List<Map<String, Field>> pksRows = rowsIncludingPK.pkRows();
@@ -485,6 +487,15 @@ public abstract class BaseTransactionalExecutor<T, S extends Statement> implemen
     protected SQLUndoLog buildUndoItem(TableRecords beforeImage, TableRecords afterImage) {
         SQLType sqlType = sqlRecognizer.getSQLType();
         String tableName = sqlRecognizer.getTableName();
+        if (JdbcConstants.OCEANBASE.equals(getDbType())) {
+            TableMeta tableMeta = afterImage.getTableMeta();
+            if (tableMeta == null) {
+                tableMeta = beforeImage.getTableMeta();
+            }
+            if (tableMeta != null && StringUtils.isNotBlank(tableMeta.getOriginalTableName())) {
+                tableName = tableMeta.getOriginalTableName();
+            }
+        }
 
         SQLUndoLog sqlUndoLog = new SQLUndoLog();
         sqlUndoLog.setSqlType(sqlType);
@@ -492,6 +503,30 @@ public abstract class BaseTransactionalExecutor<T, S extends Statement> implemen
         sqlUndoLog.setBeforeImage(beforeImage);
         sqlUndoLog.setAfterImage(afterImage);
         return sqlUndoLog;
+    }
+
+    private String getTableNameForLockKey(TableMeta tableMeta) {
+        String tableName = tableMeta.getTableName();
+        if (!JdbcConstants.OCEANBASE.equals(getDbType()) || StringUtils.isBlank(tableMeta.getOriginalTableName())) {
+            return tableName;
+        }
+        String[] qualifiedName = tableMeta.getOriginalTableName().split("\\.");
+        if (qualifiedName.length != 2) {
+            return tableName;
+        }
+        return normalizeOceanBaseIdentifier(qualifiedName[0]) + "." + normalizeOceanBaseIdentifier(qualifiedName[1]);
+    }
+
+    private String normalizeOceanBaseIdentifier(String identifier) {
+        String trimmedIdentifier = identifier.trim();
+        if (trimmedIdentifier.length() >= 2
+                && trimmedIdentifier.charAt(0) == '"'
+                && trimmedIdentifier.charAt(trimmedIdentifier.length() - 1) == '"') {
+            return trimmedIdentifier
+                    .substring(1, trimmedIdentifier.length() - 1)
+                    .replace("\"\"", "\"");
+        }
+        return trimmedIdentifier.toUpperCase(Locale.ROOT);
     }
 
     /**

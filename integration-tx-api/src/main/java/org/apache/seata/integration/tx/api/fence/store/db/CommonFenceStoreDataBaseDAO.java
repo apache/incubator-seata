@@ -25,8 +25,6 @@ import org.apache.seata.integration.tx.api.fence.exception.CommonFenceException;
 import org.apache.seata.integration.tx.api.fence.store.CommonFenceDO;
 import org.apache.seata.integration.tx.api.fence.store.CommonFenceStore;
 import org.apache.seata.integration.tx.api.fence.store.db.sql.CommonFenceStoreSqls;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -37,6 +35,7 @@ import java.sql.Timestamp;
 import java.util.Date;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 
 /**
@@ -45,7 +44,8 @@ import java.util.Set;
  */
 public class CommonFenceStoreDataBaseDAO implements CommonFenceStore {
 
-    private static final Logger LOGGER = LoggerFactory.getLogger(CommonFenceStoreDataBaseDAO.class);
+    private static final String OCEANBASE_JDBC_URL_PREFIX = "jdbc:oceanbase:";
+    private static final String OCEANBASE_COMPATIBILITY_MODE_SQL = "SHOW VARIABLES LIKE 'ob_compatibility_mode'";
     /**
      * Common fence log table name
      */
@@ -204,13 +204,32 @@ public class CommonFenceStoreDataBaseDAO implements CommonFenceStore {
         this.logTableName = logTableName;
     }
 
-    private static boolean isOracle(Connection connection) {
-        try {
-            String url = connection.getMetaData().getURL();
-            return url.toLowerCase().contains(":oracle:");
-        } catch (SQLException e) {
-            LOGGER.error("get db type fail", e);
+    private static boolean isOracle(Connection connection) throws SQLException {
+        String url = connection.getMetaData().getURL();
+        if (url == null) {
+            throw new SQLException("JDBC URL is unavailable while detecting database type");
         }
-        return false;
+        String normalizedUrl = url.toLowerCase(Locale.ROOT);
+        if (normalizedUrl.contains(":oracle:")) {
+            return true;
+        }
+        if (!normalizedUrl.startsWith(OCEANBASE_JDBC_URL_PREFIX)) {
+            return false;
+        }
+
+        try (PreparedStatement statement = connection.prepareStatement(OCEANBASE_COMPATIBILITY_MODE_SQL);
+                ResultSet resultSet = statement.executeQuery()) {
+            if (!resultSet.next()) {
+                throw new SQLException("Unable to query OceanBase compatibility mode");
+            }
+            String compatibilityMode = resultSet.getString(2);
+            if ("ORACLE".equalsIgnoreCase(compatibilityMode)) {
+                return true;
+            }
+            if ("MYSQL".equalsIgnoreCase(compatibilityMode)) {
+                return false;
+            }
+            throw new SQLException("Unsupported OceanBase compatibility mode: " + compatibilityMode);
+        }
     }
 }

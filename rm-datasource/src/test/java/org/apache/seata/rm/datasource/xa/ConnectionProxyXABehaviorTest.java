@@ -16,6 +16,8 @@
  */
 package org.apache.seata.rm.datasource.xa;
 
+import com.oceanbase.jdbc.OceanBaseConnection;
+import com.oceanbase.jdbc.OceanBaseXaResource;
 import org.apache.seata.core.exception.TransactionException;
 import org.apache.seata.core.exception.TransactionExceptionCode;
 import org.apache.seata.core.model.BranchStatus;
@@ -23,6 +25,7 @@ import org.apache.seata.core.model.BranchType;
 import org.apache.seata.rm.BaseDataSourceResource;
 import org.apache.seata.rm.DefaultResourceManager;
 import org.apache.seata.rm.datasource.util.SeataXAResource;
+import org.apache.seata.sqlparser.util.JdbcConstants;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
@@ -159,6 +162,35 @@ class ConnectionProxyXABehaviorTest {
             assertDoesNotThrow(() -> proxy.rollback());
             proxy.closeForce();
             verify(original, times(2)).close();
+        }
+    }
+
+    @Test
+    void oceanBaseOracleXaResourceUsesLooseCoupling() throws Exception {
+        when(resource.getDbType()).thenReturn("oceanbase");
+        com.oceanbase.jdbc.OceanBaseXaConnection oceanBaseXaConnection =
+                new com.oceanbase.jdbc.OceanBaseXaConnection(new OceanBaseConnection());
+        OceanBaseXaResource oceanBaseXaResource = (OceanBaseXaResource) oceanBaseXaConnection.getXAResource();
+        ConnectionProxyXA oceanBaseProxy = new ConnectionProxyXA(original, oceanBaseXaConnection, resource, xid);
+        oceanBaseProxy.init();
+
+        try (MockedStatic<DefaultResourceManager> managers = mockStatic(DefaultResourceManager.class)) {
+            managers.when(DefaultResourceManager::get).thenReturn(manager);
+            oceanBaseProxy.setAutoCommit(false);
+            assertEquals(SeataXAResource.ORATRANSLOOSE, oceanBaseXaResource.getStartFlag());
+        }
+    }
+
+    @Test
+    void oceanBaseOracleDbTypeUsesLooseCoupling() throws Exception {
+        when(resource.getDbType()).thenReturn(JdbcConstants.OCEANBASE_ORACLE);
+        try (MockedStatic<DefaultResourceManager> managers = mockStatic(DefaultResourceManager.class)) {
+            managers.when(DefaultResourceManager::get).thenReturn(manager);
+
+            proxy.setAutoCommit(false);
+
+            verify(xa).start(any(), eq(SeataXAResource.ORATRANSLOOSE));
+            proxy.closeForce();
         }
     }
 }

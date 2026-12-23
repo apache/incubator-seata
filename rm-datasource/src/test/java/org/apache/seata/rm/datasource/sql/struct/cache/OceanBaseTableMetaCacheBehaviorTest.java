@@ -26,6 +26,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 
 import java.sql.Connection;
 import java.sql.DatabaseMetaData;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Types;
@@ -99,6 +100,50 @@ class OceanBaseTableMetaCacheBehaviorTest {
     }
 
     @Test
+    void doesNotTreatUniqueIndexContainingExtraColumnsAsPrimaryKey() throws Exception {
+        DatabaseMetaData metadata = mock(DatabaseMetaData.class);
+        ResultSet columns = rows(row("COLUMN_NAME", "ID"), row("COLUMN_NAME", "OTHER"));
+        ResultSet indexes = rows(
+                row("INDEX_NAME", "NORMAL_OTHER", "COLUMN_NAME", "OTHER", "NON_UNIQUE", true),
+                row("INDEX_NAME", "UNIQUE_SUPERSET", "COLUMN_NAME", "ID", "NON_UNIQUE", false),
+                row("INDEX_NAME", "UNIQUE_SUPERSET", "COLUMN_NAME", "OTHER", "NON_UNIQUE", false));
+        ResultSet primary = rows(row("PK_NAME", "SYS_PK", "COLUMN_NAME", "ID"));
+        when(metadata.getColumns(anyString(), anyString(), anyString(), anyString()))
+                .thenReturn(columns);
+        when(metadata.getIndexInfo(isNull(), anyString(), anyString(), eq(false), eq(true)))
+                .thenReturn(indexes);
+        when(metadata.getPrimaryKeys(isNull(), anyString(), anyString())).thenReturn(primary);
+
+        TableMeta result = cache.resultSetMetaToSchema(metadata, "app.orders");
+
+        assertEquals(
+                IndexType.UNIQUE, result.getAllIndexes().get("UNIQUE_SUPERSET").getIndextype());
+        assertEquals(
+                IndexType.NORMAL, result.getAllIndexes().get("NORMAL_OTHER").getIndextype());
+    }
+
+    @Test
+    void doesNotTreatSameSizeUniqueIndexWithDifferentColumnsAsPrimaryKey() throws Exception {
+        DatabaseMetaData metadata = mock(DatabaseMetaData.class);
+        ResultSet columns = rows(row("COLUMN_NAME", "ID"), row("COLUMN_NAME", "TENANT"), row("COLUMN_NAME", "OTHER"));
+        ResultSet indexes = rows(
+                row("INDEX_NAME", "UNIQUE_WRONG", "COLUMN_NAME", "ID", "NON_UNIQUE", false),
+                row("INDEX_NAME", "UNIQUE_WRONG", "COLUMN_NAME", "OTHER", "NON_UNIQUE", false));
+        ResultSet primary =
+                rows(row("PK_NAME", "SYS_PK", "COLUMN_NAME", "ID"), row("PK_NAME", "SYS_PK", "COLUMN_NAME", "TENANT"));
+        when(metadata.getColumns(anyString(), anyString(), anyString(), anyString()))
+                .thenReturn(columns);
+        when(metadata.getIndexInfo(isNull(), anyString(), anyString(), eq(false), eq(true)))
+                .thenReturn(indexes);
+        when(metadata.getPrimaryKeys(isNull(), anyString(), anyString())).thenReturn(primary);
+
+        TableMeta result = cache.resultSetMetaToSchema(metadata, "app.orders");
+
+        assertEquals(
+                IndexType.UNIQUE, result.getAllIndexes().get("UNIQUE_WRONG").getIndextype());
+    }
+
+    @Test
     void duplicateColumnsAndMissingIndexesCloseAllResultSets() throws Exception {
         DatabaseMetaData metadata = mock(DatabaseMetaData.class);
         ResultSet columns = rows(row("COLUMN_NAME", "ID"), row("COLUMN_NAME", "ID"));
@@ -129,6 +174,143 @@ class OceanBaseTableMetaCacheBehaviorTest {
         SQLException failure = new SQLException("metadata unavailable");
         when(connection.getMetaData()).thenThrow(failure);
         assertSame(failure, assertThrows(SQLException.class, () -> cache.fetchSchema(connection, "app.orders")));
+    }
+
+    @Test
+    void isolatesUnqualifiedTableMetadataByCurrentSchema() throws Exception {
+        RecordingOceanBaseTableMetaCache recordingCache = new RecordingOceanBaseTableMetaCache();
+        Connection connection = mock(Connection.class);
+        PreparedStatement firstStatement = mock(PreparedStatement.class);
+        PreparedStatement secondStatement = mock(PreparedStatement.class);
+        ResultSet firstSchema = currentSchema("APP_A");
+        ResultSet secondSchema = currentSchema("APP_B");
+        when(firstStatement.executeQuery()).thenReturn(firstSchema);
+        when(secondStatement.executeQuery()).thenReturn(secondSchema);
+        when(connection.prepareStatement(anyString())).thenReturn(firstStatement, secondStatement);
+        String resourceId = "jdbc:unit:schema-isolation-" + System.nanoTime();
+
+        TableMeta first = recordingCache.getTableMeta(connection, "orders", resourceId);
+        TableMeta second = recordingCache.getTableMeta(connection, "orders", resourceId);
+
+        assertEquals(Collections.singletonList("ID_A"), first.getPrimaryKeyOnlyName());
+        assertEquals(Collections.singletonList("ID_B"), second.getPrimaryKeyOnlyName());
+        assertEquals(Arrays.asList("APP_A.orders", "APP_B.orders"), recordingCache.fetchedTableNames);
+        verify(firstStatement).close();
+        verify(secondStatement).close();
+        verify(firstSchema).close();
+        verify(secondSchema).close();
+    }
+
+    @Test
+    void failsWhenCurrentSchemaCannotBeResolved() throws Exception {
+        Connection connection = mock(Connection.class);
+        PreparedStatement statement = mock(PreparedStatement.class);
+        ResultSet resultSet = mock(ResultSet.class);
+        when(connection.prepareStatement(anyString())).thenReturn(statement);
+        when(statement.executeQuery()).thenReturn(resultSet);
+        when(resultSet.next()).thenReturn(false);
+
+        ShouldNeverHappenException error = assertThrows(
+                ShouldNeverHappenException.class,
+                () -> cache.getTableMeta(connection, "orders", "jdbc:unit:missing-schema-" + System.nanoTime()));
+
+        assertInstanceOf(SQLException.class, error.getCause());
+        verify(statement).close();
+        verify(resultSet).close();
+    }
+
+    @Test
+    void failsWhenCurrentSchemaIsBlank() throws Exception {
+        Connection connection = mock(Connection.class);
+        PreparedStatement statement = mock(PreparedStatement.class);
+        ResultSet resultSet = currentSchema(" ");
+        when(connection.prepareStatement(anyString())).thenReturn(statement);
+        when(statement.executeQuery()).thenReturn(resultSet);
+
+        ShouldNeverHappenException error = assertThrows(
+                ShouldNeverHappenException.class,
+                () -> cache.getTableMeta(connection, "orders", "jdbc:unit:blank-schema-" + System.nanoTime()));
+
+        assertInstanceOf(SQLException.class, error.getCause());
+        verify(statement).close();
+        verify(resultSet).close();
+    }
+
+    @Test
+    void refreshHandlesChangedMetadataDifferentResourcesAndResolutionFailures() {
+        FailingRefreshTableMetaCache failingCache = new FailingRefreshTableMetaCache();
+        Connection connection = mock(Connection.class);
+        String resourceId = "jdbc:unit:refresh-resolution-" + System.nanoTime();
+        failingCache.getTableMeta(connection, "orders", resourceId);
+
+        failingCache.changeMetadata = true;
+        assertDoesNotThrow(() -> failingCache.refresh(connection, resourceId));
+        assertDoesNotThrow(() -> failingCache.refresh(connection, resourceId));
+        assertDoesNotThrow(() -> failingCache.refresh(connection, resourceId + "-other"));
+
+        failingCache.failResolution = true;
+        assertDoesNotThrow(() -> failingCache.refresh(connection, resourceId));
+        assertTrue(failingCache.resolveCalls > 1);
+    }
+
+    private static ResultSet currentSchema(String schema) throws SQLException {
+        ResultSet resultSet = mock(ResultSet.class);
+        when(resultSet.next()).thenReturn(true);
+        when(resultSet.getString(1)).thenReturn(schema);
+        return resultSet;
+    }
+
+    private static class RecordingOceanBaseTableMetaCache extends OceanBaseTableMetaCache {
+        private final List<String> fetchedTableNames = new ArrayList<>();
+
+        @Override
+        protected TableMeta fetchSchema(Connection connection, String tableName) {
+            fetchedTableNames.add(tableName);
+            TableMeta tableMeta = new TableMeta();
+            tableMeta.setTableName(tableName);
+            tableMeta.setOriginalTableName(tableName);
+            String schema = tableName.substring(0, tableName.indexOf('.'));
+            org.apache.seata.sqlparser.struct.ColumnMeta primaryKey =
+                    new org.apache.seata.sqlparser.struct.ColumnMeta();
+            primaryKey.setColumnName("APP_A".equals(schema) ? "ID_A" : "ID_B");
+            tableMeta.getAllColumns().put(primaryKey.getColumnName(), primaryKey);
+            org.apache.seata.sqlparser.struct.IndexMeta primaryIndex =
+                    new org.apache.seata.sqlparser.struct.IndexMeta();
+            primaryIndex.setIndexName("PK_" + schema);
+            primaryIndex.setIndextype(IndexType.PRIMARY);
+            primaryIndex.getValues().add(primaryKey);
+            tableMeta.getAllIndexes().put(primaryIndex.getIndexName(), primaryIndex);
+            return tableMeta;
+        }
+    }
+
+    private static class FailingRefreshTableMetaCache extends AbstractTableMetaCache {
+        private int resolveCalls;
+        private boolean failResolution;
+        private boolean changeMetadata;
+
+        @Override
+        protected String resolveTableName(Connection connection, String tableName) throws SQLException {
+            resolveCalls++;
+            if (failResolution) {
+                throw new SQLException("schema unavailable");
+            }
+            return tableName;
+        }
+
+        @Override
+        protected String getCacheKey(Connection connection, String tableName, String resourceId) {
+            return resourceId + "." + tableName;
+        }
+
+        @Override
+        protected TableMeta fetchSchema(Connection connection, String tableName) {
+            TableMeta tableMeta = new TableMeta();
+            tableMeta.setTableName(tableName);
+            tableMeta.setOriginalTableName(tableName);
+            tableMeta.setCaseSensitive(changeMetadata);
+            return tableMeta;
+        }
     }
 
     private static Map<String, Object> row(Object... values) {
