@@ -113,8 +113,8 @@ public class LuaParser {
             throw new IOException("no lua file: " + fileName);
         }
         StringBuilder luaByFile = new StringBuilder();
-        try (FileInputStream fis = new FileInputStream(luaFile)) {
-            BufferedReader br = new BufferedReader(new InputStreamReader(fis));
+        try (FileInputStream fis = new FileInputStream(luaFile);
+                BufferedReader br = new BufferedReader(new InputStreamReader(fis))) {
             String line;
             while ((line = br.readLine()) != null) {
                 if (line.trim().startsWith(ANNOTATION_LUA)) {
