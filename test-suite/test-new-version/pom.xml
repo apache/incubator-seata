@@ -114,6 +114,12 @@
             <artifactId>seata-saga-spring</artifactId>
             <version>${project.version}</version>
         </dependency>
+        <!-- The recovery tests exercise the engine directly. Include its classes in the aggregate report. -->
+        <dependency>
+            <groupId>${project.groupId}</groupId>
+            <artifactId>seata-saga-engine</artifactId>
+            <version>${project.version}</version>
+        </dependency>
         <dependency>
             <groupId>${project.groupId}</groupId>
             <artifactId>seata-mock-server</artifactId>

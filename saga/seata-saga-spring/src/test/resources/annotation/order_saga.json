@@ -1,0 +1,55 @@
+{
+  "Name": "OrderSaga",
+  "Version": "1",
+  "StartState": "ReserveStock",
+  "States": {
+    "ReserveStock": {
+      "Type": "ServiceTask",
+      "ServiceName": "inventoryService",
+      "ServiceMethod": "reserve",
+      "Input": ["$.[orderId]"],
+      "CompensateState": "ReleaseStock",
+      "Next": "DeductBalance"
+    },
+    "DeductBalance": {
+      "Type": "ServiceTask",
+      "ServiceName": "accountService",
+      "ServiceMethod": "deduct",
+      "Input": ["$.[orderId]"],
+      "Output": {
+        "paid": "$.#root"
+      },
+      "Status": {
+        "#root == true": "SU",
+        "#root == false": "FA"
+      },
+      "Next": "CheckPayment"
+    },
+    "CheckPayment": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Expression": "[paid] == true",
+          "Next": "Success"
+        }
+      ],
+      "Default": "Rollback"
+    },
+    "ReleaseStock": {
+      "Type": "ServiceTask",
+      "ServiceName": "inventoryService",
+      "ServiceMethod": "release",
+      "Input": ["$.[orderId]"]
+    },
+    "Rollback": {
+      "Type": "CompensationTrigger",
+      "Next": "Fail"
+    },
+    "Success": {
+      "Type": "Succeed"
+    },
+    "Fail": {
+      "Type": "Fail"
+    }
+  }
+}

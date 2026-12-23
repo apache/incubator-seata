@@ -19,6 +19,7 @@ package org.apache.seata.saga.engine.store.db;
 import org.apache.seata.common.Constants;
 import org.apache.seata.common.exception.FrameworkErrorCode;
 import org.apache.seata.common.exception.StoreException;
+import org.apache.seata.common.json.JsonUtil;
 import org.apache.seata.common.util.CollectionUtils;
 import org.apache.seata.common.util.StringUtils;
 import org.apache.seata.core.context.RootContext;
@@ -29,14 +30,16 @@ import org.apache.seata.core.model.GlobalStatus;
 import org.apache.seata.saga.engine.StateMachineConfig;
 import org.apache.seata.saga.engine.config.DbStateMachineConfig;
 import org.apache.seata.saga.engine.exception.EngineExecutionException;
+import org.apache.seata.saga.engine.exception.JavaActionFailure;
 import org.apache.seata.saga.engine.impl.DefaultStateMachineConfig;
+import org.apache.seata.saga.engine.pcext.PaymentState;
 import org.apache.seata.saga.engine.pcext.StateInstruction;
 import org.apache.seata.saga.engine.pcext.utils.EngineUtils;
 import org.apache.seata.saga.engine.sequence.SeqGenerator;
 import org.apache.seata.saga.engine.serializer.Serializer;
 import org.apache.seata.saga.engine.serializer.impl.ExceptionSerializer;
 import org.apache.seata.saga.engine.serializer.impl.ParamsSerializer;
-import org.apache.seata.saga.engine.store.StateLogStore;
+import org.apache.seata.saga.engine.store.PaymentLogStore;
 import org.apache.seata.saga.engine.tm.SagaTransactionalTemplate;
 import org.apache.seata.saga.proctrl.ProcessContext;
 import org.apache.seata.saga.statelang.domain.DomainConstants;
@@ -49,11 +52,13 @@ import org.apache.seata.saga.statelang.domain.impl.ServiceTaskStateImpl;
 import org.apache.seata.saga.statelang.domain.impl.StateInstanceImpl;
 import org.apache.seata.saga.statelang.domain.impl.StateMachineInstanceImpl;
 import org.apache.seata.tm.api.GlobalTransaction;
+import org.apache.seata.tm.api.GlobalTransactionRole;
 import org.apache.seata.tm.api.TransactionalExecutor.ExecutionException;
 import org.apache.seata.tm.api.transaction.TransactionInfo;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -67,7 +72,7 @@ import java.util.Map;
  * State machine logs and definitions persist to database and report status to TC (Transaction Coordinator)
  *
  */
-public class DbAndReportTcStateLogStore extends AbstractStore implements StateLogStore {
+public class DbAndReportTcStateLogStore extends AbstractStore implements PaymentLogStore {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(DbAndReportTcStateLogStore.class);
     private static final StateMachineInstanceToStatementForInsert STATE_MACHINE_INSTANCE_TO_STATEMENT_FOR_INSERT =
@@ -125,9 +130,37 @@ public class DbAndReportTcStateLogStore extends AbstractStore implements StateLo
                         machineInstance.getId(),
                         e.getMessage(),
                         e);
+                closeDuplicateTransaction(machineInstance, context, e);
                 this.clearUp(context);
                 throw e;
             }
+        }
+    }
+
+    private void closeDuplicateTransaction(
+            StateMachineInstance instance, ProcessContext context, StoreException error) {
+        if (sagaTransactionalTemplate == null
+                || !isJavaDefinition(instance)
+                || !StringUtils.hasText(instance.getBusinessKey())
+                || StringUtils.hasText(instance.getParentId())) {
+            return;
+        }
+        GlobalTransaction tx = (GlobalTransaction) context.getVariable(DomainConstants.VAR_NAME_GLOBAL_TX);
+        if (tx == null || tx.getGlobalTransactionRole() != GlobalTransactionRole.Launcher) {
+            return;
+        }
+        // An insert can succeed even if its reply is lost. Only a different XID holding
+        // the unique business key proves that our new transaction lost the race.
+        try {
+            StateMachineInstance owner =
+                    getStateMachineInstanceByBusinessKey(instance.getBusinessKey(), instance.getTenantId());
+            if (owner != null
+                    && StringUtils.hasText(owner.getId())
+                    && !owner.getId().equals(instance.getId())) {
+                sagaTransactionalTemplate.rollbackTransaction(tx, error);
+            }
+        } catch (TransactionException | ExecutionException | RuntimeException cleanupError) {
+            error.addSuppressed(cleanupError);
         }
     }
 
@@ -183,7 +216,8 @@ public class DbAndReportTcStateLogStore extends AbstractStore implements StateLo
                 }
 
                 machineInstance.setSerializedEndParams(paramsSerializer.serialize(machineInstance.getEndParams()));
-                machineInstance.setSerializedException(exceptionSerializer.serialize(machineInstance.getException()));
+                machineInstance.setSerializedException(
+                        serializeException(machineInstance, machineInstance.getException(), null));
                 int effect = executeUpdate(
                         stateLogStoreSqls.getRecordStateMachineFinishedSql(dbType),
                         STATE_MACHINE_INSTANCE_TO_STATEMENT_FOR_UPDATE,
@@ -236,7 +270,8 @@ public class DbAndReportTcStateLogStore extends AbstractStore implements StateLo
                 } else if (ExecutionStatus.FA.equals(machineInstance.getStatus())
                         && machineInstance.getCompensationStatus() == null) {
                     globalStatus = GlobalStatus.Finished;
-                } else if (ExecutionStatus.UN.equals(machineInstance.getStatus())
+                } else if ((ExecutionStatus.UN.equals(machineInstance.getStatus())
+                                || ExecutionStatus.WA.equals(machineInstance.getStatus()))
                         && machineInstance.getCompensationStatus() == null) {
                     globalStatus = GlobalStatus.CommitRetrying;
                 } else {
@@ -269,14 +304,28 @@ public class DbAndReportTcStateLogStore extends AbstractStore implements StateLo
         }
     }
 
+    // gmt_updated is the optimistic lock for both TC recovery and callback dispatch. A second
+    // writer holding the same snapshot must lose even when both writes fall in one millisecond.
+    private static long nextVersion(StateMachineInstance instance) {
+        long now = System.currentTimeMillis();
+        return isJavaDefinition(instance)
+                ? Math.max(now, instance.getGmtUpdated().getTime() + 1)
+                : now;
+    }
+
     @Override
     public void recordStateMachineRestarted(StateMachineInstance machineInstance, ProcessContext context) {
 
         if (machineInstance != null) {
             // save to db
-            Date gmtUpdated = new Date();
+            Date gmtUpdated = new Date(nextVersion(machineInstance));
+            // A wake-up leaves WA in the same compare-and-set that claims the continuation.
+            // A crash during a later compensation must not put that payment back on hold.
+            boolean forward = isJavaDefinition(machineInstance) && machineInstance.getStatus() == ExecutionStatus.RU;
             int effect = executeUpdate(
-                    stateLogStoreSqls.getUpdateStateMachineRunningStatusSql(dbType),
+                    forward
+                            ? stateLogStoreSqls.getResumeJavaMachineSql()
+                            : stateLogStoreSqls.getUpdateStateMachineRunningStatusSql(dbType),
                     machineInstance.isRunning(),
                     new Timestamp(gmtUpdated.getTime()),
                     machineInstance.getId(),
@@ -289,6 +338,14 @@ public class DbAndReportTcStateLogStore extends AbstractStore implements StateLo
             }
             machineInstance.setGmtUpdated(gmtUpdated);
         }
+    }
+
+    @Override
+    public boolean isStepStartGuarded(StateMachineInstance machine) {
+        return isJavaDefinition(machine)
+                && (StringUtils.hasText(machine.getBusinessKey())
+                        || machine.getStateMachine().getStates().values().stream()
+                                .anyMatch(PaymentState.class::isInstance));
     }
 
     @Override
@@ -318,7 +375,10 @@ public class DbAndReportTcStateLogStore extends AbstractStore implements StateLo
             }
 
             stateInstance.setSerializedInputParams(paramsSerializer.serialize(stateInstance.getInputParams()));
-            if (!isUpdateMode) {
+            StateMachineInstance machine = stateInstance.getStateMachineInstance();
+            if (!isUpdateMode && isStepStartGuarded(machine)) {
+                startOwnedStep(machine, stateInstance);
+            } else if (!isUpdateMode) {
                 executeUpdate(
                         stateLogStoreSqls.getRecordStateStartedSql(dbType),
                         STATE_INSTANCE_TO_STATEMENT_FOR_INSERT,
@@ -332,6 +392,45 @@ public class DbAndReportTcStateLogStore extends AbstractStore implements StateLo
                         stateInstance.getMachineInstanceId(),
                         stateInstance.getId());
             }
+        }
+    }
+
+    /**
+     * A worker can stall before recording a debit, while another worker takes over from
+     * the preceding step. Fence both stale starts and stale recovery snapshots by committing
+     * the version change and the new step together. No connection is held during a service call.
+     */
+    private void startOwnedStep(StateMachineInstance machine, StateInstance step) {
+        Date version = new Date(machine.getGmtUpdated().getTime() + 1);
+        try (Connection connection = dataSource.getConnection()) {
+            boolean autoCommit = connection.getAutoCommit();
+            connection.setAutoCommit(false);
+            try (PreparedStatement claim = connection.prepareStatement(
+                            stateLogStoreSqls.getUpdateStateMachineRunningStatusSql(dbType));
+                    PreparedStatement insert =
+                            connection.prepareStatement(stateLogStoreSqls.getRecordStateStartedSql(dbType))) {
+                claim.setBoolean(1, true);
+                claim.setTimestamp(2, new Timestamp(version.getTime()));
+                claim.setString(3, machine.getId());
+                claim.setTimestamp(4, new Timestamp(machine.getGmtUpdated().getTime()));
+                if (claim.executeUpdate() != 1) {
+                    throw new EngineExecutionException(
+                            "Lost ownership before starting " + step.getName(), FrameworkErrorCode.OperationDenied);
+                }
+                STATE_INSTANCE_TO_STATEMENT_FOR_INSERT.toStatement(step, insert);
+                if (insert.executeUpdate() != 1) {
+                    throw new StoreException("Cannot start Java Saga step " + step.getName());
+                }
+                connection.commit();
+                machine.setGmtUpdated(version);
+            } catch (SQLException | RuntimeException ex) {
+                connection.rollback();
+                throw ex;
+            } finally {
+                connection.setAutoCommit(autoCommit);
+            }
+        } catch (SQLException ex) {
+            throw new StoreException(ex);
         }
     }
 
@@ -521,15 +620,58 @@ public class DbAndReportTcStateLogStore extends AbstractStore implements StateLo
     }
 
     @Override
+    public boolean confirmPayment(StateInstance attempt, boolean paid) {
+        StateMachineInstance instance = attempt.getStateMachineInstance();
+        if (!isJavaDefinition(instance)
+                || !(instance.getStateMachine().getState(attempt.getName()) instanceof PaymentState)
+                || (attempt.getStatus() != ExecutionStatus.WA
+                        && attempt.getStatus() != ExecutionStatus.UN
+                        && attempt.getStatus() != ExecutionStatus.RU)) {
+            throw new IllegalArgumentException("No pending payment for " + attempt.getId());
+        }
+        Timestamp now = new Timestamp(System.currentTimeMillis());
+        String output = useDataOnlyOutput(attempt)
+                ? JsonUtil.toJSONString(paid, true, false)
+                : paramsSerializer.serialize(paid);
+        return executeUpdate(
+                        stateLogStoreSqls.getConfirmPaymentSql(),
+                        now,
+                        (paid ? ExecutionStatus.SU : ExecutionStatus.FA).name(),
+                        output,
+                        now,
+                        instance.getId(),
+                        attempt.getId(),
+                        attempt.getName(),
+                        attempt.getStatus().name(),
+                        instance.getId(),
+                        instance.getMachineId(),
+                        new Timestamp(instance.getGmtUpdated().getTime()))
+                == 1;
+    }
+
+    @Override
     public void recordStateFinished(StateInstance stateInstance, ProcessContext context) {
         if (stateInstance != null) {
 
-            stateInstance.setSerializedOutputParams(paramsSerializer.serialize(stateInstance.getOutputParams()));
-            stateInstance.setSerializedException(exceptionSerializer.serialize(stateInstance.getException()));
-            executeUpdate(
-                    stateLogStoreSqls.getRecordStateFinishedSql(dbType),
-                    STATE_INSTANCE_TO_STATEMENT_FOR_UPDATE,
-                    stateInstance);
+            Object output = stateInstance.getOutputParams();
+            stateInstance.setSerializedOutputParams(
+                    output != null && useDataOnlyOutput(stateInstance)
+                            ? JsonUtil.toJSONString(output, true, false)
+                            : paramsSerializer.serialize(output));
+            stateInstance.setSerializedException(
+                    serializeException(stateInstance.getStateMachineInstance(), stateInstance.getException(), context));
+            StateMachineInstance instance = stateInstance.getStateMachineInstance();
+            boolean payment = isJavaDefinition(instance)
+                    && instance.getStateMachine().getState(stateInstance.getName()) instanceof PaymentState;
+            // An expired worker might still return after reconciliation. Only the first
+            // transition out of RU owns the result and the right to select a branch.
+            String sql = stateLogStoreSqls.getRecordStateFinishedSql(dbType);
+            int rows = executeUpdate(
+                    payment ? sql + " AND status = 'RU'" : sql, STATE_INSTANCE_TO_STATEMENT_FOR_UPDATE, stateInstance);
+            if (payment && rows != 1) {
+                throw new EngineExecutionException(
+                        "Payment was already resolved: " + stateInstance.getId(), FrameworkErrorCode.OperationDenied);
+            }
 
             // A switch to skip branch report on branch success, in order to optimize performance
             StateMachineConfig stateMachineConfig =
@@ -765,7 +907,10 @@ public class DbAndReportTcStateLogStore extends AbstractStore implements StateLo
             }
             String outputParams = (String) stateInstance.getSerializedOutputParams();
             if (StringUtils.hasLength(outputParams)) {
-                stateInstance.setOutputParams(paramsSerializer.deserialize(outputParams));
+                stateInstance.setOutputParams(
+                        useDataOnlyOutput(stateInstance)
+                                ? JsonUtil.parseObject(outputParams, Object.class, true)
+                                : paramsSerializer.deserialize(outputParams));
             }
             byte[] serializedException = (byte[]) stateInstance.getSerializedException();
             if (serializedException != null) {
@@ -869,6 +1014,36 @@ public class DbAndReportTcStateLogStore extends AbstractStore implements StateLo
         resultMap.put(key, newState);
     }
 
+    // A step log can be read before the application has registered its Java definitions.
+    // Store business data without class metadata and honor custom serializers.
+    private boolean useDataOnlyOutput(StateInstance instance) {
+        return DomainConstants.SERVICE_TYPE_JAVA_ACTION.equals(instance.getServiceType())
+                && paramsSerializer.getClass() == ParamsSerializer.class;
+    }
+
+    private static boolean isJavaDefinition(StateMachineInstance instance) {
+        return instance != null
+                && instance.getStateMachine() != null
+                && DomainConstants.STATE_MACHINE_TYPE_JAVA.equals(
+                        instance.getStateMachine().getType());
+    }
+
+    private byte[] serializeException(StateMachineInstance instance, Exception failure, ProcessContext context) {
+        if (failure != null
+                && isJavaDefinition(instance)
+                && exceptionSerializer.getClass() == ExceptionSerializer.class) {
+            if (context != null) {
+                String route = (String) context.getVariable(DomainConstants.VAR_NAME_CURRENT_EXCEPTION_ROUTE);
+                return exceptionSerializer.serialize(new JavaActionFailure(failure, route));
+            }
+            // An application exception (or one of its fields) may not be safe to deserialize on restart.
+            Exception summary = new Exception(failure.getClass().getName() + ": " + failure.getMessage());
+            summary.setStackTrace(failure.getStackTrace());
+            return exceptionSerializer.serialize(summary);
+        }
+        return exceptionSerializer.serialize(failure);
+    }
+
     public void setExceptionSerializer(Serializer<Exception, byte[]> exceptionSerializer) {
         this.exceptionSerializer = exceptionSerializer;
     }
@@ -945,7 +1120,7 @@ public class DbAndReportTcStateLogStore extends AbstractStore implements StateLo
                             ? stateMachineInstance.getCompensationStatus().name()
                             : null);
             statement.setBoolean(6, stateMachineInstance.isRunning());
-            statement.setTimestamp(7, new Timestamp(System.currentTimeMillis()));
+            statement.setTimestamp(7, new Timestamp(nextVersion(stateMachineInstance)));
             statement.setString(8, stateMachineInstance.getId());
             statement.setTimestamp(
                     9, new Timestamp(stateMachineInstance.getGmtUpdated().getTime()));

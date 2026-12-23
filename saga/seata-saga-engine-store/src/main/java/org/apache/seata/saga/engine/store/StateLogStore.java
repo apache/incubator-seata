@@ -111,6 +111,14 @@ public interface StateLogStore {
     List<StateInstance> queryStateInstanceListByMachineInstanceId(String stateMachineInstanceId);
 
     /**
+     * Can recovery claim an expired instance before its first step? This requires the
+     * store to reject stale workers atomically when inserting a new step before invocation.
+     */
+    default boolean isStepStartGuarded(StateMachineInstance instance) {
+        return false;
+    }
+
+    /**
      * clear the LocalThread
      */
     void clearUp(ProcessContext context);

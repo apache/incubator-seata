@@ -121,10 +121,39 @@ public class StateMachineRepositoryImpl implements StateMachineRepository {
     }
 
     @Override
-    public StateMachine registerStateMachine(StateMachine stateMachine) {
+    public void registerLocalStateMachine(StateMachine stateMachine) {
+        String key = stateMachine.getName() + "_" + stateMachine.getTenantId();
+        String id = stateMachine.getId();
+        if (StringUtils.isBlank(id)) {
+            throw new IllegalArgumentException("A local state machine must have a stable ID");
+        }
+        try (ResourceLock ignored = itemLock.obtain()) {
+            if (getStateMachine(stateMachine.getName(), stateMachine.getTenantId()) != null
+                    || getStateMachineById(id) != null) {
+                throw new IllegalStateException("State machine already registered: " + stateMachine.getName());
+            }
+            Item item = new Item(stateMachine);
+            item.local = true;
+            stateMachineMapById.put(id, item);
+            stateMachineMapByNameAndTenant.put(key, item);
+        }
+    }
 
+    @Override
+    public StateMachine registerStateMachine(StateMachine stateMachine) {
+        try (ResourceLock ignored = itemLock.obtain()) {
+            return registerStoredDefinition(stateMachine);
+        }
+    }
+
+    private StateMachine registerStoredDefinition(StateMachine stateMachine) {
         String stateMachineName = stateMachine.getName();
         String tenantId = stateMachine.getTenantId();
+        Item named = stateMachineMapByNameAndTenant.get(stateMachineName + "_" + tenantId);
+        Item identified = stateMachine.getId() == null ? null : stateMachineMapById.get(stateMachine.getId());
+        if ((named != null && named.local) || (identified != null && identified.local)) {
+            throw new IllegalStateException("Cannot replace a local state machine: " + stateMachineName);
+        }
 
         if (stateLangStore != null) {
             StateMachine oldStateMachine = stateLangStore.getLastVersionStateMachine(stateMachineName, tenantId);
@@ -235,6 +264,7 @@ public class StateMachineRepositoryImpl implements StateMachineRepository {
     private static class Item {
 
         private StateMachine value;
+        private boolean local;
 
         private Item() {}
 

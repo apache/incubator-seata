@@ -83,6 +83,23 @@ public class CompensationTriggerStateHandler implements StateHandler {
             stateMachineInstance.setCompensationStatus(ExecutionStatus.RU);
             context.setVariable(DomainConstants.VAR_NAME_CURRENT_COMPEN_TRIGGER_STATE, instruction.getState(context));
         } else {
+            // An explicit Java rollback ends the forward path even when there is nothing to undo.
+            // A recovery request uses a temporary trigger without a failure destination.
+            if (DomainConstants.STATE_MACHINE_TYPE_JAVA.equals(
+                    stateMachineInstance.getStateMachine().getType())) {
+                if (instruction.getState(context).getNext() != null) {
+                    context.setVariable(DomainConstants.VAR_NAME_FAIL_END_STATE_FLAG, true);
+                } else if (stateInstanceList.stream()
+                        .anyMatch(step ->
+                                !step.isForCompensation() && step.getCompensationStatus() == ExecutionStatus.SU)) {
+                    // All eligible steps were already undone. A crash may have lost only
+                    // the machine update. Do not report the old forward success to TC.
+                    stateMachineInstance.setCompensationStatus(ExecutionStatus.SU);
+                    if (stateMachineInstance.getStatus() == ExecutionStatus.RU) {
+                        stateMachineInstance.setStatus(ExecutionStatus.UN);
+                    }
+                }
+            }
             EngineUtils.endStateMachine(context);
         }
     }
