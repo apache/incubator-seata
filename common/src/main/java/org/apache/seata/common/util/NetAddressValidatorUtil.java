@@ -34,6 +34,17 @@ public class NetAddressValidatorUtil {
 
     private static final int SEVEN = 7;
 
+    /**
+     * "::" replaces at least one 16-bit group, so a compressed address has at most 7 explicit groups.
+     */
+    private static final int MAX_COMPRESSED_HEX_GROUPS = 7;
+
+    /**
+     * The trailing IPv4 part of a mixed address takes two groups, which leaves at most 5 explicit
+     * groups in a compressed IPv6 part.
+     */
+    private static final int MAX_COMPRESSED_MIXED_HEX_GROUPS = 5;
+
     private static final Pattern IPV4_PATTERN = Pattern.compile(
             "^" + "(25[0-5]|2[0-4]\\d|[0-1]?\\d?\\d)" + "(\\.(25[0-5]|2[0-4]\\d|[0-1]?\\d?\\d)){3}" + "$");
 
@@ -84,7 +95,8 @@ public class NetAddressValidatorUtil {
      * @return true if <code>input</code> is in correct IPv6 (hex-compressed) notation.
      */
     public static boolean isIPv6HexCompressedAddress(final String input) {
-        return IPV6_HEX_COMPRESSED_PATTERN.matcher(input).matches();
+        return IPV6_HEX_COMPRESSED_PATTERN.matcher(input).matches()
+                && countHexGroups(input) <= MAX_COMPRESSED_HEX_GROUPS;
     }
 
     /**
@@ -111,7 +123,8 @@ public class NetAddressValidatorUtil {
         boolean ipV6UncompressedDetected =
                 IPV6_MIXED_UNCOMPRESSED_REGEX.matcher(ipV6Part).matches();
         boolean ipV6CompressedDetected =
-                IPV6_MIXED_COMPRESSED_REGEX.matcher(ipV6Part).matches();
+                IPV6_MIXED_COMPRESSED_REGEX.matcher(ipV6Part).matches()
+                        && countHexGroups(ipV6Part) <= MAX_COMPRESSED_MIXED_HEX_GROUPS;
         return ipv4PartValid && (ipV6UncompressedDetected || ipV6CompressedDetected);
     }
 
@@ -145,5 +158,15 @@ public class NetAddressValidatorUtil {
             return isIPv6StdAddress(ipPart) || isIPv6HexCompressedAddress(ipPart);
         }
         return false;
+    }
+
+    private static int countHexGroups(String input) {
+        int count = 0;
+        for (String group : input.split(":")) {
+            if (!group.isEmpty()) {
+                count++;
+            }
+        }
+        return count;
     }
 }
