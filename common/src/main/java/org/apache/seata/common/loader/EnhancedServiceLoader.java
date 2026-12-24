@@ -194,6 +194,21 @@ public class EnhancedServiceLoader {
     }
 
     /**
+     * Construct a new instance of each provider for a caller that owns their lifecycle.
+     * Provider discovery and ordering are the same as for {@link #loadAll(Class, Class[], Object[])}.
+     * This does not read or replace any cached singleton instances.
+     *
+     * @param <S> the service type
+     * @param service the service
+     * @param argsType constructor parameter types
+     * @param args constructor arguments
+     * @return the newly constructed providers
+     */
+    public static <S> List<S> loadAllNewInstances(Class<S> service, Class<?>[] argsType, Object[] args) {
+        return InnerEnhancedServiceLoader.getServiceLoader(service).loadAll(argsType, args, findClassLoader(), false);
+    }
+
+    /**
      * Unload all.
      */
     public static void unloadAll() {
@@ -405,16 +420,19 @@ public class EnhancedServiceLoader {
          * @param args     the args
          * @return list list
          */
-        private List<S> loadAll(Class<?>[] argsType, Object[] args, ClassLoader loader, boolean includeCompatible) {
+        private List<S> loadAll(Class<?>[] argsType, Object[] args, ClassLoader loader, boolean reuseSingletons) {
             List<S> allInstances = new ArrayList<>();
-            List<Class<S>> allClazzs = getAllExtensionClass(loader, includeCompatible);
+            List<Class<S>> allClazzs = getAllExtensionClass(loader, true);
             if (CollectionUtils.isEmpty(allClazzs)) {
                 return allInstances;
             }
             try {
                 for (Class<S> clazz : allClazzs) {
                     ExtensionDefinition<S> definition = classToDefinitionMap.get(clazz);
-                    allInstances.add(getExtensionInstance(definition, loader, argsType, args));
+                    allInstances.add(
+                            reuseSingletons
+                                    ? getExtensionInstance(definition, loader, argsType, args)
+                                    : createNewExtension(definition, loader, argsType, args));
                 }
             } catch (Throwable t) {
                 throw new EnhancedServiceNotFoundException(t);

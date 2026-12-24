@@ -49,23 +49,33 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.mockito.MockedStatic;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.net.InetSocketAddress;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -116,6 +126,39 @@ public class ServerOnRequestProcessorTest {
             processor.destroy();
         } catch (Exception e) {
             // Ignore cleanup errors
+        }
+    }
+
+    @Test
+    void shutdownWaitsForLegacyParallelSubrequestAndSendsLastBatch() throws Exception {
+        CountDownLatch handling = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        ExecutorService closer = Executors.newSingleThreadExecutor();
+        try (MockedStatic<NettyServerConfig> config = mockStatic(NettyServerConfig.class)) {
+            config.when(NettyServerConfig::isEnableTcServerBatchSendResponse).thenReturn(true);
+            processor.destroy();
+            processor = new ServerOnRequestProcessor(remotingServer, transactionMessageHandler);
+            GlobalBeginRequest begin = new GlobalBeginRequest();
+            when(transactionMessageHandler.onRequest(eq(begin), any())).thenAnswer(invocation -> {
+                handling.countDown();
+                assertTrue(release.await(10, TimeUnit.SECONDS));
+                return new GlobalBeginResponse();
+            });
+            MergedWarpMessage merged = new MergedWarpMessage();
+            merged.msgs = Collections.singletonList(begin);
+            merged.msgIds = Collections.singletonList(1);
+            RpcMessage frame = new RpcMessage();
+            frame.setBody(merged);
+            processor.process(ctx, frame);
+            assertTrue(handling.await(10, TimeUnit.SECONDS));
+            Future<?> shutdown = closer.submit(processor::destroy);
+            assertThrows(TimeoutException.class, () -> shutdown.get(150, TimeUnit.MILLISECONDS));
+            release.countDown();
+            shutdown.get(10, TimeUnit.SECONDS);
+            verify(remotingServer).sendAsyncResponse(any(RpcMessage.class), eq(channel), any(BatchResultMessage.class));
+        } finally {
+            release.countDown();
+            closer.shutdownNow();
         }
     }
 

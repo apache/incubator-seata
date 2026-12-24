@@ -123,6 +123,24 @@ public class EnhancedServiceLoaderTest {
     }
 
     @Test
+    public void callerOwnedProvidersDoNotShareOrReplaceCachedSingletons() {
+        List<Hello> cached = EnhancedServiceLoader.loadAll(Hello.class);
+        List<Hello> first = EnhancedServiceLoader.loadAllNewInstances(Hello.class, null, null);
+        List<Hello> second = EnhancedServiceLoader.loadAllNewInstances(Hello.class, null, null);
+        assertThat(first).hasSameSizeAs(cached);
+        assertThat(second).hasSameSizeAs(cached);
+        for (int i = 0; i < cached.size(); i++) {
+            assertThat(first.get(i))
+                    .isExactlyInstanceOf(cached.get(i).getClass())
+                    .isNotSameAs(cached.get(i));
+            assertThat(second.get(i))
+                    .isExactlyInstanceOf(first.get(i).getClass())
+                    .isNotSameAs(first.get(i));
+        }
+        assertThat(EnhancedServiceLoader.load(Hello.class, "ChineseHello")).isSameAs(cached.get(0));
+    }
+
+    @Test
     public void getSingletonExtensionInstance() {
         Hello hello1 = EnhancedServiceLoader.load(Hello.class, "ChineseHello");
         Hello hello2 = EnhancedServiceLoader.load(Hello.class, "ChineseHello");
