@@ -23,6 +23,10 @@ import org.springframework.http.server.observation.DefaultServerRequestObservati
 import org.springframework.http.server.observation.ServerRequestObservationContext;
 import org.springframework.stereotype.Component;
 
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+
 /**
  * Custom tags contributor for HTTP server request metrics.
  * Adds Seata business dimensions (namespace, cluster, vgroup) to
@@ -36,29 +40,47 @@ public class NamingServerTagsContributor extends DefaultServerRequestObservation
     private static final String TAG_CLUSTER = "cluster";
     private static final String TAG_VGROUP = "vgroup";
     private static final String UNKNOWN = "unknown";
+    private static final int MAX_TAG_LENGTH = 256;
+    private static final int MAX_TAG_COMBINATIONS = 1024;
+    private static final KeyValues OTHER_TAGS = tags("__other__", "__other__", "__other__");
+
+    private final Set<List<String>> observed = new HashSet<>();
 
     @Override
     public KeyValues getLowCardinalityKeyValues(ServerRequestObservationContext context) {
-        KeyValues keyValues = super.getLowCardinalityKeyValues(context);
+        String namespace = parameter(context, TAG_NAMESPACE, null);
+        String cluster = parameter(context, TAG_CLUSTER, "clusterName");
+        String vgroup = parameter(context, TAG_VGROUP, "group");
+        return super.getLowCardinalityKeyValues(context).and(businessTags(namespace, cluster, vgroup));
+    }
 
-        // Add namespace tag
-        String namespace = context.getCarrier().getParameter(TAG_NAMESPACE);
-        keyValues = keyValues.and(KeyValue.of(TAG_NAMESPACE, namespace != null ? namespace : UNKNOWN));
-
-        // Add cluster tag
-        String cluster = context.getCarrier().getParameter(TAG_CLUSTER);
-        if (cluster == null) {
-            cluster = context.getCarrier().getParameter("clusterName");
+    private static String parameter(ServerRequestObservationContext context, String name, String alias) {
+        String value = context.getCarrier().getParameter(name);
+        if (value == null && alias != null) {
+            value = context.getCarrier().getParameter(alias);
         }
-        keyValues = keyValues.and(KeyValue.of(TAG_CLUSTER, cluster != null ? cluster : UNKNOWN));
+        return value == null ? UNKNOWN : value;
+    }
 
-        // Add vgroup tag
-        String vgroup = context.getCarrier().getParameter(TAG_VGROUP);
-        if (vgroup == null) {
-            vgroup = context.getCarrier().getParameter("group");
+    private synchronized KeyValues businessTags(String namespace, String cluster, String vgroup) {
+        if (namespace.length() > MAX_TAG_LENGTH
+                || cluster.length() > MAX_TAG_LENGTH
+                || vgroup.length() > MAX_TAG_LENGTH) {
+            return OTHER_TAGS;
         }
-        keyValues = keyValues.and(KeyValue.of(TAG_VGROUP, vgroup != null ? vgroup : UNKNOWN));
+        List<String> combination = List.of(namespace, cluster, vgroup);
+        if (observed.size() < MAX_TAG_COMBINATIONS) {
+            observed.add(combination);
+        } else if (!observed.contains(combination)) {
+            return OTHER_TAGS;
+        }
+        return tags(namespace, cluster, vgroup);
+    }
 
-        return keyValues;
+    private static KeyValues tags(String namespace, String cluster, String vgroup) {
+        return KeyValues.of(
+                KeyValue.of(TAG_NAMESPACE, namespace),
+                KeyValue.of(TAG_CLUSTER, cluster),
+                KeyValue.of(TAG_VGROUP, vgroup));
     }
 }

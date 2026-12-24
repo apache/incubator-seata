@@ -18,8 +18,8 @@
 org.springframework.boot.autoconfigure.EnableAutoConfiguration=\
 org.apache.seata.spring.boot.autoconfigure.SeataCoreAutoConfiguration
 
-# Environment Post Processors
-org.springframework.boot.env.EnvironmentPostProcessor=\
+# Environment prepared listener
+org.springframework.context.ApplicationListener=\
 org.apache.seata.spring.boot.autoconfigure.SeataCoreEnvironmentPostProcessor
 
 org.springframework.context.ApplicationContextInitializer=\

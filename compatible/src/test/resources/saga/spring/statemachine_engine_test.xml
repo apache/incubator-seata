@@ -28,6 +28,7 @@
 	<bean id="defaultStateMachineConfig" class="io.seata.saga.engine.impl.DefaultStateMachineConfig">
 		<property name="resources" value="saga/statelang/*.json"/>
 		<property name="enableAsync" value="true"/>
+		<property name="enableScriptTask" value="true"/>
 		<property name="threadPoolExecutor" ref="threadExecutor" />
 	</bean>
 	<bean id="threadExecutor"
