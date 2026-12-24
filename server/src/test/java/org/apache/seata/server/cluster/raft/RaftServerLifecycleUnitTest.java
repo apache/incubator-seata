@@ -79,8 +79,9 @@ class RaftServerLifecycleUnitTest extends BaseSpringBootTest {
             RaftServer server = new RaftServer(
                     directory.toString(), "group", new PeerId("127.0.0.1", 9091), options, mock(RpcServer.class));
             server.start();
-            assertTrue(options.getLogUri().endsWith("group/log"));
-            assertTrue(options.getSnapshotUri().endsWith("group/snapshot"));
+            assertEquals(directory.resolve("group").resolve("log"), java.nio.file.Paths.get(options.getLogUri()));
+            assertEquals(
+                    directory.resolve("group").resolve("snapshot"), java.nio.file.Paths.get(options.getSnapshotUri()));
             assertSame(node, server.getNode());
             assertEquals("true", System.getProperty("bolt.server.ssl.clientAuth"));
             assertEquals("fixture", System.getProperty("bolt.client.ssl.keystore"));
