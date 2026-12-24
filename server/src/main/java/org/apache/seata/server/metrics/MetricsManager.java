@@ -17,11 +17,13 @@
 package org.apache.seata.server.metrics;
 
 import org.apache.seata.common.loader.EnhancedServiceLoader;
+import org.apache.seata.config.Configuration;
 import org.apache.seata.config.ConfigurationFactory;
 import org.apache.seata.core.constants.ConfigurationKeys;
 import org.apache.seata.core.rpc.Disposable;
 import org.apache.seata.metrics.exporter.Exporter;
 import org.apache.seata.metrics.exporter.ExporterFactory;
+import org.apache.seata.metrics.exporter.prometheus.PrometheusExporter;
 import org.apache.seata.metrics.registry.Registry;
 import org.apache.seata.metrics.registry.RegistryFactory;
 import org.apache.seata.server.event.EventBusManager;
@@ -32,6 +34,9 @@ import java.util.LinkedHashSet;
 import java.util.Set;
 
 import static org.apache.seata.common.DefaultValues.DEFAULT_METRICS_ENABLED;
+import static org.apache.seata.common.DefaultValues.DEFAULT_PROMETHEUS_PORT;
+import static org.apache.seata.core.constants.ConfigurationKeys.METRICS_EXPORTER_PROMETHEUS_PORT;
+import static org.apache.seata.core.constants.ConfigurationKeys.METRICS_PREFIX;
 
 /**
  * Manages the transaction coordinator's metrics resources.
@@ -49,6 +54,7 @@ public class MetricsManager implements Disposable {
     }
 
     private volatile Registry registry;
+    private volatile boolean prometheusOnTcPort;
     private final Set<Exporter> exporters = new LinkedHashSet<>();
     private MetricsSubscriber subscriber;
 
@@ -56,13 +62,20 @@ public class MetricsManager implements Disposable {
         return registry;
     }
 
+    public Registry getSharedPrometheusRegistry() {
+        // An in-flight scrape must keep the registry whose endpoint it observed.
+        Registry current = registry;
+        return prometheusOnTcPort && current == registry ? current : null;
+    }
+
     public void init() {
         if (subscriber != null) {
             return;
         }
-        boolean enabled = ConfigurationFactory.getInstance()
-                .getBoolean(
-                        ConfigurationKeys.METRICS_PREFIX + ConfigurationKeys.METRICS_ENABLED, DEFAULT_METRICS_ENABLED);
+        prometheusOnTcPort = false;
+        Configuration config = ConfigurationFactory.getInstance();
+        boolean enabled =
+                config.getBoolean(METRICS_PREFIX + ConfigurationKeys.METRICS_ENABLED, DEFAULT_METRICS_ENABLED);
         if (!enabled) {
             return;
         }
@@ -76,6 +89,12 @@ public class MetricsManager implements Disposable {
                 exporters.forEach(exporter -> exporter.setRegistry(registry));
                 subscriber = new MetricsSubscriber(registry);
                 EventBusManager.get().register(subscriber);
+                // An SPI instance can survive a restart with different port settings.
+                if (config.getInt(METRICS_PREFIX + METRICS_EXPORTER_PROMETHEUS_PORT, DEFAULT_PROMETHEUS_PORT) == -1) {
+                    prometheusOnTcPort = exporters.stream()
+                            .anyMatch(exporter -> exporter instanceof PrometheusExporter
+                                    && ((PrometheusExporter) exporter).usesTcPort());
+                }
             }
         } catch (RuntimeException | Error failure) {
             try {
@@ -89,6 +108,7 @@ public class MetricsManager implements Disposable {
 
     @Override
     public void destroy() {
+        prometheusOnTcPort = false;
         if (subscriber != null) {
             subscriber.deactivate();
             try {
