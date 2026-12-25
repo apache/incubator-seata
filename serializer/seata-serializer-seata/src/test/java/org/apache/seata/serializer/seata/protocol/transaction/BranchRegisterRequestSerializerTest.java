@@ -39,6 +39,20 @@ public class BranchRegisterRequestSerializerTest {
      * Test codec.
      */
     @Test
+    public void roundTripsAbsentOptionalFields() {
+        BranchRegisterRequest request = new BranchRegisterRequest();
+        request.setBranchType(BranchType.AT);
+
+        BranchRegisterRequest decoded = seataSerializer.deserialize(seataSerializer.serialize(request));
+
+        assertThat(decoded.getBranchType()).isEqualTo(BranchType.AT);
+        assertThat(decoded.getXid()).isNull();
+        assertThat(decoded.getResourceId()).isNull();
+        assertThat(decoded.getLockKey()).isNull();
+        assertThat(decoded.getApplicationData()).isNull();
+    }
+
+    @Test
     public void test_codec() {
         BranchRegisterRequest branchRegisterRequest = new BranchRegisterRequest();
         branchRegisterRequest.setBranchType(BranchType.AT);

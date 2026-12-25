@@ -16,6 +16,7 @@
  */
 package org.apache.seata.common.util;
 
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -26,10 +27,20 @@ import java.nio.CharBuffer;
 import java.nio.InvalidMarkException;
 import java.util.stream.Stream;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 public class BufferUtilsTest {
+
+    @Test
+    public void readBytesRespectsRemainingFieldLength() {
+        ByteBuffer buffer = ByteBuffer.wrap(new byte[] {1, 2, 3});
+        buffer.get();
+        assertThrows(IllegalArgumentException.class, () -> BufferUtils.readBytes(buffer, 3));
+        assertThrows(IllegalArgumentException.class, () -> BufferUtils.readBytes(buffer, -1));
+        assertArrayEquals(new byte[] {2, 3}, BufferUtils.readBytes(buffer, 2));
+    }
 
     static Stream<Arguments> buffers() {
         return Stream.of(
