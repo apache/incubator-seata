@@ -30,6 +30,7 @@ import java.sql.Connection;
 import java.sql.DatabaseMetaData;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.util.Locale;
 
 /**
  * The type Table meta cache.
@@ -50,7 +51,7 @@ public class PostgresqlTableMetaCache extends AbstractTableMetaCache {
             cacheKey.append(tableName.replace("\"", ""));
         } else {
             // postgres default store in lower case
-            cacheKey.append(tableName.toLowerCase());
+            cacheKey.append(tableName.toLowerCase(Locale.ROOT));
         }
 
         return cacheKey.toString();
@@ -96,7 +97,7 @@ public class PostgresqlTableMetaCache extends AbstractTableMetaCache {
             if (schemaName.startsWith("\"") && schemaName.endsWith("\"")) {
                 schemaName = schemaName.replaceAll("(^\")|(\"$)", "");
             } else {
-                schemaName = schemaName.toLowerCase();
+                schemaName = schemaName.toLowerCase(Locale.ROOT);
             }
         } else {
             schemaName = connection.getSchema();
@@ -105,7 +106,7 @@ public class PostgresqlTableMetaCache extends AbstractTableMetaCache {
         if (tableName.startsWith("\"") && tableName.endsWith("\"")) {
             tableName = tableName.replaceAll("(^\")|(\"$)", "");
         } else {
-            tableName = tableName.toLowerCase();
+            tableName = tableName.toLowerCase(Locale.ROOT);
         }
         tm.setCaseSensitive(StringUtils.hasUpperCase(tableName));
 
