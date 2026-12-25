@@ -22,6 +22,7 @@ import org.apache.seata.common.exception.RetryableException;
 import org.apache.seata.common.metadata.*;
 import org.apache.seata.common.metadata.namingserver.*;
 import org.apache.seata.common.util.HttpClientUtil;
+import org.apache.seata.common.util.ManagementTls;
 import org.apache.seata.discovery.registry.RegistryService;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -151,6 +152,35 @@ class NamingserverRegistryServiceImplUnitTest {
                 anyString(),
                 anyMap(),
                 eq(3000)));
+    }
+
+    @Test
+    void usesCertificateClientForNamingRegistrationAndHealth() throws Exception {
+        try (MockedStatic<ManagementTls> mode = mockStatic(ManagementTls.class)) {
+            mode.when(ManagementTls::namingRegistrationEnabled).thenReturn(true);
+            Instance instance = newInstance();
+            instance.setNamespace("unit-ns");
+            instance.setClusterName("cluster-a");
+            instance.setUnit("unit-a");
+            http.when(() -> HttpClientUtil.managementPost(anyString(), anyString(), anyMap(), eq(3000)))
+                    .thenAnswer(i -> response(200, "{}"));
+            http.when(() -> HttpClientUtil.managementRequest(
+                            eq("https://" + HOST + "/naming/v1/health"), isNull(), anyMap(), eq(3000), eq(false)))
+                    .thenAnswer(i -> response(200, "{}"));
+            service.register(instance);
+            service.unregister(instance);
+            http.verify(() -> HttpClientUtil.managementPost(
+                    eq("https://" + HOST + "/naming/v1/register?namespace=unit-ns&clusterName=cluster-a&unit=unit-a"),
+                    anyString(),
+                    anyMap(),
+                    eq(3000)));
+            http.verify(() -> HttpClientUtil.managementPost(
+                    eq("https://" + HOST + "/naming/v1/unregister?unit=unit-a&clusterName=cluster-a&namespace=unit-ns"),
+                    anyString(),
+                    anyMap(),
+                    eq(3000)));
+            assertTrue(service.doHealthCheck(HOST));
+        }
     }
 
     @Test

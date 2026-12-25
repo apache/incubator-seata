@@ -20,6 +20,7 @@ import org.apache.seata.common.XID;
 import org.apache.seata.common.holder.ObjectHolder;
 import org.apache.seata.common.metadata.Instance;
 import org.apache.seata.common.metadata.Node;
+import org.apache.seata.common.util.ManagementTls;
 import org.apache.seata.server.store.StoreConfig;
 import org.springframework.core.env.ConfigurableEnvironment;
 import org.springframework.core.env.EnumerablePropertySource;
@@ -57,7 +58,7 @@ public class GeneralInstanceStrategy extends AbstractSeataInstanceStrategy {
         instance.setTerm(System.currentTimeMillis());
 
         // load node Endpoint
-        instance.setControl(new Node.Endpoint(XID.getIpAddress(), serverProperties.getPort(), "http"));
+        instance.setControl(new Node.Endpoint(XID.getIpAddress(), serverProperties.getPort(), ManagementTls.scheme()));
 
         // load metadata
         for (PropertySource<?> propertySource : environment.getPropertySources()) {

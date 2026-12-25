@@ -17,6 +17,7 @@
 package org.apache.seata.namingserver.config;
 
 import jakarta.servlet.Filter;
+import org.apache.seata.common.util.ManagementTls;
 import org.apache.seata.namingserver.filter.ConsoleRemotingFilter;
 import org.apache.seata.namingserver.manager.NamingManager;
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
@@ -37,7 +38,11 @@ public class WebConfig {
 
     @Bean
     public RestClient restClient(RestClient.Builder restClientBuilder) {
-        HttpClient httpClient = HttpClient.newBuilder()
+        HttpClient.Builder clientBuilder = HttpClient.newBuilder();
+        if (ManagementTls.enabled()) {
+            clientBuilder.sslContext(ManagementTls.current().context());
+        }
+        HttpClient httpClient = clientBuilder
                 .connectTimeout(Duration.ofMillis(DEFAULT_REQUEST_TIMEOUT))
                 .version(HttpClient.Version.HTTP_1_1)
                 .build();

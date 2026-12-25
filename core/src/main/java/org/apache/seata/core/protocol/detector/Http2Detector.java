@@ -28,6 +28,7 @@ import io.netty.handler.codec.http2.Http2HeadersFrame;
 import io.netty.handler.codec.http2.Http2MultiplexHandler;
 import io.netty.handler.codec.http2.Http2StreamChannel;
 import io.netty.util.CharsetUtil;
+import io.netty.util.ReferenceCountUtil;
 import org.apache.seata.core.rpc.netty.grpc.GrpcDecoder;
 import org.apache.seata.core.rpc.netty.grpc.GrpcEncoder;
 import org.apache.seata.core.rpc.netty.http.Http2HttpHandler;
@@ -37,7 +38,14 @@ public class Http2Detector implements ProtocolDetector {
     private static final byte[] HTTP2_PREFIX_BYTES = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".getBytes(CharsetUtil.UTF_8);
     private final ChannelHandler[] serverHandlers;
 
+    private final boolean allowHttp;
+
     public Http2Detector(ChannelHandler[] serverHandlers) {
+        this(serverHandlers, true);
+    }
+
+    public Http2Detector(ChannelHandler[] serverHandlers, boolean allowHttp) {
+        this.allowHttp = allowHttp;
         this.serverHandlers = serverHandlers;
     }
 
@@ -78,8 +86,12 @@ public class Http2Detector implements ProtocolDetector {
                     p.addLast(new GrpcDecoder());
                     p.addLast(new GrpcEncoder(true));
                     p.addLast(serverHandlers);
-                } else {
+                } else if (allowHttp) {
                     p.addLast(new Http2HttpHandler());
+                } else {
+                    ReferenceCountUtil.release(msg);
+                    ctx.close();
+                    return;
                 }
                 p.remove(this);
             }

@@ -18,6 +18,7 @@ package org.apache.seata.server.cluster.raft.sync.msg.dto;
 
 import org.apache.seata.common.holder.ObjectHolder;
 import org.apache.seata.common.metadata.Node;
+import org.apache.seata.common.util.ManagementTls;
 import org.apache.seata.common.util.StringUtils;
 import org.apache.seata.core.protocol.Version;
 import org.springframework.core.env.ConfigurableEnvironment;
@@ -54,7 +55,7 @@ public class RaftClusterMetadata implements Serializable {
             String host, int txPort, int internalPort, int controlPort, String group, Map<String, Object> metadata) {
         Node node = new Node();
         node.setTransaction(node.createEndpoint(host, txPort, "seata"));
-        node.setControl(node.createEndpoint(host, controlPort, "http"));
+        node.setControl(node.createEndpoint(host, controlPort, ManagementTls.scheme()));
         node.setGroup(group);
         node.setVersion(Version.getCurrent());
         node.setInternal(node.createEndpoint(host, internalPort, "raft"));
