@@ -41,6 +41,7 @@ public class ColumnMeta {
     private int ordinalPosition;
     private String isNullAble;
     private String isAutoincrement;
+    private boolean isGenerated;
     private boolean isOnUpdate;
 
     private boolean isCaseSensitive;
@@ -71,6 +72,7 @@ public class ColumnMeta {
         sb.append(", ordinalPosition=").append(ordinalPosition);
         sb.append(", isNullAble='").append(isNullAble).append('\'');
         sb.append(", isAutoincrement='").append(isAutoincrement).append('\'');
+        sb.append(", isGenerated=").append(isGenerated);
         sb.append(", isOnUpdate=").append(isOnUpdate);
         sb.append(", isCaseSensitive=").append(isCaseSensitive);
         sb.append('}');
@@ -410,6 +412,14 @@ public class ColumnMeta {
         this.isAutoincrement = isAutoincrement;
     }
 
+    public boolean isGenerated() {
+        return isGenerated;
+    }
+
+    public void setGenerated(boolean generated) {
+        isGenerated = generated;
+    }
+
     public boolean isOnUpdate() {
         return isOnUpdate;
     }
@@ -489,6 +499,9 @@ public class ColumnMeta {
         if (!Objects.equals(columnMeta.isAutoincrement, this.isAutoincrement)) {
             return false;
         }
+        if (columnMeta.isGenerated != this.isGenerated) {
+            return false;
+        }
         if (!Objects.equals(columnMeta.isOnUpdate, this.isOnUpdate)) {
             return false;
         }
@@ -518,6 +531,7 @@ public class ColumnMeta {
         hash += Objects.hashCode(ordinalPosition);
         hash += Objects.hashCode(isNullAble);
         hash += Objects.hashCode(isAutoincrement);
+        hash += Objects.hashCode(isGenerated);
         hash += Objects.hashCode(isOnUpdate);
         hash += Objects.hashCode(isCaseSensitive);
         return hash;

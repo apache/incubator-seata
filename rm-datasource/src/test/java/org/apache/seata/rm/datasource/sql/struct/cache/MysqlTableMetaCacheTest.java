@@ -165,6 +165,35 @@ public class MysqlTableMetaCacheTest {
     }
 
     @Test
+    public void testGeneratedColumnsExcludeExpressionDefaults() throws SQLException {
+        ResultSetMetaData rsmd = mock(ResultSetMetaData.class);
+        when(rsmd.getTableName(1)).thenReturn("orders");
+        DatabaseMetaData dbmd = mock(DatabaseMetaData.class);
+        ResultSet columns = mock(ResultSet.class);
+        when(dbmd.getColumns(null, null, "orders", "%")).thenReturn(columns);
+        when(columns.next()).thenReturn(true, true, true, false);
+        when(columns.getString("TABLE_NAME")).thenReturn("orders");
+        when(columns.getString("COLUMN_NAME")).thenReturn("id", "amount", "created");
+        when(columns.getString("COLUMN_DEF")).thenReturn(null, null, "CURRENT_TIMESTAMP");
+        when(columns.getString("IS_AUTOINCREMENT")).thenReturn("YES", "NO", "NO");
+        when(columns.findColumn("IS_GENERATEDCOLUMN")).thenReturn(24);
+        when(columns.getString(24)).thenReturn("NO", "YES", "YES");
+        ResultSet indexes = mock(ResultSet.class);
+        when(dbmd.getIndexInfo(null, null, "orders", false, true)).thenReturn(indexes);
+        when(indexes.next()).thenReturn(true, false);
+        when(indexes.getString("INDEX_NAME")).thenReturn("PRIMARY");
+        when(indexes.getString("COLUMN_NAME")).thenReturn("id");
+        when(dbmd.getVersionColumns(null, null, "orders")).thenReturn(mock(ResultSet.class));
+
+        TableMeta meta = new MysqlTableMetaCache().resultSetMetaToSchema(rsmd, dbmd, "orders");
+
+        Assertions.assertTrue(meta.getColumnMeta("id").isAutoincrement());
+        Assertions.assertFalse(meta.getColumnMeta("id").isGenerated());
+        Assertions.assertTrue(meta.getColumnMeta("amount").isGenerated());
+        Assertions.assertFalse(meta.getColumnMeta("created").isGenerated());
+    }
+
+    @Test
     public void testSimilarTableNamesDoNotMixColumnMetadata() throws SQLException {
         Object[][] columns = new Object[][] {
             columnMeta("bill_storage_data_0", "id", 1),
