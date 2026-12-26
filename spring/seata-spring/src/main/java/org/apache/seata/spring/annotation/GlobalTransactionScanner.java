@@ -56,12 +56,14 @@ import org.springframework.aop.framework.autoproxy.AbstractAutoProxyCreator;
 import org.springframework.aop.support.AopUtils;
 import org.springframework.beans.BeansException;
 import org.springframework.beans.PropertyValue;
+import org.springframework.beans.factory.BeanFactory;
 import org.springframework.beans.factory.DisposableBean;
 import org.springframework.beans.factory.FactoryBean;
 import org.springframework.beans.factory.InitializingBean;
 import org.springframework.beans.factory.config.BeanDefinition;
 import org.springframework.beans.factory.config.ConfigurableListableBeanFactory;
 import org.springframework.beans.factory.config.RuntimeBeanReference;
+import org.springframework.cache.interceptor.SimpleKey;
 import org.springframework.context.ApplicationContext;
 import org.springframework.context.ApplicationContextAware;
 import org.springframework.context.ConfigurableApplicationContext;
@@ -71,8 +73,10 @@ import javax.annotation.Nullable;
 import java.lang.reflect.Method;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -100,13 +104,14 @@ public class GlobalTransactionScanner extends AbstractAutoProxyCreator
     private static final String SPRING_TRANSACTION_INTERCEPTOR_CLASS_NAME =
             "org.springframework.transaction.interceptor.TransactionInterceptor";
 
-    private static final Set<String> PROXYED_SET = new HashSet<>();
+    private static final Object PROXY_LOCK = new Object();
     private static final Set<String> EXCLUDE_BEAN_NAME_SET = new HashSet<>();
     private static final Set<ScannerChecker> SCANNER_CHECKER_SET = new LinkedHashSet<>();
 
     private static ConfigurableListableBeanFactory beanFactory;
 
     private MethodInterceptor interceptor;
+    private final Map<SimpleKey, GlobalTransactionalInterceptorHandler> prototypeHandlers = new HashMap<>();
 
     private final String applicationId;
     private final String txServiceGroup;
@@ -311,31 +316,31 @@ public class GlobalTransactionScanner extends AbstractAutoProxyCreator
         }
 
         try {
-            synchronized (PROXYED_SET) {
-                if (PROXYED_SET.contains(beanName)) {
-                    return bean;
-                }
+            synchronized (PROXY_LOCK) {
                 if (!NEED_ENHANCE_BEAN_NAME_SET.contains(beanName)) {
                     return bean;
                 }
-                interceptor = null;
-                ProxyInvocationHandler proxyInvocationHandler =
-                        DefaultInterfaceParser.get().parserInterfaceToProxy(bean, beanName);
-                if (proxyInvocationHandler == null) {
+                // A prototype shares its bean name with other instances, but not their advisors.
+                AdvisedSupport advised = AopUtils.isAopProxy(bean) ? SpringProxyUtils.getAdvisedSupport(bean) : null;
+                if (advised != null
+                        && Arrays.stream(advised.getAdvisors())
+                                .anyMatch(advisor -> advisor.getAdvice() instanceof AdapterSpringSeataInterceptor)) {
                     return bean;
                 }
-
-                interceptor = new AdapterSpringSeataInterceptor(proxyInvocationHandler);
+                interceptor = null;
+                interceptor = createInterceptor(bean, beanName);
+                if (interceptor == null) {
+                    return bean;
+                }
 
                 LOGGER.info(
                         "Bean [{}] with name [{}] would use interceptor [{}]",
                         bean.getClass().getName(),
                         beanName,
                         interceptor.toString());
-                if (!AopUtils.isAopProxy(bean)) {
+                if (advised == null) {
                     bean = super.wrapIfNecessary(bean, beanName, cacheKey);
                 } else {
-                    AdvisedSupport advised = SpringProxyUtils.getAdvisedSupport(bean);
                     Advisor[] advisor = buildAdvisors(beanName, getAdvicesAndAdvisorsForBean(null, null, null));
                     int pos;
                     for (Advisor avr : advisor) {
@@ -344,7 +349,6 @@ public class GlobalTransactionScanner extends AbstractAutoProxyCreator
                         advised.addAdvisor(pos, avr);
                     }
                 }
-                PROXYED_SET.add(beanName);
                 return bean;
             }
         } catch (Exception exx) {
@@ -352,10 +356,30 @@ public class GlobalTransactionScanner extends AbstractAutoProxyCreator
         }
     }
 
+    private MethodInterceptor createInterceptor(Object bean, String beanName) throws Exception {
+        BeanFactory factory = getBeanFactory();
+        // Each global transaction handler registers listeners. Share only target-independent handlers.
+        SimpleKey key = null;
+        if (factory != null && factory.containsBean(beanName) && factory.isPrototype(beanName)) {
+            key = new SimpleKey(beanName, AopUtils.getTargetClass(bean));
+            GlobalTransactionalInterceptorHandler cached = prototypeHandlers.get(key);
+            if (cached != null) {
+                return new AdapterSpringSeataInterceptor(cached, true);
+            }
+        }
+        ProxyInvocationHandler handler = DefaultInterfaceParser.get().parserInterfaceToProxy(bean, beanName);
+        if (key != null && handler instanceof GlobalTransactionalInterceptorHandler) {
+            GlobalTransactionalInterceptorHandler global = (GlobalTransactionalInterceptorHandler) handler;
+            if (global.isReusable()) {
+                prototypeHandlers.put(key, global);
+                return new AdapterSpringSeataInterceptor(global, true);
+            }
+        }
+        return handler == null ? null : new AdapterSpringSeataInterceptor(handler);
+    }
+
     private boolean doCheckers(Object bean, String beanName) {
-        if (PROXYED_SET.contains(beanName)
-                || EXCLUDE_BEAN_NAME_SET.contains(beanName)
-                || FactoryBean.class.isAssignableFrom(bean.getClass())) {
+        if (EXCLUDE_BEAN_NAME_SET.contains(beanName) || FactoryBean.class.isAssignableFrom(bean.getClass())) {
             return false;
         }
 

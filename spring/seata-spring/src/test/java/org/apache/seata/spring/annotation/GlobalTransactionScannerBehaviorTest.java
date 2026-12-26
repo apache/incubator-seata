@@ -21,6 +21,7 @@ import org.apache.seata.config.ConfigurationChangeEvent;
 import org.apache.seata.core.constants.ConfigurationKeys;
 import org.apache.seata.integration.tx.api.interceptor.InvocationWrapper;
 import org.apache.seata.integration.tx.api.interceptor.SeataInterceptorPosition;
+import org.apache.seata.integration.tx.api.interceptor.handler.GlobalTransactionalInterceptorHandler;
 import org.apache.seata.integration.tx.api.interceptor.handler.ProxyInvocationHandler;
 import org.apache.seata.integration.tx.api.interceptor.parser.DefaultInterfaceParser;
 import org.apache.seata.integration.tx.api.interceptor.parser.IfNeedEnhanceBean;
@@ -42,6 +43,7 @@ import org.springframework.aop.framework.ProxyFactory;
 import org.springframework.aop.support.AopUtils;
 import org.springframework.aop.support.DefaultPointcutAdvisor;
 import org.springframework.beans.factory.BeanFactory;
+import org.springframework.beans.factory.config.BeanDefinition;
 import org.springframework.beans.factory.config.ConfigurableListableBeanFactory;
 import org.springframework.beans.factory.config.RuntimeBeanReference;
 import org.springframework.beans.factory.support.DefaultListableBeanFactory;
@@ -51,8 +53,10 @@ import org.springframework.core.Ordered;
 import org.springframework.transaction.interceptor.TransactionInterceptor;
 
 import java.lang.reflect.Field;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -72,9 +76,8 @@ class GlobalTransactionScannerBehaviorTest {
 
     @BeforeEach
     void setUp() throws Exception {
-        for (String name : new String[] {
-            "PROXYED_SET", "EXCLUDE_BEAN_NAME_SET", "SCANNER_CHECKER_SET", "NEED_ENHANCE_BEAN_NAME_SET"
-        }) {
+        for (String name :
+                new String[] {"EXCLUDE_BEAN_NAME_SET", "SCANNER_CHECKER_SET", "NEED_ENHANCE_BEAN_NAME_SET"}) {
             Set<Object> set = staticSet(name);
             savedSets.put(name, new LinkedHashSet<>(set));
             set.clear();
@@ -128,6 +131,94 @@ class GlobalTransactionScannerBehaviorTest {
     }
 
     @ParameterizedTest
+    @ValueSource(strings = {BeanDefinition.SCOPE_PROTOTYPE, BeanDefinition.SCOPE_SINGLETON})
+    void proxiesEachBeanInstanceOnce(String scope) throws Throwable {
+        RootBeanDefinition definition = new RootBeanDefinition(Service.class);
+        definition.setScope(scope);
+        factory.registerBeanDefinition("service", definition);
+        when(parser.parseIfNeedEnhancement(Service.class))
+                .thenReturn(enhancement(NeedEnhanceEnum.GLOBAL_TRANSACTIONAL_BEAN));
+        GlobalTransactionalInterceptorHandler handler = mock(GlobalTransactionalInterceptorHandler.class);
+        when(handler.isReusable()).thenCallRealMethod();
+        List<Object> targets = new ArrayList<>();
+        when(handler.invoke(any())).thenAnswer(invocation -> {
+            InvocationWrapper wrapper = invocation.getArgument(0);
+            targets.add(wrapper.getTarget());
+            return wrapper.proceed();
+        });
+        when(parser.parserInterfaceToProxy(any(Service.class), eq("service"))).thenReturn(handler);
+        context();
+        scanner.afterPropertiesSet();
+        factory.addBeanPostProcessor(scanner);
+
+        Service first = factory.getBean("service", Service.class);
+        Service second = factory.getBean("service", Service.class);
+        assertTrue(AopUtils.isAopProxy(first));
+        assertTrue(AopUtils.isAopProxy(second));
+        assertSame(first, scanner.wrapIfNecessary(first, "service", Service.class));
+        assertSame(second, scanner.wrapIfNecessary(second, "service", Service.class));
+        assertEquals("first", first.echo("first"));
+        assertEquals("second", second.echo("second"));
+        assertEquals(2, targets.size());
+        verify(parser).parserInterfaceToProxy(any(Service.class), eq("service"));
+        if (definition.isPrototype()) {
+            assertNotSame(first, second);
+            assertNotSame(targets.get(0), targets.get(1));
+        } else {
+            assertSame(first, second);
+            assertSame(targets.get(0), targets.get(1));
+        }
+    }
+
+    @Test
+    void keepsAdvisorOrderLocalToEachPrototype() throws Exception {
+        RootBeanDefinition definition = new RootBeanDefinition(Service.class);
+        definition.setScope(BeanDefinition.SCOPE_PROTOTYPE);
+        factory.registerBeanDefinition("service", definition);
+        staticSet("NEED_ENHANCE_BEAN_NAME_SET").add("service");
+        GlobalTransactionalInterceptorHandler global = mock(GlobalTransactionalInterceptorHandler.class);
+        when(global.isReusable()).thenCallRealMethod();
+        when(global.getPosition()).thenReturn(SeataInterceptorPosition.BeforeTransaction);
+        when(global.getOrder()).thenReturn(Ordered.LOWEST_PRECEDENCE);
+        when(parser.parserInterfaceToProxy(any(Service.class), eq("service"))).thenReturn(global);
+
+        Advised first = transactionalProxy(10);
+        Advised second = transactionalProxy(5);
+        scanner.wrapIfNecessary(first, "service", Service.class);
+        scanner.wrapIfNecessary(second, "service", Service.class);
+        assertEquals(9, ((Ordered) first.getAdvisors()[0]).getOrder());
+        assertEquals(4, ((Ordered) second.getAdvisors()[0]).getOrder());
+        verify(parser).parserInterfaceToProxy(any(Service.class), eq("service"));
+        verify(global, never()).setOrder(anyInt());
+    }
+
+    private static Advised transactionalProxy(int order) {
+        ProxyFactory proxyFactory = new ProxyFactory(new Service());
+        DefaultPointcutAdvisor transaction = new DefaultPointcutAdvisor(new TransactionInterceptor());
+        transaction.setOrder(order);
+        proxyFactory.addAdvisor(transaction);
+        return (Advised) proxyFactory.getProxy();
+    }
+
+    @Test
+    void doesNotShareChainedHandlersAcrossPrototypes() throws Exception {
+        RootBeanDefinition definition = new RootBeanDefinition(Service.class);
+        definition.setScope(BeanDefinition.SCOPE_PROTOTYPE);
+        factory.registerBeanDefinition("service", definition);
+        staticSet("NEED_ENHANCE_BEAN_NAME_SET").add("service");
+        GlobalTransactionalInterceptorHandler chained = mock(GlobalTransactionalInterceptorHandler.class);
+        when(chained.isReusable()).thenCallRealMethod();
+        doCallRealMethod().when(chained).setNextProxyInvocationHandler(any());
+        chained.setNextProxyInvocationHandler(handler(SeataInterceptorPosition.Any, 10));
+        when(parser.parserInterfaceToProxy(any(Service.class), eq("service"))).thenReturn(chained);
+        factory.addBeanPostProcessor(scanner);
+
+        assertTrue(AopUtils.isAopProxy(factory.getBean("service")));
+        assertTrue(AopUtils.isAopProxy(factory.getBean("service")));
+        verify(parser, times(2)).parserInterfaceToProxy(any(Service.class), eq("service"));
+    }
+
+    @ParameterizedTest
     @EnumSource(
             value = SeataInterceptorPosition.class,
             names = {"BeforeTransaction", "AfterTransaction"})
@@ -140,6 +231,7 @@ class GlobalTransactionScannerBehaviorTest {
         ProxyInvocationHandler handler = handler(position, 10);
         when(parser.parserInterfaceToProxy(bean, "service")).thenReturn(handler);
         staticSet("NEED_ENHANCE_BEAN_NAME_SET").add("service");
+        assertSame(bean, scanner.wrapIfNecessary(bean, "service", Service.class));
         assertSame(bean, scanner.wrapIfNecessary(bean, "service", Service.class));
         Advisor[] advisors = ((Advised) bean).getAdvisors();
         assertEquals(2, advisors.length);
@@ -172,19 +264,22 @@ class GlobalTransactionScannerBehaviorTest {
         Service bean = new Service();
         staticSet("NEED_ENHANCE_BEAN_NAME_SET").add("service");
         assertSame(bean, scanner.wrapIfNecessary(bean, "service", Service.class));
-        assertFalse(staticSet("PROXYED_SET").contains("service"));
+        ProxyInvocationHandler handler = handler(SeataInterceptorPosition.Any, 10);
+        when(parser.parserInterfaceToProxy(bean, "service")).thenReturn(handler);
+        assertTrue(AopUtils.isAopProxy(scanner.wrapIfNecessary(bean, "service", Service.class)));
     }
 
     @Test
     void parserFailureRetainsCauseAndDoesNotMarkBeanProxied() throws Exception {
         Service bean = new Service();
         IllegalStateException cause = new IllegalStateException("invalid annotation combination");
-        when(parser.parserInterfaceToProxy(bean, "service")).thenThrow(cause);
+        ProxyInvocationHandler handler = handler(SeataInterceptorPosition.Any, 10);
+        when(parser.parserInterfaceToProxy(bean, "service")).thenThrow(cause).thenReturn(handler);
         staticSet("NEED_ENHANCE_BEAN_NAME_SET").add("service");
         RuntimeException failure =
                 assertThrows(RuntimeException.class, () -> scanner.wrapIfNecessary(bean, "service", Service.class));
         assertSame(cause, failure.getCause());
-        assertFalse(staticSet("PROXYED_SET").contains("service"));
+        assertTrue(AopUtils.isAopProxy(scanner.wrapIfNecessary(bean, "service", Service.class)));
     }
 
     @ParameterizedTest
