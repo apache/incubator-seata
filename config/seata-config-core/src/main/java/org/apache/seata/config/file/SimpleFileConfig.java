@@ -41,7 +41,9 @@ public class SimpleFileConfig implements FileConfig {
             Config appConfig = ConfigFactory.parseFileAnySyntax(file);
             fileConfig = ConfigFactory.load(appConfig);
         } else {
-            fileConfig = ConfigFactory.load(file.getName());
+            // Keep the requested resource directory and the suffix resolved by FileConfiguration.
+            String resource = name.substring(0, name.lastIndexOf('/') + 1) + file.getName();
+            fileConfig = ConfigFactory.load(resource.startsWith("/") ? resource.substring(1) : resource);
         }
     }
 

@@ -146,7 +146,8 @@ public class FileConfiguration extends AbstractConfiguration {
             }
 
             if (!filePathCustom) {
-                targetFile = getFileFromClasspath(name);
+                // ClassLoader expects a resource name relative to the classpath root.
+                targetFile = getFileFromClasspath(name.startsWith("/") ? name.substring(1) : name);
                 if (targetFile != null) {
                     return targetFile;
                 }

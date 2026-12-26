@@ -20,6 +20,8 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -415,6 +417,24 @@ class FileConfigurationTest {
     void testFileConfigurationWithNonExistentFile() {
         FileConfiguration fileConfig = new FileConfiguration("non-existent-file.conf");
         Assertions.assertNotNull(fileConfig);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"/nested/registry.conf", "nested/registry"})
+    void loadsRegistryAndFileFromClasspathSubdirectory(String name) {
+        String previousName = System.getProperty("seata.config.name");
+        try {
+            System.setProperty("seata.config.name", name);
+            ConfigurationFactory.reload();
+            Assertions.assertEquals(
+                    "/nested/file.conf",
+                    ConfigurationFactory.getOriginFileInstanceRegistry().getConfig("config.file.name"));
+            Assertions.assertEquals(
+                    "nested", ConfigurationFactory.getInstance().getConfig("service.vgroupMapping.default_tx_group"));
+        } finally {
+            restoreSystemProperty("seata.config.name", previousName);
+            ConfigurationFactory.reload();
+        }
     }
 
     @Test
