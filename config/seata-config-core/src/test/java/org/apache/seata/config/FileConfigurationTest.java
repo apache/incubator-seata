@@ -25,6 +25,8 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.Locale;
+import java.util.ResourceBundle;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -417,6 +419,16 @@ class FileConfigurationTest {
     void testFileConfigurationWithNonExistentFile() {
         FileConfiguration fileConfig = new FileConfiguration("non-existent-file.conf");
         Assertions.assertNotNull(fileConfig);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"/error/ErrorCode_en.properties", "error/ErrorCode_en"})
+    void loadsPropertiesFromAnotherClasspathRoot(String name) {
+        // The seata-common bundle is outside this module's test resources, so resolution must use the class loader.
+        String expected =
+                ResourceBundle.getBundle("error.ErrorCode", Locale.ENGLISH).getString("ERR_CONFIG");
+        FileConfiguration config = new FileConfiguration(name, false);
+        Assertions.assertEquals(expected, config.getLatestConfig("ERR_CONFIG", null, 1000L));
     }
 
     @ParameterizedTest
