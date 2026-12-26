@@ -32,6 +32,7 @@ import java.lang.reflect.InvocationTargetException;
 import java.util.ArrayList;
 import java.util.Enumeration;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
@@ -211,7 +212,8 @@ public class EnhancedServiceLoader {
     }
 
     /**
-     * Unload.
+     * Evict providers with this name so the next load can rediscover them.
+     * Other providers keep their singleton instances.
      *
      * @param <S>          the type parameter
      * @param service      the service
@@ -222,29 +224,11 @@ public class EnhancedServiceLoader {
             throw new IllegalArgumentException("activateName is null");
         }
 
-        InnerEnhancedServiceLoader<S> serviceLoader = InnerEnhancedServiceLoader.getServiceLoader(service);
-        doUnload(serviceLoader, activateName);
-    }
-
-    private static <S> void doUnload(InnerEnhancedServiceLoader<S> serviceLoader, String activateName) {
-        ConcurrentMap<Class<?>, ExtensionDefinition<S>> classToDefinitionMap = serviceLoader.classToDefinitionMap;
-        List<ExtensionDefinition<S>> extensionDefinitions = new ArrayList<>();
-        for (Map.Entry<Class<?>, ExtensionDefinition<S>> entry : classToDefinitionMap.entrySet()) {
-            String name = entry.getValue().getName();
-            if (null == name) {
-                continue;
-            }
-            if (name.equals(activateName)) {
-                extensionDefinitions.add(entry.getValue());
-                classToDefinitionMap.remove(entry.getKey());
-            }
+        if (service == null) {
+            throw new IllegalArgumentException("Enhanced Service type is null");
         }
-        serviceLoader.nameToDefinitionsMap.remove(activateName.toLowerCase());
-        if (CollectionUtils.isNotEmpty(extensionDefinitions)) {
-            for (ExtensionDefinition<S> definition : extensionDefinitions) {
-                serviceLoader.definitionToInstanceMap.remove(definition);
-            }
-        }
+        String name = activateName.toLowerCase(Locale.ROOT);
+        SERVICE_LOADERS.computeIfPresent(service, (type, loader) -> loader.withoutProvider(name));
     }
 
     /**
@@ -297,6 +281,30 @@ public class EnhancedServiceLoader {
 
         private InnerEnhancedServiceLoader(Class<S> type) {
             this.type = type;
+        }
+
+        private InnerEnhancedServiceLoader<S> withoutProvider(String name) {
+            List<ExtensionDefinition<S>> definitions = definitionsHolder.get();
+            if (definitions == null ? definitionToInstanceMap.isEmpty() : !nameToDefinitionsMap.containsKey(name)) {
+                return this;
+            }
+            // Keep the old indexes consistent for in-flight loads. The next load rediscovers providers
+            // and reuses the singleton holders of unrelated providers, including those still initializing.
+            InnerEnhancedServiceLoader<S> next = new InnerEnhancedServiceLoader<>(type);
+            // A second unload can occur before the next discovery.
+            for (ExtensionDefinition<S> definition :
+                    definitions == null ? definitionToInstanceMap.keySet() : definitions) {
+                String providerName = definition.getName();
+                if (definition.getScope() == Scope.SINGLETON
+                        && (providerName == null || !name.equals(providerName.toLowerCase(Locale.ROOT)))) {
+                    next.definitionToInstanceMap.put(definition, singletonHolder(definition));
+                }
+            }
+            return next;
+        }
+
+        private Holder<Object> singletonHolder(ExtensionDefinition<S> definition) {
+            return CollectionUtils.computeIfAbsent(definitionToInstanceMap, definition, key -> new Holder<>());
         }
 
         /**
@@ -476,8 +484,7 @@ public class EnhancedServiceLoader {
                 throw new EnhancedServiceNotFoundException("not found service provider for : " + type.getName());
             }
             if (Scope.SINGLETON.equals(definition.getScope())) {
-                Holder<Object> holder =
-                        CollectionUtils.computeIfAbsent(definitionToInstanceMap, definition, key -> new Holder<>());
+                Holder<Object> holder = singletonHolder(definition);
                 Object instance = holder.get();
                 if (instance == null) {
                     synchronized (holder) {
@@ -675,7 +682,7 @@ public class EnhancedServiceLoader {
                 classToDefinitionMap.put(clazz, result);
                 if (serviceName != null) {
                     CollectionUtils.computeIfAbsent(
-                                    nameToDefinitionsMap, serviceName.toLowerCase(), e -> new ArrayList<>())
+                                    nameToDefinitionsMap, serviceName.toLowerCase(Locale.ROOT), e -> new ArrayList<>())
                             .add(result);
                 }
                 return result;
@@ -701,7 +708,7 @@ public class EnhancedServiceLoader {
         }
 
         private ExtensionDefinition<S> getCachedExtensionDefinition(String activateName) {
-            List<ExtensionDefinition<S>> definitions = nameToDefinitionsMap.get(activateName.toLowerCase());
+            List<ExtensionDefinition<S>> definitions = nameToDefinitionsMap.get(activateName.toLowerCase(Locale.ROOT));
             return CollectionUtils.getLast(definitions);
         }
 
