@@ -34,7 +34,9 @@ import java.util.LinkedHashSet;
 import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -79,6 +81,36 @@ public class TransactionTemplateTest {
         TransactionalTemplate template = new TransactionalTemplate();
         template.execute(transactionalExecutor);
         verifyCommit(transactionHook);
+    }
+
+    @Test
+    public void testCompletionFailureDoesNotLeakHooksToNextTransaction() throws Throwable {
+        TransactionManager manager = TransactionManagerHolder.get();
+        String secondXid = "987654321";
+        when(manager.begin(null, null, DEFAULT_NAME, DEFAULT_TIME_OUT)).thenReturn(DEFAULT_XID, secondXid);
+        when(manager.rollback(secondXid)).thenReturn(GlobalStatus.Rollbacked);
+
+        TransactionalTemplate template = new TransactionalTemplate();
+        TransactionHook first = mock(TransactionHook.class);
+        AssertionError failure = new AssertionError("afterCompletion failed");
+        Mockito.doThrow(failure).doNothing().when(first).afterCompletion();
+        TransactionHookManager.registerHook(first);
+
+        assertThat(assertThrows(AssertionError.class, () -> template.execute(transactionalExecutor)))
+                .isSameAs(failure);
+        verify(manager).commit(DEFAULT_XID);
+        verify(first).afterCommit();
+
+        TransactionHook second = mock(TransactionHook.class);
+        TransactionHookManager.registerHook(second);
+        when(transactionalExecutor.execute()).thenThrow(new RuntimeException());
+        TransactionalExecutor.ExecutionException rollback = assertThrows(
+                TransactionalExecutor.ExecutionException.class, () -> template.execute(transactionalExecutor));
+        assertThat(rollback.getCode()).isEqualTo(TransactionalExecutor.Code.RollbackDone);
+        verify(manager).rollback(secondXid);
+        verifyRollBack(second);
+        verify(first, never()).afterRollback();
+        verify(first).afterCompletion();
     }
 
     @Test

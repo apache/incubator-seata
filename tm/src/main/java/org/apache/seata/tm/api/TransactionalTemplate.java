@@ -267,9 +267,12 @@ public class TransactionalTemplate {
                 return rs;
             } finally {
                 // 5. clear
-                resumeGlobalLockConfig(previousConfig);
-                triggerAfterCompletion(tx);
-                cleanUp(tx);
+                try {
+                    resumeGlobalLockConfig(previousConfig);
+                    triggerAfterCompletion(tx);
+                } finally {
+                    cleanUp(tx);
+                }
             }
         } finally {
             // If the transaction is suspended, resume it.
