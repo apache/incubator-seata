@@ -107,6 +107,50 @@ class GlobalTransactionScannerBehaviorTest {
     }
 
     @Test
+    void leavesUnselectedBeansUnchanged() throws Exception {
+        Service plain = new Service();
+        assertSame(plain, scanner.wrapIfNecessary(plain, "plain", Service.class));
+        verifyNoInteractions(parser);
+    }
+
+    @Test
+    void resolvesHandlersIndependentlyWithoutABeanFactory() throws Exception {
+        CountingScanner standalone = new CountingScanner();
+        staticSet("NEED_ENHANCE_BEAN_NAME_SET").add("service");
+        GlobalTransactionalInterceptorHandler global = mock(GlobalTransactionalInterceptorHandler.class);
+        when(global.isReusable()).thenCallRealMethod();
+        when(parser.parserInterfaceToProxy(any(Service.class), eq("service")))
+                .thenReturn(global)
+                .thenReturn(null);
+        Service second = new Service();
+
+        assertTrue(AopUtils.isAopProxy(standalone.wrapIfNecessary(new Service(), "service", Service.class)));
+        assertSame(second, standalone.wrapIfNecessary(second, "service", Service.class));
+        verify(parser, times(2)).parserInterfaceToProxy(any(Service.class), eq("service"));
+    }
+
+    @Test
+    void keepsTargetSpecificHandlersOnTheirOwnPrototype() throws Throwable {
+        RootBeanDefinition definition = new RootBeanDefinition(Service.class);
+        definition.setScope(BeanDefinition.SCOPE_PROTOTYPE);
+        factory.registerBeanDefinition("service", definition);
+        staticSet("NEED_ENHANCE_BEAN_NAME_SET").add("service");
+        ProxyInvocationHandler first = handler(SeataInterceptorPosition.Any, 10);
+        ProxyInvocationHandler second = handler(SeataInterceptorPosition.Any, 10);
+        when(first.invoke(any())).thenReturn("first");
+        when(second.invoke(any())).thenReturn("second");
+        when(parser.parserInterfaceToProxy(any(Service.class), eq("service"))).thenReturn(first, second);
+        factory.addBeanPostProcessor(scanner);
+
+        Service firstProxy = factory.getBean("service", Service.class);
+        Service secondProxy = factory.getBean("service", Service.class);
+        assertEquals("first", firstProxy.echo("value"));
+        assertEquals("second", secondProxy.echo("value"));
+        verify(first).invoke(any());
+        verify(second).invoke(any());
+    }
+
+    @Test
     void wrapsBusinessBeanOnceAndDelegatesInvocation() throws Throwable {
         Service bean = new Service();
         AtomicInteger calls = new AtomicInteger();
