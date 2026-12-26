@@ -18,9 +18,7 @@ limitations under the License.
 # Seata AI CLI
 
 The Seata AI CLI development package provides command discovery, validated JSON
-invocation, and structured output for scripts and agents. This foundation ships
-`version`, `help`, `schema`, `capabilities`, and `invoke`. Seata server queries
-and local profiles will be added with their implementations.
+invocation, structured output, and local connection profiles for scripts and agents.
 
 Use Node.js 22.13 or later in the 22 series, or 24.19 or later in the 24 series.
 
@@ -46,6 +44,46 @@ The build generates the registry and packaged schemas from
 the registered commands. The per-command fixtures in `test/contract/r11` check
 the generated contract independently. The generated `api/` and `schemas/`
 directories are excluded from Git.
+
+### Local profiles
+
+On Linux or macOS, use `profile create` to save a named management endpoint and
+target. Profile commands work offline. The SQLite database lives under
+`~/.seata-ai`; set `SEATA_AI_STATE_DIR` to use a different private directory.
+The directory must be owned by the current user with no group or other access,
+on a supported local filesystem (APFS on macOS, checked using the system
+`/bin/df`). On macOS, the CLI checks the parent directories for ACLs that
+allow changes to the path. The private directory and database files must
+have no extended ACLs.
+
+The first profile command builds the database in a private temporary file
+and publishes it as `state.db` after the schema transaction commits. If the
+process stops before publication, the next profile command can start again.
+
+```sh
+node dist/cli.js invoke --file test/contract/r11/examples/invocations/profile.create.json
+node dist/cli.js profile use --name prod
+node dist/cli.js profile list
+node dist/cli.js profile get --name prod
+```
+
+Pass the revision returned by `profile get` as `--expected-revision` to
+`profile update` or `profile delete`. Each creation or update gets a new number
+from the store. Recreating a name does not make an old revision valid again;
+changes to other profiles leave this profile's revision untouched.
+Renaming a profile preserves its target and trust status.
+
+`profile list` returns the name, ID, environment and revision of each profile,
+with the current selection from the same snapshot. Use `profile get` for details.
+An update replaces the supplied `management` or `target` object and merges
+`policy` by field. The private CA reference is omitted from responses and
+preserved when omitted from `management`. Set `ca_ref` to `system` to reset it.
+Console and Naming URLs retain non-root paths, including trailing slashes.
+
+HTTP management endpoints require a development profile, a loopback host
+and explicit target acceptance. For that exception, a new profile defaults
+to `require_https: false`. An explicit or retained `require_https: true`
+rejects HTTP even with target acceptance. Production requires HTTPS.
 
 Run `npm test` for the protocol tests. With Python 3.11 or newer, install the
 dependencies in `test/requirements.txt` and run `npm run check` to include

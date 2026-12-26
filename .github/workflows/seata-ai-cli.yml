@@ -25,12 +25,16 @@ permissions:
   contents: read
 
 jobs:
-  linux-foundation:
-    runs-on: ubuntu-24.04
+  cli:
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
       matrix:
         node: ['22.13.0', '24.19.0']
+        os: [ubuntu-24.04]
+        include:
+          - os: macos-15
+            node: '22.13.0'
     defaults:
       run:
         working-directory: tools/seata-ai-cli
@@ -60,12 +64,12 @@ jobs:
       - name: Install and verify the actual tarball
         run: npm run test:install
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
-        if: matrix.node == '22.13.0'
+        if: runner.os == 'Linux' && matrix.node == '22.13.0'
         with:
           go-version: '1.25.3'
           cache: false
       - name: Check all CLI runtime dependency licenses
-        if: matrix.node == '22.13.0'
+        if: runner.os == 'Linux' && matrix.node == '22.13.0'
         run: |
           GOBIN="$RUNNER_TEMP" go install github.com/apache/skywalking-eyes/cmd/license-eye@v0.9.0
           node scripts/check-dependency-licenses.mjs "$RUNNER_TEMP/license-eye"
