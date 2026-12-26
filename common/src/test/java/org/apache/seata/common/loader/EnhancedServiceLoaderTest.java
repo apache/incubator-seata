@@ -263,6 +263,48 @@ public class EnhancedServiceLoaderTest {
     }
 
     @Test
+    public void unloadingTheOnlyProviderTwiceStillAllowsReload() {
+        EnhancedServiceLoader.unload(Hello2.class);
+        try {
+            Hello2 first = EnhancedServiceLoader.load(Hello2.class, "JapaneseHello", new Object[] {"first"});
+            EnhancedServiceLoader.unload(Hello2.class, "JapaneseHello");
+            EnhancedServiceLoader.unload(Hello2.class, "JapaneseHello");
+
+            Hello2 reloaded = EnhancedServiceLoader.load(Hello2.class, "JapaneseHello", new Object[] {"second"});
+            assertThat(reloaded).isInstanceOf(JapaneseHello.class).isNotSameAs(first);
+            assertThat(EnhancedServiceLoader.load(Hello2.class, "JapaneseHello"))
+                    .isSameAs(reloaded);
+        } finally {
+            EnhancedServiceLoader.unload(Hello2.class);
+        }
+    }
+
+    public interface MixedService {}
+
+    public static class UnnamedProvider implements MixedService {}
+
+    @LoadLevel(name = "named", order = -1)
+    public static class NamedProvider implements MixedService {}
+
+    @Test
+    public void unloadingNamedProviderPreservesUnnamedSingleton() {
+        try {
+            MixedService unnamed = EnhancedServiceLoader.load(MixedService.class);
+            MixedService named = EnhancedServiceLoader.load(MixedService.class, "named");
+            assertThat(unnamed).isInstanceOf(UnnamedProvider.class);
+
+            EnhancedServiceLoader.unload(MixedService.class, "named");
+
+            assertThat(EnhancedServiceLoader.load(MixedService.class)).isSameAs(unnamed);
+            assertThat(EnhancedServiceLoader.load(MixedService.class, "named"))
+                    .isInstanceOf(NamedProvider.class)
+                    .isNotSameAs(named);
+        } finally {
+            EnhancedServiceLoader.unload(MixedService.class);
+        }
+    }
+
+    @Test
     public void testUnload() {
         Assertions.assertThrows(IllegalArgumentException.class, () -> EnhancedServiceLoader.unload(Hello.class, null));
         Assertions.assertThrows(
