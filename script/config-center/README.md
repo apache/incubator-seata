@@ -40,6 +40,24 @@ non-interactive mode(*-config.sh or *-config.py):  the script use additional con
 
 ## Nacos
 
+### Publish a single properties file
+
+Set `-d` on either non-interactive script to publish the complete UTF-8
+`script/config-center/config.txt` in one request. Choose one of the following commands.
+
+```bash
+sh "${SEATAPATH}/script/config-center/nacos/nacos-config.sh" -d seataServer.properties
+python3 "${SEATAPATH}/script/config-center/nacos/nacos-config.py" -d seataServer.properties
+```
+
+This replaces the content at the selected Data ID, group and namespace.
+Use a `.properties` Data ID and configure Seata to read the same file with
+`config.nacos.dataId` in `registry.conf` or `seata.config.nacos.data-id` in
+`application.yml`. Set `-g` and `-t` to match your group and namespace.
+Omit `-d` to keep publishing one Data ID per configuration key.
+
+### Script options
+
 shell:
 
 - Interactive Mode
@@ -93,7 +111,7 @@ This command will generate interactive configuration mode like nacos-config-inte
 
 
 ```bash
-python ${SEATAPATH}/script/config-center/nacos/nacos-config.py localhost:8848
+python3 "${SEATAPATH}/script/config-center/nacos/nacos-config.py" -h localhost -p 8848
 ```
 
 Parameter Description:
