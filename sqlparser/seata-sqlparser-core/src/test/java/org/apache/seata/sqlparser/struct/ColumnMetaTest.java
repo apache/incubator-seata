@@ -53,6 +53,25 @@ public class ColumnMetaTest {
         // Test equality with the copy
         assertTrue(column1.equals(column3));
         assertEquals(column1.hashCode(), column3.hashCode());
+
+        column3.setGenerated(true);
+        assertNotEquals(column1, column3);
+        column1.setGenerated(true);
+        assertEquals(column1, column3);
+        assertEquals(column1.hashCode(), column3.hashCode());
+    }
+
+    @Test
+    public void testGeneratedFlagInColumnDescription() {
+        ColumnMeta column = new ColumnMeta();
+        column.setIsAutoincrement("YES");
+        assertFalse(column.isGenerated());
+        assertTrue(column.toString().contains("isGenerated=false"));
+
+        column.setIsAutoincrement("NO");
+        column.setGenerated(true);
+        assertTrue(column.isGenerated());
+        assertTrue(column.toString().contains("isGenerated=true"));
     }
 
     @Test

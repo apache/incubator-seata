@@ -23,9 +23,12 @@ import org.apache.seata.rm.datasource.sql.struct.Row;
 import org.apache.seata.rm.datasource.sql.struct.TableRecords;
 import org.apache.seata.rm.datasource.undo.AbstractUndoExecutor;
 import org.apache.seata.rm.datasource.undo.SQLUndoLog;
+import org.apache.seata.sqlparser.struct.ColumnMeta;
 import org.apache.seata.sqlparser.util.ColumnUtils;
 import org.apache.seata.sqlparser.util.JdbcConstants;
 
+import java.sql.PreparedStatement;
+import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.stream.Collectors;
@@ -66,7 +69,8 @@ public class MySQLUndoDeleteExecutor extends AbstractUndoExecutor {
             throw new ShouldNeverHappenException("Invalid UNDO LOG");
         }
         Row row = beforeImageRows.get(0);
-        List<Field> fields = new ArrayList<>(row.nonPrimaryKeys());
+        List<Field> fields = row.nonPrimaryKeys();
+        fields.removeIf(this::isGeneratedColumn);
         fields.addAll(getOrderedPkList(beforeImage, row, JdbcConstants.MYSQL));
 
         // delete sql undo log before image all field come from table meta, need add escape.
@@ -79,6 +83,18 @@ public class MySQLUndoDeleteExecutor extends AbstractUndoExecutor {
                 .collect(Collectors.joining(", "));
 
         return String.format(INSERT_SQL_TEMPLATE, sqlUndoLog.getTableName(), insertColumns, insertValues);
+    }
+
+    @Override
+    protected void undoPrepare(PreparedStatement undoPST, ArrayList<Field> undoValues, List<Field> pkValueList)
+            throws SQLException {
+        undoValues.removeIf(this::isGeneratedColumn);
+        super.undoPrepare(undoPST, undoValues, pkValueList);
+    }
+
+    private boolean isGeneratedColumn(Field field) {
+        ColumnMeta column = getUndoRows().getTableMeta().getColumnMeta(field.getName());
+        return column != null && column.isGenerated();
     }
 
     @Override

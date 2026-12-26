@@ -128,6 +128,7 @@ public class MysqlTableMetaCache extends AbstractTableMetaCache {
                 ResultSet rsIndex = dbmd.getIndexInfo(catalogName, schemaName, tableName, false, true);
                 ResultSet onUpdateColumns = dbmd.getVersionColumns(catalogName, schemaName, tableName)) {
             boolean mixedCaseIdentifiers = dbmd.supportsMixedCaseIdentifiers();
+            int generatedColumnIndex = findGeneratedColumnIndex(rsColumns);
             while (rsColumns.next()) {
                 // getColumns accepts a table name pattern and may return columns from similar tables.
                 String columnTableName = rsColumns.getString("TABLE_NAME");
@@ -155,6 +156,11 @@ public class MysqlTableMetaCache extends AbstractTableMetaCache {
                 col.setOrdinalPosition(rsColumns.getInt("ORDINAL_POSITION"));
                 col.setIsNullAble(rsColumns.getString("IS_NULLABLE"));
                 col.setIsAutoincrement(rsColumns.getString("IS_AUTOINCREMENT"));
+                // Connector/J also reports DEFAULT_GENERATED (e.g. DEFAULT CURRENT_TIMESTAMP) as generated.
+                // Those columns are writable and their original values must be restored.
+                col.setGenerated(generatedColumnIndex > 0
+                        && col.getColumnDef() == null
+                        && "YES".equalsIgnoreCase(rsColumns.getString(generatedColumnIndex)));
                 col.setCaseSensitive(rsmd.isCaseSensitive(col.getOrdinalPosition()));
 
                 if (tm.getAllColumns().containsKey(col.getColumnName())) {
@@ -202,5 +208,15 @@ public class MysqlTableMetaCache extends AbstractTableMetaCache {
             }
         }
         return tm;
+    }
+
+    private int findGeneratedColumnIndex(ResultSet columns) {
+        try {
+            return columns.findColumn("IS_GENERATEDCOLUMN");
+        } catch (SQLException e) {
+            // Drivers predating JDBC 4.1 may not expose this column.
+            logger.debug("Generated column metadata is unavailable", e);
+            return -1;
+        }
     }
 }
