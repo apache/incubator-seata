@@ -30,11 +30,21 @@ import org.apache.seata.sqlparser.struct.TableMetaCache;
 import org.apache.seata.sqlparser.util.JdbcConstants;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.mockito.stubbing.Answer;
 
+import java.sql.Connection;
+import java.sql.DatabaseMetaData;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Types;
+import java.util.Collections;
+import java.util.Properties;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.spy;
 
 /**
  */
@@ -56,6 +66,30 @@ public class OracleTableMetaCacheTest {
     private static Object[][] pkMetas = new Object[][] {new Object[] {"id"}};
 
     private static Object[][] tableMetas = new Object[][] {new Object[] {"", "t", "ot1"}};
+
+    @Test
+    public void readStreamedColumnDefaultBeforeOtherMetadataQueries() throws SQLException {
+        MockDriver driver = new MockDriver(columnMetas, indexMetas, pkMetas, tableMetas);
+        try (Connection connection = driver.connect("jdbc:mock:xxx", new Properties())) {
+            DatabaseMetaData metadata = spy(connection.getMetaData());
+            ResultSet columns = spy(metadata.getColumns("", "T", "OT1", "%"));
+            doReturn(columns).when(metadata).getColumns("", "T", "OT1", "%");
+
+            // Oracle streams DATA_DEFAULT as LONG. Another query on this connection discards unread data.
+            doReturn("MY_SEQ.NEXTVAL", null, null, null).when(columns).getString("COLUMN_DEF");
+            Answer<Object> discardStream = invocation -> {
+                doThrow(new SQLException("Stream closed")).when(columns).getString("COLUMN_DEF");
+                return invocation.callRealMethod();
+            };
+            doAnswer(discardStream).when(metadata).getIndexInfo(null, "T", "OT1", false, true);
+            doAnswer(discardStream).when(metadata).getPrimaryKeys(null, "T", "OT1");
+
+            TableMeta table = new OracleTableMetaCache().resultSetMetaToSchema(metadata, "t.ot1");
+
+            assertEquals("MY_SEQ.NEXTVAL", table.getColumnMeta("id").getColumnDef());
+            assertEquals(Collections.singletonList("id"), table.getPrimaryKeyOnlyName());
+        }
+    }
 
     @Test
     public void getTableMetaTest() throws SQLException {

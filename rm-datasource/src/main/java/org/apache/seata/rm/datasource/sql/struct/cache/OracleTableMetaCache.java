@@ -96,9 +96,8 @@ public class OracleTableMetaCache extends AbstractTableMetaCache {
         tm.setTableName(tableName);
         tm.setCaseSensitive(StringUtils.hasLowerCase(tableName));
 
-        try (ResultSet rsColumns = dbmd.getColumns("", schemaName, tableName, "%");
-                ResultSet rsIndex = dbmd.getIndexInfo(null, schemaName, tableName, false, true);
-                ResultSet rsPrimary = dbmd.getPrimaryKeys(null, schemaName, tableName)) {
+        // Oracle streams COLUMN_DEF as LONG. Finish reading it before another query uses this connection.
+        try (ResultSet rsColumns = dbmd.getColumns("", schemaName, tableName, "%")) {
             while (rsColumns.next()) {
                 ColumnMeta col = new ColumnMeta();
                 col.setTableCat(rsColumns.getString("TABLE_CAT"));
@@ -126,7 +125,9 @@ public class OracleTableMetaCache extends AbstractTableMetaCache {
                 }
                 tm.getAllColumns().put(col.getColumnName(), col);
             }
+        }
 
+        try (ResultSet rsIndex = dbmd.getIndexInfo(null, schemaName, tableName, false, true)) {
             while (rsIndex.next()) {
                 String indexName = rsIndex.getString("INDEX_NAME");
                 if (StringUtils.isNullOrEmpty(indexName)) {
@@ -160,6 +161,9 @@ public class OracleTableMetaCache extends AbstractTableMetaCache {
                 throw new ShouldNeverHappenException(
                         String.format("Could not found any index in the table: %s", tableName));
             }
+        }
+
+        try (ResultSet rsPrimary = dbmd.getPrimaryKeys(null, schemaName, tableName)) {
             // when we create a primary key constraint oracle will uses and existing unique index.
             // if we create a unique index before create a primary constraint in the same column will cause the problem
             // that primary key constraint name was different from the unique name.
