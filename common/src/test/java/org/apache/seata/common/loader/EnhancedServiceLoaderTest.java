@@ -223,8 +223,92 @@ public class EnhancedServiceLoaderTest {
     }
 
     @Test
+    public void reloadsOnlyTheUnloadedProvider() {
+        EnhancedServiceLoader.unload(Hello.class);
+        try {
+            Hello english = EnhancedServiceLoader.load(Hello.class, "EnglishHello");
+            Hello chinese = EnhancedServiceLoader.load(Hello.class, "ChineseHello");
+
+            EnhancedServiceLoader.unload(Hello.class, "unknown");
+            assertThat(EnhancedServiceLoader.load(Hello.class, "EnglishHello")).isSameAs(english);
+            EnhancedServiceLoader.unload(Hello.class, "EnglishHello");
+
+            Hello reloaded = EnhancedServiceLoader.load(Hello.class, "EnglishHello");
+            assertThat(reloaded).isInstanceOf(EnglishHello.class).isNotSameAs(english);
+            assertThat(EnhancedServiceLoader.load(Hello.class, "englishhello")).isSameAs(reloaded);
+            assertThat(EnhancedServiceLoader.load(Hello.class, "ChineseHello")).isSameAs(chinese);
+        } finally {
+            EnhancedServiceLoader.unload(Hello.class);
+        }
+    }
+
+    @Test
+    public void loadAllRediscoversProvidersAfterConsecutiveCaseInsensitiveUnloads() {
+        EnhancedServiceLoader.unload(Hello.class);
+        try {
+            Hello english = EnhancedServiceLoader.load(Hello.class, "EnglishHello");
+            Hello chinese = EnhancedServiceLoader.load(Hello.class, "ChineseHello");
+            Hello french = EnhancedServiceLoader.load(Hello.class, "FrenchHello");
+
+            EnhancedServiceLoader.unload(Hello.class, "englishhello");
+            EnhancedServiceLoader.unload(Hello.class, "FRENCHHELLO");
+
+            List<Hello> providers = EnhancedServiceLoader.loadAll(Hello.class);
+            assertThat(providers).hasSize(4).contains(chinese).doesNotContain(english, french);
+            assertThat(providers.get(1)).isSameAs(EnhancedServiceLoader.load(Hello.class, "EnglishHello"));
+            assertThat(providers.get(2)).isSameAs(EnhancedServiceLoader.load(Hello.class, "FrenchHello"));
+        } finally {
+            EnhancedServiceLoader.unload(Hello.class);
+        }
+    }
+
+    @Test
+    public void unloadingTheOnlyProviderTwiceStillAllowsReload() {
+        EnhancedServiceLoader.unload(Hello2.class);
+        try {
+            Hello2 first = EnhancedServiceLoader.load(Hello2.class, "JapaneseHello", new Object[] {"first"});
+            EnhancedServiceLoader.unload(Hello2.class, "JapaneseHello");
+            EnhancedServiceLoader.unload(Hello2.class, "JapaneseHello");
+
+            Hello2 reloaded = EnhancedServiceLoader.load(Hello2.class, "JapaneseHello", new Object[] {"second"});
+            assertThat(reloaded).isInstanceOf(JapaneseHello.class).isNotSameAs(first);
+            assertThat(EnhancedServiceLoader.load(Hello2.class, "JapaneseHello"))
+                    .isSameAs(reloaded);
+        } finally {
+            EnhancedServiceLoader.unload(Hello2.class);
+        }
+    }
+
+    public interface MixedService {}
+
+    public static class UnnamedProvider implements MixedService {}
+
+    @LoadLevel(name = "named", order = -1)
+    public static class NamedProvider implements MixedService {}
+
+    @Test
+    public void unloadingNamedProviderPreservesUnnamedSingleton() {
+        try {
+            MixedService unnamed = EnhancedServiceLoader.load(MixedService.class);
+            MixedService named = EnhancedServiceLoader.load(MixedService.class, "named");
+            assertThat(unnamed).isInstanceOf(UnnamedProvider.class);
+
+            EnhancedServiceLoader.unload(MixedService.class, "named");
+
+            assertThat(EnhancedServiceLoader.load(MixedService.class)).isSameAs(unnamed);
+            assertThat(EnhancedServiceLoader.load(MixedService.class, "named"))
+                    .isInstanceOf(NamedProvider.class)
+                    .isNotSameAs(named);
+        } finally {
+            EnhancedServiceLoader.unload(MixedService.class);
+        }
+    }
+
+    @Test
     public void testUnload() {
         Assertions.assertThrows(IllegalArgumentException.class, () -> EnhancedServiceLoader.unload(Hello.class, null));
+        Assertions.assertThrows(
+                IllegalArgumentException.class, () -> EnhancedServiceLoader.unload(null, "EnglishHello"));
         Hello load = EnhancedServiceLoader.load(Hello.class, "FrenchHello");
         Assertions.assertDoesNotThrow(() -> EnhancedServiceLoader.unload(Hello.class, "FrenchHello"));
     }
