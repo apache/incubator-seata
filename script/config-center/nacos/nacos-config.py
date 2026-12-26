@@ -17,72 +17,68 @@
 # limitations under the License.
 #
 
+import argparse
 import http.client
 import sys
-import getopt as opts
-import urllib.parse
-import re
+from pathlib import Path
+from urllib.parse import urlencode
 
 
-def get_params() -> dict:
-    params = {
-        '-h': '127.0.0.1',
-        '-p': '8848',
-        '-t': '',
-        '-g': 'SEATA_GROUP',
-        '-u': '',
-        '-w': ''
-    }
-    inputs, args = opts.getopt(sys.argv[1:], shortopts='h:p:t:g:u:w:')
-    for k, v in inputs:
-        params[k] = v
-    print(params)
-    return params
+def publish(args, data_id, content):
+    fields = {'group': args.group, 'tenant': args.tenant, 'dataId': data_id, 'content': content}
+    if args.username and args.password:
+        fields.update(username=args.username, password=args.password)
+    if args.data_id:
+        fields['type'] = 'properties'
 
-def error_exit():
-    print('python nacos-config.py [-h host] [-p port] [-t tenant] [-g group] [-u username] [-w password]')
-    exit()
-
-def get_pair(line: str) -> tuple:
-    res = re.match(r"([\.\w]+)=(.*)",line)
-    return res.groups() if res is not None else ['','']
+    conn = http.client.HTTPConnection(args.host, args.port, timeout=30)
+    try:
+        conn.request('POST', '/nacos/v1/cs/configs', body=urlencode(fields),
+                     headers={'Content-Type': 'application/x-www-form-urlencoded'})
+        response = conn.getresponse()
+        success = response.status == 200 and response.read().strip() == b'true'
+    finally:
+        conn.close()
+    print(data_id, 'success' if success else 'failed')
+    return success
 
 
-headers = {
-    'content-type': "application/x-www-form-urlencoded"
-}
+def main():
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument('--help', action='help')
+    parser.add_argument('-h', dest='host', default='127.0.0.1')
+    parser.add_argument('-p', dest='port', type=int, default=8848)
+    parser.add_argument('-t', dest='tenant', default='')
+    parser.add_argument('-g', dest='group', default='SEATA_GROUP')
+    parser.add_argument('-u', dest='username', default='')
+    parser.add_argument('-w', dest='password', default='')
+    parser.add_argument('-d', dest='data_id', help='Publish config.txt as a single properties file')
+    args = parser.parse_args()
+    if args.data_id is not None and not args.data_id.strip():
+        parser.error('Data ID cannot be empty')
 
-hasError = False
+    path = Path(__file__).resolve().parent.parent / 'config.txt'
+    with path.open(encoding='utf-8', newline='') as config:
+        content = config.read()
+    if not content.strip():
+        parser.error('Empty config.txt')
+    if args.data_id:
+        return publish(args, args.data_id, content)
 
-params = get_params()
+    success = True
+    for line in content.splitlines():
+        key, _, value = line.partition('=')
+        key = key.strip()
+        value = value.lstrip()
+        if not key or key.startswith(('#', '!')) or not value:
+            continue
+        if not publish(args, key, value):
+            success = False
+    return success
 
-url_prefix = f"{params['-h']}:{params['-p']}"
-tenant = params['-t']
-username = params['-u']
-password = params['-w']
-group = params['-g']
-url_postfix_base = f'/nacos/v1/cs/configs?group={group}&tenant={tenant}'
 
-if username != '' and password != '':
-    url_postfix_base += f'&username={username}&password={password}'
-
-if url_prefix == ':':
-    error_exit()
-
-for line in open('../config.txt'):
-    pair = get_pair(line.rstrip("\n"))
-    if len(pair) < 2 or pair[0] == '' or pair[0].startswith("#") or pair[1] == '':
-        continue
-    url_postfix = url_postfix_base + f'&dataId={urllib.parse.quote(str(pair[0]))}&content={urllib.parse.quote(str(pair[1])).strip()}'
-    conn = http.client.HTTPConnection(url_prefix)
-    conn.request("POST", url_postfix, headers=headers)
-    res = conn.getresponse()
-    data = res.read().decode("utf-8")
-    if data != "true":
-        hasError = True
-    print(f"{pair[0]}={pair[1]} {data if hasError else 'success'}")
-
-if hasError:
-    print("init nacos config fail.")
-else:
-    print("init nacos config finished, please start seata-server.")
+if __name__ == '__main__':
+    try:
+        sys.exit(0 if main() else 1)
+    except (OSError, http.client.HTTPException) as error:
+        sys.exit(f'Failed to publish Nacos configuration: {error}')
