@@ -48,12 +48,9 @@ export function isDarwinApfs(path: string, probe = spawnSync): boolean {
   return result.status === 0 && !result.error;
 }
 
-// Mode bits do not describe Darwin ACL grants. Reject any extended ACL,
-// including inherited entries. -e lists entries even when an xattr masks
-// the "+" mode marker. Accept only a single, unambiguous long listing.
-export function darwinAclFree(path: string, probe = spawnSync): boolean {
-  if (!path.startsWith("/") || /[\r\n]/.test(path)) return false;
-  const result = probe("/bin/ls", ["-ldne", path], {
+function safeDarwinAcls(paths: string[], privateLeaf: boolean, probe = spawnSync): boolean {
+  if (paths.some(path => !path.startsWith("/") || /[\r\n]/.test(path))) return false;
+  const result = probe("/bin/ls", ["-ldne", ...paths], {
     encoding: "utf8",
     timeout: 1000,
     killSignal: "SIGKILL",
@@ -61,9 +58,29 @@ export function darwinAclFree(path: string, probe = spawnSync): boolean {
   });
   if (result.status !== 0 || result.error || result.stderr !== "" ||
       typeof result.stdout !== "string") return false;
-  const listing = result.stdout;
-  return /^[d-][rwxstST-]{9}[@ ] +[0-9]+ +[0-9]+ +[0-9]+ +[0-9]+ /.test(listing) &&
-    listing.endsWith(" " + path + "\n") && listing.indexOf("\n") === listing.length - 1;
+  const lines = result.stdout.split("\n");
+  if (lines.pop() !== "") return false;
+  let cursor = 0;
+  for (const [index, path] of paths.entries()) {
+    const listing = lines[cursor++];
+    if (!listing || !/^[d-][rwxstST-]{9}[@+ ] +\d+ +\d+ +\d+ +\d+ /.test(listing) ||
+        !listing.endsWith(" " + path)) return false;
+    const start = cursor;
+    while (cursor < lines.length) {
+      const entry = /^\s*\d+: \S+ (?:inherited )?(allow|deny) ([a-z_,]+)$/.exec(lines[cursor]!);
+      if (!entry) break;
+      if (privateLeaf && index === paths.length - 1) return false;
+      if (entry[1] === "allow" && !entry[2]!.split(",").every(right =>
+        ["list", "search", "readattr", "readextattr", "readsecurity"].includes(right))) return false;
+      cursor++;
+    }
+    if (listing[10] === "+" && cursor === start) return false;
+  }
+  return cursor === lines.length;
+}
+
+export function darwinAclFree(path: string, probe = spawnSync): boolean {
+  return safeDarwinAcls([path], true, probe);
 }
 
 function localFilesystem(path: string): boolean {
@@ -148,11 +165,11 @@ export class PrivateDirectory {
         }
         const final = i === parts.length - 1;
         if (
-          final
-            ? stat.uid !== process.getuid() || (stat.mode & 0o077) !== 0 ||
-              (process.platform === "darwin" && !darwinAclFree(next))
+          (process.platform === "darwin" && !safeDarwinAcls([next], final)) ||
+          (final
+            ? stat.uid !== process.getuid() || (stat.mode & 0o077) !== 0
             : (stat.uid !== 0 && stat.uid !== process.getuid()) ||
-              ((stat.mode & 0o022) !== 0 && (stat.mode & 0o1000) === 0)
+              ((stat.mode & 0o022) !== 0 && (stat.mode & 0o1000) === 0))
         )
           throw new CliError(
             "policy",
@@ -182,9 +199,11 @@ export class PrivateDirectory {
   assertCurrent(): void {
     if (process.platform !== "darwin") return;
     let prefix = "/";
+    const paths: string[] = [];
     const parts = this.path.split("/").filter(Boolean);
     for (const [index, part] of parts.entries()) {
       prefix = resolve(prefix, part);
+      paths.push(prefix);
       const named = lstatSync(prefix);
       const final = index === parts.length - 1;
       const unsafeMode = final ? (named.mode & 0o077) !== 0 :
@@ -196,10 +215,10 @@ export class PrivateDirectory {
     }
     const named = lstatSync(this.path), opened = fstatSync(this.fd);
     if (named.dev !== opened.dev || named.ino !== opened.ino || !localFilesystem(this.path) ||
-        !darwinAclFree(this.path))
+        !safeDarwinAcls(paths, true))
       throw new CliError("policy", "store_unsafe", "Private directory identity changed.");
   }
-  file(name: string, create = true): number {
+  file(name: string, create: boolean | "exclusive" = true): number {
     if (!/^[a-zA-Z0-9_.-]+$/.test(name) || name === "." || name === "..")
       throw new CliError("policy", "unsafe_path", "Invalid internal filename.");
     let fd: number | undefined;
@@ -210,7 +229,7 @@ export class PrivateDirectory {
         constants.O_RDWR |
           constants.O_NOFOLLOW |
           constants.O_NONBLOCK |
-          (create ? constants.O_CREAT : 0),
+          (create ? constants.O_CREAT : 0) | (create === "exclusive" ? constants.O_EXCL : 0),
         0o600,
       );
       this.assertCurrent();
@@ -251,11 +270,11 @@ export class PrivateDirectory {
     }
     return fd;
   }
-  checkAuxiliary(): boolean {
+  checkAuxiliary(database = "state.db"): boolean {
     let found = false;
     this.assertCurrent();
-    for (const name of ["state.db-wal", "state.db-shm", "state.db-journal"]) {
-      const path = this.path + "/" + name;
+    for (const suffix of ["-wal", "-shm", "-journal"]) {
+      const path = this.path + "/" + database + suffix;
       const stat = lstatSync(path, { throwIfNoEntry: false });
       if (!stat) continue;
       if (!stat.isFile() || stat.uid !== process.getuid?.() ||

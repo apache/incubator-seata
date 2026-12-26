@@ -21,7 +21,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFile, spawn } from "node:child_process";
-import { darwinAclFree, isDarwinApfs } from "../dist/platform/private-directory.js";
+import { darwinAclFree, isDarwinApfs, PrivateDirectory } from "../dist/platform/private-directory.js";
 import { promisify } from "node:util";
 
 const execute = promisify(execFile);
@@ -92,6 +92,44 @@ test("concurrent first opens share one store", async t => {
   const { run } = sandbox(t);
   const results = await Promise.all(Array.from({ length: 6 }, () => run(["profile", "list"])));
   for (const result of results) assert.deepEqual(result.data.profiles, []);
+});
+
+test("concurrent first writes survive initialization in one database", async t => {
+  const { run } = sandbox(t);
+  const config = JSON.parse(readFileSync(fixture, "utf8")).input.config;
+  const requests = Array.from({ length: 6 }, (_, index) => ({ ...config, name: "profile-" + index }));
+  const results = await Promise.all(requests.map(input =>
+    run(["profile", "create", "--config", JSON.stringify(input)])));
+  const listing = (await run(["profile", "list"])).data;
+  assert.deepEqual(listing.profiles.map(item => item.profile_id), results.map(item => item.data.profile.profile_id));
+  assert.equal(new Set(listing.profiles.map(item => item.revision)).size, requests.length);
+});
+
+test("the next process can initialize after a crash during schema creation", async t => {
+  const { state, run } = sandbox(t);
+  const worker = new URL("../dist/adapter/statestore/worker.js", import.meta.url);
+  const interrupt = "data:text/javascript," + encodeURIComponent(`
+    import { DatabaseSync } from "node:sqlite";
+    const exec = DatabaseSync.prototype.exec;
+    DatabaseSync.prototype.exec = function(sql) {
+      const result = exec.call(this, sql);
+      if (sql.includes("CREATE TABLE store_meta")) process.kill(process.pid, "SIGKILL");
+      return result;
+    };
+  `);
+  await assert.rejects(execute(process.execPath, ["-e", `
+    const { Worker } = require("node:worker_threads");
+    const worker = new Worker(new URL(process.argv[1]), {
+      workerData: { directory: process.argv[2] }, execArgv: ["--import", process.argv[3]],
+    });
+    worker.on("message", () => process.exit(1));
+    worker.postMessage({ id: 1, op: "profile.list", args: {}, deadline: performance.now() + 10000 });
+  `, worker.href, state, interrupt], { timeout: 15000 }), { signal: "SIGKILL" });
+  assert.equal(existsSync(join(state, "state.db")), false);
+  assert.equal(existsSync(join(state, "state.db-journal")), false);
+  const created = (await run(["invoke", "--file", fixture])).data.profile;
+  const saved = (await run(["profile", "get", "--name", created.name])).data.profile;
+  assert.deepEqual(saved, created);
 });
 
 test("an empty database with an initialization journal waits for rollback", async t => {
@@ -516,6 +554,30 @@ test("Darwin private storage rejects ACLs and inconclusive listings", () => {
   assert.ok(!check(""));
   assert.ok(!check(line, { stderr: "permission denied" }));
   assert.ok(!check(line, { status: null, error: new Error("timeout") }));
+});
+
+test("Darwin checks ancestor ACLs during traversal and revalidation", {
+  skip: process.platform !== "darwin",
+}, async t => {
+  const { state, run } = sandbox(t);
+  mkdirSync(state, { mode: 0o755 });
+  const leaf = join(state, "nested", "private");
+  const options = { env: { ...process.env, SEATA_AI_STATE_DIR: leaf } };
+  await execute("/bin/chmod", ["+a", "everyone deny delete", state]);
+  await execute("/bin/chmod", ["+a", "everyone allow list,search", state]);
+  const directory = new PrivateDirectory(leaf);
+  try {
+    directory.assertCurrent();
+    await execute("/bin/chmod", ["+a", "everyone allow delete_child", state]);
+    assert.equal(statSync(state).mode & 0o022, 0);
+    assert.throws(() => directory.assertCurrent(), { subtype: "store_unsafe" });
+    assert.equal((await run(["profile", "list"], 6, options)).error.subtype, "store_unsafe");
+    assert.equal((await run(["capabilities"], 0, options)).data.runtime.storage_safe, "unavailable");
+    assert.equal(existsSync(join(leaf, "state.db")), false);
+  } finally {
+    directory.close();
+    await execute("/bin/chmod", ["-N", state]);
+  }
 });
 
 test("Darwin ACL grants make the directory, database and sidecars unsafe", {

@@ -52,7 +52,13 @@ target. Profile commands work offline. The SQLite database lives under
 `~/.seata-ai`; set `SEATA_AI_STATE_DIR` to use a different private directory.
 The directory must be owned by the current user with no group or other access,
 on a supported local filesystem (APFS on macOS, checked using the system
-`/bin/df`).
+`/bin/df`). On macOS, the CLI checks the parent directories for ACLs that
+allow changes to the path. The private directory and database files must
+have no extended ACLs.
+
+The first profile command builds the database in a private temporary file
+and publishes it as `state.db` after the schema transaction commits. If the
+process stops before publication, the next profile command can start again.
 
 ```sh
 node dist/cli.js invoke --file test/contract/r11/examples/invocations/profile.create.json

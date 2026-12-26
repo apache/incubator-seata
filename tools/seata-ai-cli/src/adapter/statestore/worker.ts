@@ -14,7 +14,7 @@
 // limitations under the License.
 import { parentPort, workerData } from "node:worker_threads";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
-import { closeSync, fstatSync, readSync, statSync } from "node:fs";
+import { closeSync, fstatSync, lstatSync, readSync, renameSync, statSync, unlinkSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { PrivateDirectory } from "../../platform/private-directory.js";
 import { resource } from "../../resources.js";
@@ -118,9 +118,9 @@ function nextProfileRevision(): number {
     throw new CliError("policy", "revision_limit", "Profile revision range exhausted.");
   return revision;
 }
-function schemaFingerprint(): string {
+function schemaFingerprint(connection: DatabaseSync): string {
   const entries = waitForLock(() =>
-    database().prepare(
+    connection.prepare(
       "SELECT type,name,tbl_name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name",
     ).all(),
   );
@@ -133,36 +133,82 @@ function unrecognizedStore(): CliError {
 // big-endian header fields on the verified descriptor before SQLite opens it.
 // The schema, fingerprints and integrity are still checked on the live DB.
 const applicationId = 0x53454154;
-function checkStoreHeader(fd: number, dir: PrivateDirectory, existing: boolean): void {
+function checkStoreHeader(fd: number): void {
   const header = Buffer.alloc(100);
-  // The first transaction creates its journal before writing page one.
-  // Never let SQLite recover an unidentified file while waiting for the
-  // initializer to commit or roll back.
-  let bytes: number;
-  for (;;) {
-    const hasAuxiliary = dir.checkAuxiliary();
-    bytes = readSync(fd, header, 0, header.length, 0);
-    if (bytes !== 0) break;
-    if (!hasAuxiliary) {
-      if (existing) throw unrecognizedStore();
-      return;
-    }
-    const remaining = operationDeadline - performance.now();
-    if (remaining <= 0)
-      throw new CliError("conflict", "store_busy", "StateStore initialization did not finish in time.");
-    Atomics.wait(lockWait, 0, 0, Math.min(25, remaining));
-  }
+  const bytes = readSync(fd, header, 0, header.length, 0);
   if (bytes !== header.length || !header.subarray(0, 16).equals(Buffer.from("SQLite format 3\0")) ||
       header.readUInt32BE(60) !== 1 || header.readUInt32BE(68) !== applicationId)
     throw unrecognizedStore();
 }
-function storeVersion(): 0 | 1 {
-  const meta = row(
-    "SELECT user_version,application_id,EXISTS(SELECT 1 FROM sqlite_schema) AS has_schema FROM pragma_user_version,pragma_application_id",
-  );
-  if (meta?.user_version === 1 && meta.application_id === applicationId) return 1;
-  if (meta?.user_version === 0 && meta.application_id === 0 && meta.has_schema === 0) return 0;
-  throw unrecognizedStore();
+
+function createStore(path: string): void {
+  const schema = resource("api/store/schema.sql").toString("utf8");
+  const staging = new DatabaseSync(path);
+  try {
+    staging.exec("PRAGMA journal_mode=MEMORY; BEGIN IMMEDIATE");
+    staging.exec(schema);
+    staging.prepare(
+      "INSERT INTO store_meta(singleton,state_store_id,schema_version,created_at) VALUES(1,?,1,?)",
+    ).run(randomUUID(), now());
+    staging.exec(`PRAGMA application_id=${applicationId}; PRAGMA user_version=1`);
+    const put = staging.prepare("INSERT INTO local_settings VALUES(?,?)");
+    put.run("ddl_digest", digest(schema));
+    put.run("schema_fingerprint", schemaFingerprint(staging));
+    staging.exec("COMMIT");
+  } finally {
+    staging.close();
+  }
+}
+
+function initializeStore(dir: PrivateDirectory): void {
+  const lockName = ".state-init.lock";
+  const lockFd = dir.file(lockName);
+  let lock: DatabaseSync | undefined;
+  try {
+    if (fstatSync(lockFd).size !== 0 || dir.checkAuxiliary(lockName)) throw unrecognizedStore();
+    const guard = new DatabaseSync(dir.path + "/" + lockName);
+    lock = guard;
+    waitForLock(() => guard.exec("PRAGMA journal_mode=MEMORY"));
+    waitForLock(() => guard.exec("BEGIN IMMEDIATE"));
+    const path = dir.path + "/state.db";
+    const empty = lstatSync(path, { throwIfNoEntry: false });
+    if (empty) {
+      if (empty.size !== 0 || !empty.isFile()) return;
+      closeSync(dir.file("state.db", false));
+      while (dir.checkAuxiliary()) {
+        if (lstatSync(path).size !== 0) return;
+        const remaining = operationDeadline - performance.now();
+        if (remaining <= 0)
+          throw new CliError("conflict", "store_busy", "StateStore initialization did not finish in time.");
+        Atomics.wait(lockWait, 0, 0, Math.min(25, remaining));
+      }
+    }
+    const name = ".state-init-" + randomUUID();
+    const staging = dir.path + "/" + name;
+    const fd = dir.file(name, "exclusive");
+    const prepared = fstatSync(fd);
+    try {
+      createStore(staging);
+      checkStoreHeader(fd);
+      if (dir.checkAuxiliary()) throw unrecognizedStore();
+      const source = lstatSync(staging);
+      if (source.ino !== prepared.ino || source.dev !== prepared.dev || source.nlink !== 1)
+        throw unrecognizedStore();
+      const target = lstatSync(path, { throwIfNoEntry: false });
+      if (target?.dev !== empty?.dev || target?.ino !== empty?.ino ||
+          (target && (target.size !== 0 || target.nlink !== 1)))
+        throw unrecognizedStore();
+      budget();
+      renameSync(staging, path);
+    } finally {
+      closeSync(fd);
+      const remaining = lstatSync(staging, { throwIfNoEntry: false });
+      if (remaining && remaining.ino === prepared.ino && remaining.dev === prepared.dev) unlinkSync(staging);
+    }
+  } finally {
+    lock?.close();
+    closeSync(lockFd);
+  }
 }
 function storeError(error: unknown): CliError {
   if (isLockError(error))
@@ -173,9 +219,12 @@ function openStore(existing: boolean): void {
   if (startupFailure) throw startupFailure;
   if (db) return;
   directory = new PrivateDirectory(str(object(workerData).directory), !existing);
-  databaseFd = directory.file("state.db", !existing);
-  checkStoreHeader(databaseFd, directory, existing);
   const path = directory.path + "/state.db";
+  if (!existing && !lstatSync(path, { throwIfNoEntry: false })?.size)
+    initializeStore(directory);
+  databaseFd = directory.file("state.db", false);
+  directory.checkAuxiliary();
+  checkStoreHeader(databaseFd);
   db = waitForLock(() => new DatabaseSync(path, {
     enableForeignKeyConstraints: true,
     enableDoubleQuotedStringLiterals: false,
@@ -191,21 +240,9 @@ function openStore(existing: boolean): void {
       "Database identity changed while opening.",
     );
   budget();
-  if (storeVersion() === 0) {
-    if (existing) throw unrecognizedStore();
-    tx(() => {
-      if (storeVersion() !== 0) return;
-      database().exec(resource("api/store/schema.sql").toString("utf8"));
-      run(
-        "INSERT INTO store_meta(singleton,state_store_id,schema_version,created_at) VALUES(1,?,1,?)",
-        randomUUID(), now(),
-      );
-      database().exec(`PRAGMA application_id=${applicationId}; PRAGMA user_version=1`);
-      run("INSERT INTO local_settings VALUES(?,?)", "ddl_digest", digest(resource("api/store/schema.sql").toString("utf8")));
-      run("INSERT INTO local_settings VALUES(?,?)", "schema_fingerprint", schemaFingerprint());
-    });
-  }
-  if (row("SELECT schema_version FROM store_meta WHERE singleton=1")?.schema_version !== 1)
+  if (row("PRAGMA user_version")?.user_version !== 1 ||
+      row("PRAGMA application_id")?.application_id !== applicationId ||
+      row("SELECT schema_version FROM store_meta WHERE singleton=1")?.schema_version !== 1)
     throw unrecognizedStore();
   if (
     row("PRAGMA quick_check")?.quick_check !== "ok" ||
@@ -227,7 +264,7 @@ function openStore(existing: boolean): void {
     );
   if (
     row("SELECT value FROM local_settings WHERE key='schema_fingerprint'")
-      ?.value !== schemaFingerprint()
+      ?.value !== schemaFingerprint(db)
   )
     throw new CliError(
       "policy",
