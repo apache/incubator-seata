@@ -62,6 +62,19 @@ public class ColumnMetaTest {
     }
 
     @Test
+    public void testGeneratedFlagInColumnDescription() {
+        ColumnMeta column = new ColumnMeta();
+        column.setIsAutoincrement("YES");
+        assertFalse(column.isGenerated());
+        assertTrue(column.toString().contains("isGenerated=false"));
+
+        column.setIsAutoincrement("NO");
+        column.setGenerated(true);
+        assertTrue(column.isGenerated());
+        assertTrue(column.toString().contains("isGenerated=true"));
+    }
+
+    @Test
     public void testAutoincrement() {
         ColumnMeta column = new ColumnMeta();
 

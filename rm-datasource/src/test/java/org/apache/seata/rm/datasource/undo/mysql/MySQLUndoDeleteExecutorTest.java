@@ -106,6 +106,9 @@ public class MySQLUndoDeleteExecutorTest extends BaseExecutorTest {
         ColumnMeta generated = new ColumnMeta();
         generated.setGenerated(true);
         Mockito.when(meta.getColumnMeta("amount")).thenReturn(generated);
+        ColumnMeta quantity = new ColumnMeta();
+        quantity.setColumnDef("(1 + 1)");
+        Mockito.when(meta.getColumnMeta("quantity")).thenReturn(quantity);
 
         TableRecords before = new TableRecords(meta);
         for (int i = 1; i <= 2; i++) {
