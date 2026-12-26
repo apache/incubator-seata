@@ -428,6 +428,15 @@ public class GlobalTransactionalInterceptorHandler extends AbstractProxyInvocati
         return false;
     }
 
+    /**
+     * Only the standalone default handler is known to hold no target-specific state.
+     */
+    public boolean isReusable() {
+        return getClass() == GlobalTransactionalInterceptorHandler.class
+                && nextInvocationHandlerChain == null
+                && aspectTransactional == null;
+    }
+
     @Override
     public Set<String> getMethodsToProxy() {
         return methodsToProxy;

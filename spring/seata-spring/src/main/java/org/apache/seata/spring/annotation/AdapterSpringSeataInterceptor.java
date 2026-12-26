@@ -30,10 +30,19 @@ import javax.annotation.Nullable;
 public class AdapterSpringSeataInterceptor implements MethodInterceptor, SeataInterceptor, Ordered {
 
     private ProxyInvocationHandler proxyInvocationHandler;
+    // Each proxy can have a different transaction advisor order even when it shares a handler.
+    private Integer localOrder;
 
     public AdapterSpringSeataInterceptor(ProxyInvocationHandler proxyInvocationHandler) {
+        this(proxyInvocationHandler, false);
+    }
+
+    AdapterSpringSeataInterceptor(ProxyInvocationHandler proxyInvocationHandler, boolean sharedHandler) {
         Assert.notNull(proxyInvocationHandler, "proxyInvocationHandler must not be null");
         this.proxyInvocationHandler = proxyInvocationHandler;
+        if (sharedHandler) {
+            localOrder = proxyInvocationHandler.getOrder();
+        }
     }
 
     @Nullable
@@ -46,12 +55,16 @@ public class AdapterSpringSeataInterceptor implements MethodInterceptor, SeataIn
 
     @Override
     public int getOrder() {
-        return proxyInvocationHandler.getOrder();
+        return localOrder == null ? proxyInvocationHandler.getOrder() : localOrder;
     }
 
     @Override
     public void setOrder(int order) {
-        proxyInvocationHandler.setOrder(order);
+        if (localOrder == null) {
+            proxyInvocationHandler.setOrder(order);
+        } else {
+            localOrder = order;
+        }
     }
 
     @Override

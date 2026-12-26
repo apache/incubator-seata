@@ -659,11 +659,10 @@ class GlobalTransactionScannerTest {
         // First call should process the bean
         Object result1 = scanner.wrapIfNecessary(testBean, beanName, cacheKey);
 
-        // Second call with same bean name should return same bean (already in PROXYED_SET)
-        Object result2 = scanner.wrapIfNecessary(testBean, beanName, cacheKey);
+        Object result2 = scanner.wrapIfNecessary(result1, beanName, cacheKey);
 
         Assertions.assertNotNull(result1);
-        Assertions.assertNotNull(result2);
+        Assertions.assertSame(result1, result2);
     }
 
     @Test
