@@ -61,6 +61,9 @@ public class RedisLuaTransactionStoreManager extends RedisTransactionStoreManage
 
     private static final String DELETE_TRANSACTION_DO_LUA_FILE_NAME = LUA_PREFIX + "deleteTransactionDO.lua";
 
+    private static final String BATCH_DELETE_GLOBAL_TRANSACTION_DO_LUA_FILE_NAME =
+            LUA_PREFIX + "batchDeleteGlobalTransactionDO.lua";
+
     private static final String UPDATE_BRANCH_TRANSACTION_DO_LUA_FILE_NAME =
             LUA_PREFIX + "updateBranchTransactionDO.lua";
 
@@ -82,6 +85,7 @@ public class RedisLuaTransactionStoreManager extends RedisTransactionStoreManage
     private void initRedisMode() {
         loadLuaFile(INSERT_TRANSACTION_DO_LUA_FILE_NAME, "insertTransactionDO");
         loadLuaFile(DELETE_TRANSACTION_DO_LUA_FILE_NAME, "deleteTransactionDO");
+        loadLuaFile(BATCH_DELETE_GLOBAL_TRANSACTION_DO_LUA_FILE_NAME, "batchDeleteGlobalTransactionDO");
         loadLuaFile(UPDATE_BRANCH_TRANSACTION_DO_LUA_FILE_NAME, "updateBranchTransactionDO");
         loadLuaFile(UPDATE_GLOBAL_TRANSACTION_DO_LUA_FILE_NAME, "updateGlobalTransactionDO");
         loadLuaFile(ROLLBACK_GLOBAL_TRANSACTION_DO_LUA_FILE_NAME, "rollbackGlobalTransactionDO");
@@ -273,18 +277,30 @@ public class RedisLuaTransactionStoreManager extends RedisTransactionStoreManage
 
     @Override
     protected boolean deleteGlobalTransactionDO(GlobalTransactionDO globalTransactionDO) {
+        String globalKey = buildGlobalKeyByTransactionId(globalTransactionDO.getTransactionId());
+        String globalStatus = buildGlobalStatus(globalTransactionDO.getStatus());
         String luaSHA = LOCK_SHA_MAP.get(DELETE_TRANSACTION_DO_LUA_FILE_NAME);
         if (luaSHA == null) {
             return super.deleteGlobalTransactionDO(globalTransactionDO);
         }
         try (Jedis jedis = JedisPooledFactory.getJedisInstance()) {
             // lua mode
-            LuaParser.jedisEvalSha(
-                    jedis,
-                    luaSHA,
-                    DELETE_TRANSACTION_DO_LUA_FILE_NAME,
-                    buildDeleteGlobalLuaKeys(globalTransactionDO),
-                    buildDeleteGlobalLuaArgs(globalTransactionDO));
+            List<String> keys = new ArrayList<String>() {
+                {
+                    add(globalKey);
+                    add(globalStatus);
+                    add(REDIS_KEY_GLOBAL_XID);
+                    add(REDIS_SEATA_BEGIN_TRANSACTIONS_KEY);
+                }
+            };
+            List<String> args = new ArrayList<String>() {
+                {
+                    add("global");
+                    add(globalTransactionDO.getXid());
+                    add(String.valueOf(globalTransactionDO.getStatus()));
+                }
+            };
+            LuaParser.jedisEvalSha(jedis, luaSHA, DELETE_TRANSACTION_DO_LUA_FILE_NAME, keys, args);
             return true;
         } catch (Exception ex) {
             throw new RedisException(ex);
@@ -305,7 +321,7 @@ public class RedisLuaTransactionStoreManager extends RedisTransactionStoreManage
         if (validDOs.isEmpty()) {
             return true;
         }
-        String luaSHA = LOCK_SHA_MAP.get(DELETE_TRANSACTION_DO_LUA_FILE_NAME);
+        String luaSHA = LOCK_SHA_MAP.get(BATCH_DELETE_GLOBAL_TRANSACTION_DO_LUA_FILE_NAME);
         if (luaSHA == null) {
             return super.deleteGlobalTransactionDOs(validDOs);
         }
@@ -323,8 +339,8 @@ public class RedisLuaTransactionStoreManager extends RedisTransactionStoreManage
                 for (GlobalTransactionDO globalTransactionDO : chunk) {
                     pipeline.evalsha(
                             luaSHA,
-                            buildDeleteGlobalLuaKeys(globalTransactionDO),
-                            buildDeleteGlobalLuaArgs(globalTransactionDO));
+                            buildBatchDeleteGlobalLuaKeys(globalTransactionDO),
+                            buildBatchDeleteGlobalLuaArgs(globalTransactionDO));
                 }
                 results = pipeline.syncAndReturnAll();
             }
@@ -344,9 +360,9 @@ public class RedisLuaTransactionStoreManager extends RedisTransactionStoreManage
                 LuaParser.jedisEvalSha(
                         jedis,
                         luaSHA,
-                        DELETE_TRANSACTION_DO_LUA_FILE_NAME,
-                        buildDeleteGlobalLuaKeys(first),
-                        buildDeleteGlobalLuaArgs(first));
+                        BATCH_DELETE_GLOBAL_TRANSACTION_DO_LUA_FILE_NAME,
+                        buildBatchDeleteGlobalLuaKeys(first),
+                        buildBatchDeleteGlobalLuaArgs(first));
                 if (noScriptRetries.size() > 1) {
                     List<Object> retryResults;
                     try (Pipeline retryPipeline = jedis.pipelined()) {
@@ -354,8 +370,8 @@ public class RedisLuaTransactionStoreManager extends RedisTransactionStoreManage
                             GlobalTransactionDO globalTransactionDO = noScriptRetries.get(i);
                             retryPipeline.evalsha(
                                     luaSHA,
-                                    buildDeleteGlobalLuaKeys(globalTransactionDO),
-                                    buildDeleteGlobalLuaArgs(globalTransactionDO));
+                                    buildBatchDeleteGlobalLuaKeys(globalTransactionDO),
+                                    buildBatchDeleteGlobalLuaArgs(globalTransactionDO));
                         }
                         retryResults = retryPipeline.syncAndReturnAll();
                     }
@@ -375,9 +391,10 @@ public class RedisLuaTransactionStoreManager extends RedisTransactionStoreManage
         }
     }
 
-    private List<String> buildDeleteGlobalLuaKeys(GlobalTransactionDO globalTransactionDO) {
+    private List<String> buildBatchDeleteGlobalLuaKeys(GlobalTransactionDO globalTransactionDO) {
         String globalKey = buildGlobalKeyByTransactionId(globalTransactionDO.getTransactionId());
-        String globalStatus = buildGlobalStatus(globalTransactionDO.getStatus());
+        String globalStatus =
+                globalTransactionDO.getStatus() != null ? buildGlobalStatus(globalTransactionDO.getStatus()) : "";
         return Arrays.asList(
                 globalKey,
                 globalStatus,
@@ -386,8 +403,10 @@ public class RedisLuaTransactionStoreManager extends RedisTransactionStoreManage
                 REDIS_KEY_GLOBAL_STATUS);
     }
 
-    private List<String> buildDeleteGlobalLuaArgs(GlobalTransactionDO globalTransactionDO) {
-        return Arrays.asList("global", globalTransactionDO.getXid(), String.valueOf(globalTransactionDO.getStatus()));
+    private List<String> buildBatchDeleteGlobalLuaArgs(GlobalTransactionDO globalTransactionDO) {
+        String xid = globalTransactionDO.getXid() != null ? globalTransactionDO.getXid() : "";
+        String status = globalTransactionDO.getStatus() != null ? String.valueOf(globalTransactionDO.getStatus()) : "";
+        return Arrays.asList(xid, status);
     }
 
     @Override

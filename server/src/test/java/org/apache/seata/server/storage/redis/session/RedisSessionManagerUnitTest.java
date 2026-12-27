@@ -16,6 +16,8 @@
  */
 package org.apache.seata.server.storage.redis.session;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
 import org.apache.seata.common.exception.StoreException;
 import org.apache.seata.core.model.*;
 import org.apache.seata.server.BaseSpringBootTest;
@@ -24,6 +26,7 @@ import org.apache.seata.server.storage.redis.store.*;
 import org.apache.seata.server.store.TransactionStoreManager.LogOperation;
 import org.junit.jupiter.api.*;
 import org.mockito.MockedStatic;
+import org.slf4j.LoggerFactory;
 
 import java.util.*;
 
@@ -84,6 +87,19 @@ class RedisSessionManagerUnitTest extends BaseSpringBootTest {
             when(store.removeGlobalSessions(sessions)).thenReturn(true);
             manager.removeGlobalSessions(sessions);
             verify(store).removeGlobalSessions(sessions);
+
+            Logger managerLogger = (Logger) LoggerFactory.getLogger(RedisSessionManager.class);
+            Level previousLevel = managerLogger.getLevel();
+            try {
+                managerLogger.setLevel(Level.DEBUG);
+                manager.removeGlobalSessions(sessions);
+                List<GlobalSession> nullBounded = Arrays.asList(null, global, null);
+                when(store.removeGlobalSessions(nullBounded)).thenReturn(true);
+                manager.removeGlobalSessions(nullBounded);
+                verify(store).removeGlobalSessions(nullBounded);
+            } finally {
+                managerLogger.setLevel(previousLevel);
+            }
 
             when(store.removeGlobalSessions(sessions)).thenReturn(false);
             assertThrows(StoreException.class, () -> manager.removeGlobalSessions(sessions));

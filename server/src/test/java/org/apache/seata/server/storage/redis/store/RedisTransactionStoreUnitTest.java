@@ -587,4 +587,66 @@ class RedisTransactionStoreUnitTest extends BaseSpringBootTest {
         verify(transaction, times(2)).exec();
         verify(transaction, times(total)).del(anyString());
     }
+
+    @Test
+    void batchDeleteHandlesEdgeRepliesUnwatchErrorsAndEmptyRetryAction() {
+        // Null pipeline reply list, null entry, empty list, single-element list, and missing status on existing hash
+        GlobalTransactionDO nullReplyItem = global();
+        nullReplyItem.setTransactionId(401L);
+        nullReplyItem.setXid("127.0.0.1:8091:401");
+        nullReplyItem.setStatus(GlobalStatus.Committed.getCode());
+        when(pipeline.syncAndReturnAll()).thenReturn(null);
+        when(transaction.exec()).thenReturn(Collections.singletonList(1L));
+        assertTrue(store.deleteGlobalTransactionDOs(Collections.singletonList(nullReplyItem)));
+        verify(transaction).lrem("SEATA_STATUS_" + GlobalStatus.Committed.getCode(), 0, nullReplyItem.getXid());
+
+        clearInvocations(jedis, pipeline, transaction);
+        GlobalTransactionDO existingNoStatus = new GlobalTransactionDO();
+        existingNoStatus.setTransactionId(402L);
+        existingNoStatus.setXid("127.0.0.1:8091:402");
+        GlobalTransactionDO existingUnknownStatus = global();
+        existingUnknownStatus.setTransactionId(403L);
+        existingUnknownStatus.setXid("127.0.0.1:8091:403");
+        existingUnknownStatus.setStatus(GlobalStatus.Committed.getCode());
+        GlobalTransactionDO emptyListMissing = new GlobalTransactionDO();
+        emptyListMissing.setTransactionId(404L);
+        emptyListMissing.setStatus(GlobalStatus.Committed.getCode());
+        when(pipeline.syncAndReturnAll())
+                .thenReturn(Arrays.asList(
+                        Collections.singletonList(existingNoStatus.getXid()),
+                        Arrays.asList(existingUnknownStatus.getXid(), String.valueOf(GlobalStatus.UnKnown.getCode())),
+                        Collections.emptyList(),
+                        null));
+        GlobalTransactionDO nullEntryMissing = new GlobalTransactionDO();
+        nullEntryMissing.setTransactionId(405L);
+        when(transaction.exec()).thenReturn(Collections.singletonList(1L));
+        assertTrue(store.deleteGlobalTransactionDOs(
+                Arrays.asList(existingNoStatus, existingUnknownStatus, emptyListMissing, nullEntryMissing)));
+        verify(transaction).del("SEATA_GLOBAL_402");
+        verify(transaction, never()).lrem(anyString(), eq(0L), eq(existingNoStatus.getXid()));
+        verify(transaction).lrem("SEATA_STATUS_" + GlobalStatus.UnKnown.getCode(), 0, existingUnknownStatus.getXid());
+        verify(transaction).del("SEATA_GLOBAL_403");
+        verify(transaction).zrem("SEATA_BEGIN_TRANSACTIONS", "SEATA_GLOBAL_403");
+
+        // Unexpected non-List HMGET reply type throws RedisException and safely suppresses unwatch error
+        clearInvocations(jedis, pipeline, transaction);
+        when(pipeline.syncAndReturnAll()).thenReturn(Collections.singletonList("unexpected-string"));
+        when(jedis.unwatch()).thenThrow(new RuntimeException("unwatch failed"));
+        RedisException typeEx = assertThrows(
+                RedisException.class, () -> store.deleteGlobalTransactionDOs(Collections.singletonList(nullReplyItem)));
+        assertTrue(typeEx.getMessage().contains("Unexpected Redis HMGET reply type"));
+        verify(jedis, times(1)).unwatch();
+
+        // Watch retry exits cleanly and unwatches when the concurrently deleted item has no cleanup commands
+        clearInvocations(jedis, pipeline, transaction);
+        reset(jedis);
+        when(jedis.pipelined()).thenReturn(pipeline);
+        when(jedis.multi()).thenReturn(transaction);
+        when(pipeline.syncAndReturnAll())
+                .thenReturn(Collections.singletonList(Collections.singletonList(existingNoStatus.getXid())));
+        when(transaction.exec()).thenReturn(null);
+        when(jedis.hmget("SEATA_GLOBAL_402", "xid", "status")).thenReturn(Arrays.asList(null, null));
+        assertTrue(store.deleteGlobalTransactionDOs(Collections.singletonList(existingNoStatus)));
+        verify(jedis, times(1)).unwatch();
+    }
 }

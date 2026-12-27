@@ -16,6 +16,8 @@
  */
 package org.apache.seata.server.storage.db.store;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
 import org.apache.seata.common.exception.StoreException;
 import org.apache.seata.common.metadata.Instance;
 import org.apache.seata.core.model.*;
@@ -30,6 +32,7 @@ import org.apache.seata.server.store.TransactionStoreManager;
 import org.apache.seata.server.store.TransactionStoreManager.LogOperation;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
+import org.slf4j.LoggerFactory;
 
 import java.util.*;
 
@@ -156,6 +159,19 @@ class DatabaseManagersUnitTest extends BaseSpringBootTest {
         when(mockStore.removeGlobalSessions(sessions)).thenReturn(true);
         sessionManager.removeGlobalSessions(sessions);
         verify(mockStore).removeGlobalSessions(sessions);
+
+        Logger managerLogger = (Logger) LoggerFactory.getLogger(DataBaseSessionManager.class);
+        Level previousLevel = managerLogger.getLevel();
+        try {
+            managerLogger.setLevel(Level.DEBUG);
+            sessionManager.removeGlobalSessions(sessions);
+            List<GlobalSession> nullBounded = Arrays.asList(null, s1, null);
+            when(mockStore.removeGlobalSessions(nullBounded)).thenReturn(true);
+            sessionManager.removeGlobalSessions(nullBounded);
+            verify(mockStore).removeGlobalSessions(nullBounded);
+        } finally {
+            managerLogger.setLevel(previousLevel);
+        }
 
         when(mockStore.removeGlobalSessions(sessions)).thenReturn(false);
         assertThrows(StoreException.class, () -> sessionManager.removeGlobalSessions(sessions));

@@ -107,8 +107,7 @@ class RedisLuaStoreUnitTest extends BaseSpringBootTest {
                                 "SEATA_GLOBAL_42",
                                 "SEATA_STATUS_" + GlobalStatus.Committing.getCode(),
                                 "xid",
-                                "SEATA_BEGIN_TRANSACTIONS",
-                                "status"),
+                                "SEATA_BEGIN_TRANSACTIONS"),
                         Arrays.asList("global", "host:8091:42", String.valueOf(GlobalStatus.Committing.getCode())));
         assertTrue(store.deleteBranchTransactionDO(branch()));
         verify(jedis)
@@ -194,7 +193,7 @@ class RedisLuaStoreUnitTest extends BaseSpringBootTest {
                                 "xid",
                                 "SEATA_BEGIN_TRANSACTIONS",
                                 "status"),
-                        Arrays.asList("global", "host:8091:42", String.valueOf(GlobalStatus.Begin.getCode())));
+                        Arrays.asList("host:8091:42", String.valueOf(GlobalStatus.Begin.getCode())));
         verify(pipeline)
                 .evalsha(
                         "sha",
@@ -204,7 +203,23 @@ class RedisLuaStoreUnitTest extends BaseSpringBootTest {
                                 "xid",
                                 "SEATA_BEGIN_TRANSACTIONS",
                                 "status"),
-                        Arrays.asList("global", "host:8091:43", String.valueOf(GlobalStatus.Committed.getCode())));
+                        Arrays.asList("host:8091:43", String.valueOf(GlobalStatus.Committed.getCode())));
+
+        // Null pipeline result list is treated cleanly without error
+        clearInvocations(jedis, pipeline);
+        when(pipeline.syncAndReturnAll()).thenReturn(null);
+        assertTrue(store.removeGlobalSessions(Collections.singletonList(s1)));
+
+        // Single evicted script triggers reload via LuaParser.jedisEvalSha without a retry pipeline
+        clearInvocations(jedis, pipeline);
+        when(pipeline.syncAndReturnAll()).thenReturn(Collections.singletonList(new JedisNoScriptException("evicted")));
+        when(jedis.evalsha(anyString(), anyList(), anyList()))
+                .thenThrow(new JedisNoScriptException("evicted"))
+                .thenReturn("true");
+        assertTrue(store.removeGlobalSessions(Collections.singletonList(s1)));
+        verify(jedis, times(1)).scriptLoad(anyString());
+        verify(jedis, times(2)).evalsha(eq("sha"), anyList(), anyList());
+        verify(jedis, times(1)).pipelined();
 
         // Evicted script triggers reload via LuaParser.jedisEvalSha and pipelined retry for remaining items
         clearInvocations(jedis, pipeline);
@@ -219,6 +234,17 @@ class RedisLuaStoreUnitTest extends BaseSpringBootTest {
         verify(jedis, times(1)).scriptLoad(anyString());
         verify(jedis, times(2)).evalsha(eq("sha"), anyList(), anyList());
         verify(jedis, times(2)).pipelined();
+
+        // Retry pipeline returning null completes cleanly
+        clearInvocations(jedis, pipeline);
+        when(pipeline.syncAndReturnAll())
+                .thenReturn(
+                        Arrays.asList(new JedisNoScriptException("evicted"), new JedisNoScriptException("evicted")),
+                        (List<Object>) null);
+        when(jedis.evalsha(anyString(), anyList(), anyList()))
+                .thenThrow(new JedisNoScriptException("evicted"))
+                .thenReturn("true");
+        assertTrue(store.removeGlobalSessions(Arrays.asList(s1, s2)));
 
         // Retry pipeline failure after NOSCRIPT recovery propagates as RedisException
         clearInvocations(jedis, pipeline);
@@ -236,8 +262,22 @@ class RedisLuaStoreUnitTest extends BaseSpringBootTest {
         when(pipeline.syncAndReturnAll()).thenReturn(Collections.singletonList(new JedisDataException("boom")));
         assertThrows(RedisException.class, () -> store.removeGlobalSessions(Collections.singletonList(s1)));
 
-        // When script SHA is absent, fall back to superclass pipeline deletion
-        scripts.clear();
+        // When only batch script SHA is absent, batch falls back to superclass WATCH/MULTI deletion while single delete
+        // stays on Lua
+        scripts.remove("lua/redisStore/batchDeleteGlobalTransactionDO.lua");
+        clearInvocations(jedis, pipeline);
+        when(jedis.evalsha(anyString(), anyList(), anyList())).thenReturn("true");
+        assertTrue(store.deleteGlobalTransactionDO(global()));
+        verify(jedis)
+                .evalsha(
+                        "sha",
+                        Arrays.asList(
+                                "SEATA_GLOBAL_42",
+                                "SEATA_STATUS_" + GlobalStatus.Committing.getCode(),
+                                "xid",
+                                "SEATA_BEGIN_TRANSACTIONS"),
+                        Arrays.asList("global", "host:8091:42", String.valueOf(GlobalStatus.Committing.getCode())));
+
         clearInvocations(jedis, pipeline);
         Transaction transaction = mock(Transaction.class);
         when(jedis.multi()).thenReturn(transaction);
@@ -255,52 +295,104 @@ class RedisLuaStoreUnitTest extends BaseSpringBootTest {
     }
 
     @Test
-    void deleteGlobalLuaScriptReadsPersistedStatusAndCleansMissingIndexes() throws IOException {
-        Path luaPath = Paths.get("src/main/resources/lua/redisStore/deleteTransactionDO.lua");
-        if (!Files.exists(luaPath)) {
-            luaPath = Paths.get("server/src/main/resources/lua/redisStore/deleteTransactionDO.lua");
+    void singleDeletePreservesOriginalScriptAndBatchUsesDedicatedLuaScript() throws IOException {
+        Path singleLuaPath = Paths.get("src/main/resources/lua/redisStore/deleteTransactionDO.lua");
+        if (!Files.exists(singleLuaPath)) {
+            singleLuaPath = Paths.get("server/src/main/resources/lua/redisStore/deleteTransactionDO.lua");
         }
-        assertTrue(Files.exists(luaPath), "deleteTransactionDO.lua should exist in main resources");
-        String deleteScript = Files.readAllLines(luaPath, StandardCharsets.UTF_8).stream()
+        assertTrue(Files.exists(singleLuaPath), "deleteTransactionDO.lua should exist in main resources");
+        String singleScript = Files.readAllLines(singleLuaPath, StandardCharsets.UTF_8).stream()
                 .filter(line -> !line.trim().startsWith("--"))
                 .collect(Collectors.joining(" "))
                 .replaceAll("\\s+", " ");
 
-        assertFalse(deleteScript.contains("--"));
-        assertTrue(deleteScript.contains("KEYS[5]"));
-        assertTrue(deleteScript.contains("redis.call('HMGET', branchOrGlobalKey, redisKeyXID, statusField)"));
-        assertTrue(deleteScript.contains("'SEATA_STATUS_' .. tostring(persistedStatus)"));
-        assertTrue(deleteScript.contains("redis.call('LREM', actualListKey, 0, targetXid)"));
-        assertTrue(deleteScript.contains(
-                "if (xid and string.len(tostring(xid)) > 0) then redis.call('LREM', listKey, 0, xid); end"));
+        // Single-delete script preserves original upstream semantics: HGET only, early return when hash is missing,
+        // caller listKey & status
+        assertFalse(singleScript.contains("--"));
+        assertFalse(singleScript.contains("KEYS[5]"));
+        assertFalse(singleScript.contains("HMGET"));
+        assertTrue(singleScript.contains("local existedXid = redis.call('HGET', branchOrGlobalKey, redisKeyXID);"));
+        assertTrue(singleScript.contains(
+                "if (not existedXid or string.len(tostring(existedXid)) == 0) then return 'true'; end"));
+        assertTrue(singleScript.contains("redis.call('LREM', listKey, 0, xid);"));
+
+        Path batchLuaPath = Paths.get("src/main/resources/lua/redisStore/batchDeleteGlobalTransactionDO.lua");
+        Path batchTestLuaPath = Paths.get("src/test/resources/lua/redisStore/batchDeleteGlobalTransactionDO.lua");
+        if (!Files.exists(batchLuaPath)) {
+            batchLuaPath = Paths.get("server/src/main/resources/lua/redisStore/batchDeleteGlobalTransactionDO.lua");
+            batchTestLuaPath = Paths.get("server/src/test/resources/lua/redisStore/batchDeleteGlobalTransactionDO.lua");
+        }
+        assertTrue(Files.exists(batchLuaPath), "batchDeleteGlobalTransactionDO.lua should exist in main resources");
+        assertTrue(Files.exists(batchTestLuaPath), "batchDeleteGlobalTransactionDO.lua should exist in test resources");
+        assertEquals(
+                Files.readAllLines(batchLuaPath, StandardCharsets.UTF_8),
+                Files.readAllLines(batchTestLuaPath, StandardCharsets.UTF_8));
+
+        String batchScript = Files.readAllLines(batchLuaPath, StandardCharsets.UTF_8).stream()
+                .filter(line -> !line.trim().startsWith("--"))
+                .collect(Collectors.joining(" "))
+                .replaceAll("\\s+", " ");
+
+        // Batch-only script reads persisted status atomically and cleans stale indexes when hash is missing
+        assertFalse(batchScript.contains("--"));
+        assertTrue(batchScript.contains("KEYS[5]"));
+        assertTrue(batchScript.contains("redis.call('HMGET', globalKey, redisKeyXID, statusField)"));
+        assertTrue(batchScript.contains("'SEATA_STATUS_' .. tostring(persistedStatus)"));
+        assertTrue(batchScript.contains("redis.call('LREM', actualListKey, 0, targetXid)"));
         assertTrue(
-                deleteScript.contains(
-                        "if (callerStatus == 1 or callerStatus == 0) then redis.call('ZREM', REDIS_SEATA_BEGIN_TRANSACTIONS_KEY, branchOrGlobalKey); end"));
+                batchScript.contains(
+                        "if (listKey and string.len(tostring(listKey)) > 0 and xid and string.len(tostring(xid)) > 0) then redis.call('LREM', listKey, 0, xid); end"));
         assertTrue(
-                deleteScript.contains(
-                        "if (actualStatus == 1 or actualStatus == 0 or callerStatus == 1 or callerStatus == 0) then redis.call('ZREM', REDIS_SEATA_BEGIN_TRANSACTIONS_KEY, branchOrGlobalKey); end"));
-        assertTrue(deleteScript.contains(
-                "if (type == 'branch') then local existedXid = redis.call('HGET', branchOrGlobalKey, redisKeyXID);"));
+                batchScript.contains(
+                        "if (callerStatus == 1 or callerStatus == 0) then redis.call('ZREM', REDIS_SEATA_BEGIN_TRANSACTIONS_KEY, globalKey); end"));
+        assertTrue(
+                batchScript.contains(
+                        "if (actualStatus == 1 or actualStatus == 0 or callerStatus == 1 or callerStatus == 0) then redis.call('ZREM', REDIS_SEATA_BEGIN_TRANSACTIONS_KEY, globalKey); end"));
+
+        // Assign distinct SHAs to prove single delete and batch delete dispatch to separate scripts
+        scripts.put("lua/redisStore/deleteTransactionDO.lua", "single-delete-sha");
+        scripts.put("lua/redisStore/batchDeleteGlobalTransactionDO.lua", "batch-delete-sha");
 
         GlobalTransactionDO asyncCommittingDO = global();
         asyncCommittingDO.setStatus(GlobalStatus.AsyncCommitting.getCode());
-        List<String> expectedKeys = Arrays.asList(
-                "SEATA_GLOBAL_42",
-                "SEATA_STATUS_" + GlobalStatus.AsyncCommitting.getCode(),
-                "xid",
-                "SEATA_BEGIN_TRANSACTIONS",
-                "status");
-        List<String> expectedArgs = Arrays.asList(
-                "global", asyncCommittingDO.getXid(), String.valueOf(GlobalStatus.AsyncCommitting.getCode()));
 
         assertTrue(store.deleteGlobalTransactionDO(asyncCommittingDO));
-        verify(jedis).evalsha("sha", expectedKeys, expectedArgs);
+        verify(jedis)
+                .evalsha(
+                        "single-delete-sha",
+                        Arrays.asList(
+                                "SEATA_GLOBAL_42",
+                                "SEATA_STATUS_" + GlobalStatus.AsyncCommitting.getCode(),
+                                "xid",
+                                "SEATA_BEGIN_TRANSACTIONS"),
+                        Arrays.asList(
+                                "global",
+                                asyncCommittingDO.getXid(),
+                                String.valueOf(GlobalStatus.AsyncCommitting.getCode())));
+
+        GlobalTransactionDO emptyFieldsDO = new GlobalTransactionDO();
+        emptyFieldsDO.setTransactionId(99L);
 
         Pipeline pipeline = mock(Pipeline.class);
         when(jedis.pipelined()).thenReturn(pipeline);
-        when(pipeline.syncAndReturnAll()).thenReturn(Collections.singletonList("true"));
-        assertTrue(store.deleteGlobalTransactionDOs(Collections.singletonList(asyncCommittingDO)));
-        verify(pipeline).evalsha("sha", expectedKeys, expectedArgs);
+        when(pipeline.syncAndReturnAll()).thenReturn(Arrays.asList("true", "true"));
+        assertTrue(store.deleteGlobalTransactionDOs(Arrays.asList(asyncCommittingDO, emptyFieldsDO)));
+        verify(pipeline)
+                .evalsha(
+                        "batch-delete-sha",
+                        Arrays.asList(
+                                "SEATA_GLOBAL_42",
+                                "SEATA_STATUS_" + GlobalStatus.AsyncCommitting.getCode(),
+                                "xid",
+                                "SEATA_BEGIN_TRANSACTIONS",
+                                "status"),
+                        Arrays.asList(
+                                asyncCommittingDO.getXid(), String.valueOf(GlobalStatus.AsyncCommitting.getCode())));
+        verify(pipeline)
+                .evalsha(
+                        "batch-delete-sha",
+                        Arrays.asList("SEATA_GLOBAL_99", "", "xid", "SEATA_BEGIN_TRANSACTIONS", "status"),
+                        Arrays.asList("", ""));
     }
 
     @Test
