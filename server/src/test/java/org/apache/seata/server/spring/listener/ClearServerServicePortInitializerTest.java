@@ -41,11 +41,17 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 
@@ -214,6 +220,239 @@ public class ClearServerServicePortInitializerTest {
         } finally {
             ClearServerServicePortInitializer.releaseReservation(env1);
             ClearServerServicePortInitializer.releaseReservation(env2);
+            restoreSystemProperty(ClearServerServicePortInitializer.PORT_LOCK_DIR_PROPERTY, previousLockDir);
+            restoreSystemProperty(ConfigurationKeys.SERVER_SERVICE_PORT_CAMEL, previousPortProp);
+        }
+    }
+
+    @Test
+    void applicationFailedBeforeContextCreationReleasesOnlyOwnReservation(@TempDir Path tempDir) {
+        String previousPortProp = System.getProperty(ConfigurationKeys.SERVER_SERVICE_PORT_CAMEL);
+        String previousLockDir = System.getProperty(ClearServerServicePortInitializer.PORT_LOCK_DIR_PROPERTY);
+        SpringApplication app1 = new SpringApplication(ClearServerServicePortInitializerTest.class);
+        SpringApplication app2 = new SpringApplication(ClearServerServicePortInitializerTest.class);
+        StandardEnvironment env1 = new StandardEnvironment();
+        StandardEnvironment env2 = new StandardEnvironment();
+        System.setProperty(ClearServerServicePortInitializer.PORT_LOCK_DIR_PROPERTY, tempDir.toString());
+        try {
+            ClearServerServicePortInitializer initializer = new ClearServerServicePortInitializer();
+
+            env1.getPropertySources()
+                    .addFirst(new MapPropertySource("inlined1", Collections.singletonMap("server.port", "0")));
+            initializer.onApplicationEvent(preparedEvent(app1, env1));
+            int port1 = Integer.parseInt(env1.getProperty("server.port"));
+
+            env2.getPropertySources()
+                    .addFirst(new MapPropertySource("inlined2", Collections.singletonMap("server.port", "0")));
+            initializer.onApplicationEvent(preparedEvent(app2, env2));
+            int port2 = Integer.parseInt(env2.getProperty("server.port"));
+
+            assertTrue(ClearServerServicePortInitializer.hasTrackedReservation(env1));
+            assertTrue(ClearServerServicePortInitializer.hasTrackedReservation(app1));
+            assertTrue(ClearServerServicePortInitializer.hasTrackedReservation(env2));
+            assertTrue(ClearServerServicePortInitializer.hasTrackedReservation(app2));
+            assertNull(ClearServerServicePortInitializer.tryReservePort(port1, tempDir));
+            assertNull(ClearServerServicePortInitializer.tryReservePort(port2, tempDir));
+
+            ApplicationFailedEvent preContextFailure = new ApplicationFailedEvent(
+                    app1, new String[0], null, new IllegalStateException("failure before context creation"));
+            initializer.onApplicationEvent(preContextFailure);
+
+            assertFalse(ClearServerServicePortInitializer.hasTrackedReservation(env1));
+            assertFalse(ClearServerServicePortInitializer.hasTrackedReservation(app1));
+            assertTrue(ClearServerServicePortInitializer.hasTrackedReservation(env2));
+            assertTrue(ClearServerServicePortInitializer.hasTrackedReservation(app2));
+
+            try (ClearServerServicePortInitializer.PortReservation reacquired1 =
+                    ClearServerServicePortInitializer.tryReservePort(port1, tempDir)) {
+                assertNotNull(reacquired1);
+            }
+            assertNull(ClearServerServicePortInitializer.tryReservePort(port2, tempDir));
+
+            // Duplicate failure event for app1 is a no-op and must not release app2
+            initializer.onApplicationEvent(preContextFailure);
+            assertTrue(ClearServerServicePortInitializer.hasTrackedReservation(env2));
+            assertTrue(ClearServerServicePortInitializer.hasTrackedReservation(app2));
+            assertNull(ClearServerServicePortInitializer.tryReservePort(port2, tempDir));
+
+            // Normal close of app2 releases both environment and SpringApplication tracking entries
+            ConfigurableApplicationContext context2 = mock(ConfigurableApplicationContext.class);
+            when(context2.getEnvironment()).thenReturn(env2);
+            initializer.onApplicationEvent(new ContextClosedEvent(context2));
+
+            assertFalse(ClearServerServicePortInitializer.hasTrackedReservation(env2));
+            assertFalse(ClearServerServicePortInitializer.hasTrackedReservation(app2));
+            try (ClearServerServicePortInitializer.PortReservation reacquired2 =
+                    ClearServerServicePortInitializer.tryReservePort(port2, tempDir)) {
+                assertNotNull(reacquired2);
+            }
+        } finally {
+            ClearServerServicePortInitializer.releaseReservation(env1, app1);
+            ClearServerServicePortInitializer.releaseReservation(env2, app2);
+            restoreSystemProperty(ClearServerServicePortInitializer.PORT_LOCK_DIR_PROPERTY, previousLockDir);
+            restoreSystemProperty(ConfigurationKeys.SERVER_SERVICE_PORT_CAMEL, previousPortProp);
+        }
+    }
+
+    @Test
+    void reusedSpringApplicationPreContextFailurePreservesActiveContextReservation(@TempDir Path tempDir) {
+        String previousPortProp = System.getProperty(ConfigurationKeys.SERVER_SERVICE_PORT_CAMEL);
+        String previousLockDir = System.getProperty(ClearServerServicePortInitializer.PORT_LOCK_DIR_PROPERTY);
+        SpringApplication app = new SpringApplication(ClearServerServicePortInitializerTest.class);
+        StandardEnvironment env1 = new StandardEnvironment();
+        StandardEnvironment env2 = new StandardEnvironment();
+        System.setProperty(ClearServerServicePortInitializer.PORT_LOCK_DIR_PROPERTY, tempDir.toString());
+        try {
+            ClearServerServicePortInitializer initializer = new ClearServerServicePortInitializer();
+
+            env1.getPropertySources()
+                    .addFirst(new MapPropertySource("inlined1", Collections.singletonMap("server.port", "0")));
+            initializer.onApplicationEvent(preparedEvent(app, env1));
+            int port1 = Integer.parseInt(env1.getProperty("server.port"));
+
+            env2.getPropertySources()
+                    .addFirst(new MapPropertySource("inlined2", Collections.singletonMap("server.port", "0")));
+            initializer.onApplicationEvent(preparedEvent(app, env2));
+            int port2 = Integer.parseInt(env2.getProperty("server.port"));
+            assertNotEquals(port1, port2);
+
+            initializer.onApplicationEvent(new ApplicationFailedEvent(
+                    app, new String[0], null, new IllegalStateException("second run failed before context")));
+
+            assertFalse(ClearServerServicePortInitializer.hasTrackedReservation(env2));
+            assertTrue(ClearServerServicePortInitializer.hasTrackedReservation(env1));
+            assertTrue(ClearServerServicePortInitializer.hasTrackedReservation(app));
+            try (ClearServerServicePortInitializer.PortReservation reacquired2 =
+                    ClearServerServicePortInitializer.tryReservePort(port2, tempDir)) {
+                assertNotNull(reacquired2);
+            }
+            assertNull(ClearServerServicePortInitializer.tryReservePort(port1, tempDir));
+
+            ConfigurableApplicationContext context1 = mock(ConfigurableApplicationContext.class);
+            when(context1.getEnvironment()).thenReturn(env1);
+            initializer.onApplicationEvent(new ContextClosedEvent(context1));
+
+            assertFalse(ClearServerServicePortInitializer.hasTrackedReservation(env1));
+            assertFalse(ClearServerServicePortInitializer.hasTrackedReservation(app));
+            try (ClearServerServicePortInitializer.PortReservation reacquired1 =
+                    ClearServerServicePortInitializer.tryReservePort(port1, tempDir)) {
+                assertNotNull(reacquired1);
+            }
+        } finally {
+            ClearServerServicePortInitializer.releaseReservation(env1, app);
+            ClearServerServicePortInitializer.releaseReservation(env2, app);
+            restoreSystemProperty(ClearServerServicePortInitializer.PORT_LOCK_DIR_PROPERTY, previousLockDir);
+            restoreSystemProperty(ConfigurationKeys.SERVER_SERVICE_PORT_CAMEL, previousPortProp);
+        }
+    }
+
+    @Test
+    void applicationFailedWithDifferentContextEnvironmentFallsBackToSpringApplication(@TempDir Path tempDir) {
+        String previousPortProp = System.getProperty(ConfigurationKeys.SERVER_SERVICE_PORT_CAMEL);
+        String previousLockDir = System.getProperty(ClearServerServicePortInitializer.PORT_LOCK_DIR_PROPERTY);
+        SpringApplication app = new SpringApplication(ClearServerServicePortInitializerTest.class);
+        StandardEnvironment preparedEnv = new StandardEnvironment();
+        StandardEnvironment replacedEnv = new StandardEnvironment();
+        System.setProperty(ClearServerServicePortInitializer.PORT_LOCK_DIR_PROPERTY, tempDir.toString());
+        try {
+            ClearServerServicePortInitializer initializer = new ClearServerServicePortInitializer();
+
+            preparedEnv
+                    .getPropertySources()
+                    .addFirst(new MapPropertySource("inlined", Collections.singletonMap("server.port", "0")));
+            initializer.onApplicationEvent(preparedEvent(app, preparedEnv));
+            int port = Integer.parseInt(preparedEnv.getProperty("server.port"));
+            assertNull(ClearServerServicePortInitializer.tryReservePort(port, tempDir));
+
+            ConfigurableApplicationContext context = mock(ConfigurableApplicationContext.class);
+            when(context.getEnvironment()).thenReturn(replacedEnv);
+            initializer.onApplicationEvent(new ApplicationFailedEvent(
+                    app, new String[0], context, new IllegalStateException("failure with replaced environment")));
+
+            assertFalse(ClearServerServicePortInitializer.hasTrackedReservation(preparedEnv));
+            assertFalse(ClearServerServicePortInitializer.hasTrackedReservation(app));
+            try (ClearServerServicePortInitializer.PortReservation reacquired =
+                    ClearServerServicePortInitializer.tryReservePort(port, tempDir)) {
+                assertNotNull(reacquired);
+            }
+        } finally {
+            ClearServerServicePortInitializer.releaseReservation(preparedEnv, app);
+            restoreSystemProperty(ClearServerServicePortInitializer.PORT_LOCK_DIR_PROPERTY, previousLockDir);
+            restoreSystemProperty(ConfigurationKeys.SERVER_SERVICE_PORT_CAMEL, previousPortProp);
+        }
+    }
+
+    @Test
+    void concurrentPreContextFailuresAndClosesReleaseAllReservations(@TempDir Path tempDir) throws Exception {
+        String previousPortProp = System.getProperty(ConfigurationKeys.SERVER_SERVICE_PORT_CAMEL);
+        String previousLockDir = System.getProperty(ClearServerServicePortInitializer.PORT_LOCK_DIR_PROPERTY);
+        System.setProperty(ClearServerServicePortInitializer.PORT_LOCK_DIR_PROPERTY, tempDir.toString());
+        int workerCount = 8;
+        ExecutorService executor = Executors.newFixedThreadPool(workerCount);
+        List<StandardEnvironment> environments = Collections.synchronizedList(new ArrayList<>());
+        List<SpringApplication> applications = Collections.synchronizedList(new ArrayList<>());
+        try {
+            ClearServerServicePortInitializer initializer = new ClearServerServicePortInitializer();
+            CountDownLatch ready = new CountDownLatch(workerCount);
+            CountDownLatch start = new CountDownLatch(1);
+            List<Future<Integer>> futures = new ArrayList<>();
+
+            for (int i = 0; i < workerCount; i++) {
+                final boolean failWithoutContext = (i % 2 == 0);
+                futures.add(executor.submit(() -> {
+                    SpringApplication app = new SpringApplication(ClearServerServicePortInitializerTest.class);
+                    StandardEnvironment env = new StandardEnvironment();
+                    environments.add(env);
+                    applications.add(app);
+                    env.getPropertySources()
+                            .addFirst(new MapPropertySource("inlined", Collections.singletonMap("server.port", "0")));
+                    ready.countDown();
+                    assertTrue(start.await(10, TimeUnit.SECONDS));
+
+                    initializer.onApplicationEvent(preparedEvent(app, env));
+                    int port = Integer.parseInt(env.getProperty("server.port"));
+                    assertTrue(ClearServerServicePortInitializer.hasTrackedReservation(env));
+                    assertTrue(ClearServerServicePortInitializer.hasTrackedReservation(app));
+
+                    if (failWithoutContext) {
+                        initializer.onApplicationEvent(new ApplicationFailedEvent(
+                                app, new String[0], null, new IllegalStateException("concurrent failure")));
+                    } else {
+                        ConfigurableApplicationContext context = mock(ConfigurableApplicationContext.class);
+                        when(context.getEnvironment()).thenReturn(env);
+                        initializer.onApplicationEvent(new ContextClosedEvent(context));
+                    }
+                    return port;
+                }));
+            }
+
+            assertTrue(ready.await(10, TimeUnit.SECONDS));
+            start.countDown();
+
+            List<Integer> ports = new ArrayList<>();
+            for (Future<Integer> future : futures) {
+                ports.add(future.get(20, TimeUnit.SECONDS));
+            }
+            for (StandardEnvironment env : environments) {
+                assertFalse(ClearServerServicePortInitializer.hasTrackedReservation(env));
+            }
+            for (SpringApplication app : applications) {
+                assertFalse(ClearServerServicePortInitializer.hasTrackedReservation(app));
+            }
+            for (int port : ports) {
+                try (ClearServerServicePortInitializer.PortReservation reacquired =
+                        ClearServerServicePortInitializer.tryReservePort(port, tempDir)) {
+                    assertNotNull(reacquired);
+                }
+            }
+        } finally {
+            executor.shutdownNow();
+            for (StandardEnvironment env : environments) {
+                ClearServerServicePortInitializer.releaseReservation(env);
+            }
+            for (SpringApplication app : applications) {
+                ClearServerServicePortInitializer.releaseReservation(null, app);
+            }
             restoreSystemProperty(ClearServerServicePortInitializer.PORT_LOCK_DIR_PROPERTY, previousLockDir);
             restoreSystemProperty(ConfigurationKeys.SERVER_SERVICE_PORT_CAMEL, previousPortProp);
         }
@@ -437,7 +676,13 @@ public class ClearServerServicePortInitializerTest {
     }
 
     private static ApplicationEnvironmentPreparedEvent preparedEvent(StandardEnvironment env, String... args) {
+        return preparedEvent(null, env, args);
+    }
+
+    private static ApplicationEnvironmentPreparedEvent preparedEvent(
+            SpringApplication application, StandardEnvironment env, String... args) {
         ApplicationEnvironmentPreparedEvent event = mock(ApplicationEnvironmentPreparedEvent.class);
+        when(event.getSpringApplication()).thenReturn(application);
         when(event.getEnvironment()).thenReturn(env);
         when(event.getArgs()).thenReturn(args);
         return event;

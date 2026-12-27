@@ -21,6 +21,7 @@ import org.apache.seata.config.ConfigurationCache;
 import org.apache.seata.core.constants.ConfigurationKeys;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.boot.SpringApplication;
 import org.springframework.boot.context.event.ApplicationEnvironmentPreparedEvent;
 import org.springframework.boot.context.event.ApplicationFailedEvent;
 import org.springframework.boot.context.logging.LoggingApplicationListener;
@@ -44,8 +45,10 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardOpenOption;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Deque;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
@@ -72,8 +75,9 @@ public class ClearServerServicePortInitializer implements GenericApplicationList
     private static final int MAX_PROBE_ATTEMPTS = 64;
     private static final int MAX_SCAN_ATTEMPTS = 256;
     private static final ConcurrentHashMap<Integer, PortReservation> RESERVED_PORTS = new ConcurrentHashMap<>();
-    private static final Map<ConfigurableEnvironment, PortReservation> ENV_RESERVATIONS =
-            Collections.synchronizedMap(new IdentityHashMap<>());
+    private static final Object RESERVATION_LOCK = new Object();
+    private static final Map<ConfigurableEnvironment, TrackedReservation> ENV_RESERVATIONS = new IdentityHashMap<>();
+    private static final Map<SpringApplication, Deque<TrackedReservation>> APP_RESERVATIONS = new IdentityHashMap<>();
     private static final Set<Integer> RECENTLY_ALLOCATED_PORTS = ConcurrentHashMap.newKeySet();
 
     static {
@@ -103,17 +107,18 @@ public class ClearServerServicePortInitializer implements GenericApplicationList
         LOGGER.info("Cleared system property: " + ConfigurationKeys.SERVER_SERVICE_PORT_CAMEL);
         if (event instanceof ApplicationEnvironmentPreparedEvent) {
             ApplicationEnvironmentPreparedEvent envEvent = (ApplicationEnvironmentPreparedEvent) event;
-            assignAvailableServerPortIfNeeded(envEvent.getEnvironment(), envEvent.getArgs());
+            assignAvailableServerPortIfNeeded(
+                    envEvent.getSpringApplication(), envEvent.getEnvironment(), envEvent.getArgs());
         } else if (event instanceof ContextClosedEvent) {
             ApplicationContext context = ((ContextClosedEvent) event).getApplicationContext();
             if (context instanceof ConfigurableApplicationContext) {
                 releaseReservation(((ConfigurableApplicationContext) context).getEnvironment());
             }
         } else if (event instanceof ApplicationFailedEvent) {
-            ConfigurableApplicationContext context = ((ApplicationFailedEvent) event).getApplicationContext();
-            if (context != null) {
-                releaseReservation(context.getEnvironment());
-            }
+            ApplicationFailedEvent failedEvent = (ApplicationFailedEvent) event;
+            ConfigurableApplicationContext context = failedEvent.getApplicationContext();
+            ConfigurableEnvironment environment = context != null ? context.getEnvironment() : null;
+            releaseReservation(environment, failedEvent.getSpringApplication());
         }
     }
 
@@ -124,7 +129,8 @@ public class ClearServerServicePortInitializer implements GenericApplicationList
         return LoggingApplicationListener.DEFAULT_ORDER - 2;
     }
 
-    private void assignAvailableServerPortIfNeeded(ConfigurableEnvironment environment, String[] args) {
+    private void assignAvailableServerPortIfNeeded(
+            SpringApplication application, ConfigurableEnvironment environment, String[] args) {
         if (hasExplicitPortArg(args)) {
             return;
         }
@@ -137,10 +143,7 @@ public class ClearServerServicePortInitializer implements GenericApplicationList
         String serverPort = environment.getProperty("server.port", String.class);
         if (StringUtils.isBlank(serverPort) || "0".equals(serverPort.trim())) {
             PortReservation reservation = allocateAvailablePortReservation();
-            PortReservation previous = ENV_RESERVATIONS.put(environment, reservation);
-            if (previous != null && previous != reservation) {
-                previous.close();
-            }
+            trackReservation(environment, application, reservation);
             int port = reservation.getPort();
             environment
                     .getPropertySources()
@@ -289,24 +292,99 @@ public class ClearServerServicePortInitializer implements GenericApplicationList
         return Math.floorMod(ProcessHandle.current().pid(), BUCKET_COUNT);
     }
 
+    private static void trackReservation(
+            ConfigurableEnvironment environment, SpringApplication application, PortReservation reservation) {
+        TrackedReservation tracked = new TrackedReservation(environment, application, reservation);
+        TrackedReservation previous;
+        synchronized (RESERVATION_LOCK) {
+            previous = ENV_RESERVATIONS.put(environment, tracked);
+            if (previous != null) {
+                unlinkApplicationLocked(previous);
+            }
+            if (application != null) {
+                APP_RESERVATIONS
+                        .computeIfAbsent(application, key -> new ArrayDeque<>())
+                        .addLast(tracked);
+            }
+        }
+        if (previous != null && previous.reservation != reservation) {
+            previous.reservation.close();
+        }
+    }
+
     static void releaseReservation(ConfigurableEnvironment environment) {
+        releaseReservation(environment, null);
+    }
+
+    static void releaseReservation(ConfigurableEnvironment environment, SpringApplication application) {
+        TrackedReservation tracked = null;
+        synchronized (RESERVATION_LOCK) {
+            if (environment != null) {
+                tracked = ENV_RESERVATIONS.remove(environment);
+                if (tracked != null) {
+                    unlinkApplicationLocked(tracked);
+                }
+            }
+            if (tracked == null && application != null) {
+                Deque<TrackedReservation> reservations = APP_RESERVATIONS.get(application);
+                if (reservations != null) {
+                    tracked = reservations.pollLast();
+                    if (reservations.isEmpty()) {
+                        APP_RESERVATIONS.remove(application);
+                    }
+                    if (tracked != null && ENV_RESERVATIONS.get(tracked.environment) == tracked) {
+                        ENV_RESERVATIONS.remove(tracked.environment);
+                    }
+                }
+            }
+        }
+        if (tracked != null) {
+            tracked.reservation.close();
+        }
+    }
+
+    static boolean hasTrackedReservation(ConfigurableEnvironment environment) {
         if (environment == null) {
+            return false;
+        }
+        synchronized (RESERVATION_LOCK) {
+            return ENV_RESERVATIONS.containsKey(environment);
+        }
+    }
+
+    static boolean hasTrackedReservation(SpringApplication application) {
+        if (application == null) {
+            return false;
+        }
+        synchronized (RESERVATION_LOCK) {
+            Deque<TrackedReservation> reservations = APP_RESERVATIONS.get(application);
+            return reservations != null && !reservations.isEmpty();
+        }
+    }
+
+    private static void unlinkApplicationLocked(TrackedReservation tracked) {
+        if (tracked.application == null) {
             return;
         }
-        PortReservation reservation = ENV_RESERVATIONS.remove(environment);
-        if (reservation != null) {
-            reservation.close();
+        Deque<TrackedReservation> reservations = APP_RESERVATIONS.get(tracked.application);
+        if (reservations == null) {
+            return;
+        }
+        reservations.removeLastOccurrence(tracked);
+        if (reservations.isEmpty()) {
+            APP_RESERVATIONS.remove(tracked.application);
         }
     }
 
     static void releaseAllReservations() {
-        List<PortReservation> envReservations;
-        synchronized (ENV_RESERVATIONS) {
-            envReservations = new ArrayList<>(ENV_RESERVATIONS.values());
+        List<TrackedReservation> trackedReservations;
+        synchronized (RESERVATION_LOCK) {
+            trackedReservations = new ArrayList<>(ENV_RESERVATIONS.values());
             ENV_RESERVATIONS.clear();
+            APP_RESERVATIONS.clear();
         }
-        for (PortReservation reservation : envReservations) {
-            reservation.close();
+        for (TrackedReservation tracked : trackedReservations) {
+            tracked.reservation.close();
         }
         List<PortReservation> remaining = new ArrayList<>(RESERVED_PORTS.values());
         for (PortReservation reservation : remaining) {
@@ -340,6 +418,20 @@ public class ClearServerServicePortInitializer implements GenericApplicationList
             } catch (IOException ex) {
                 LOGGER.debug("Failed to close lock channel for port {}", port, ex);
             }
+        }
+    }
+
+    private static final class TrackedReservation {
+
+        private final ConfigurableEnvironment environment;
+        private final SpringApplication application;
+        private final PortReservation reservation;
+
+        private TrackedReservation(
+                ConfigurableEnvironment environment, SpringApplication application, PortReservation reservation) {
+            this.environment = environment;
+            this.application = application;
+            this.reservation = reservation;
         }
     }
 
