@@ -37,8 +37,6 @@ import org.apache.seata.spring.boot.autoconfigure.properties.server.store.StoreP
 import org.apache.seata.spring.boot.autoconfigure.properties.server.store.StoreProperties.Session;
 import org.apache.seata.spring.boot.autoconfigure.properties.server.store.StoreRedisProperties;
 import org.springframework.boot.SpringApplication;
-import org.springframework.boot.env.EnvironmentPostProcessor;
-import org.springframework.core.Ordered;
 import org.springframework.core.env.ConfigurableEnvironment;
 
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -67,18 +65,13 @@ import static org.apache.seata.spring.boot.autoconfigure.StarterConstants.STORE_
 import static org.apache.seata.spring.boot.autoconfigure.StarterConstants.STORE_REDIS_SINGLE_PREFIX;
 import static org.apache.seata.spring.boot.autoconfigure.StarterConstants.STORE_SESSION_PREFIX;
 
-public class SeataServerEnvironmentPostProcessor implements EnvironmentPostProcessor, Ordered {
+public class SeataServerEnvironmentPostProcessor implements SeataEnvironmentPostProcessor {
 
     private static final AtomicBoolean INIT = new AtomicBoolean(false);
 
     @Override
     public void postProcessEnvironment(ConfigurableEnvironment environment, SpringApplication application) {
         init();
-    }
-
-    @Override
-    public int getOrder() {
-        return Ordered.HIGHEST_PRECEDENCE;
     }
 
     public static void init() {
