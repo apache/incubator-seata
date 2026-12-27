@@ -84,6 +84,9 @@ Since you are ready to improve Seata with a PR, we suggest you could take a look
 
 ### Workspace Preparation
 
+See [Building Seata](./BUILDING.md) for the JDK/module matrix, development
+commands and complete-distribution build requirements.
+
 To put forward a PR, we assume you have a registered GitHub account. Then you could finish the preparation in the following steps:
 
 1. **FORK** Seata to your repository. To make this work, you just need to click the button Fork in right-left of [apache/incubator-seata](https://github.com/apache/incubator-seata) main page. Then you will end up with your repository in `https://github.com/<your-username>/incubator-seata`, in which `your-username` is your GitHub username.
@@ -181,7 +184,7 @@ Any test case would be welcomed. Currently, Seata function test cases are high p
 
 * For unit test, you need to create a test file named `xxxTest.java` in the test directory of the same module. We recommend you to use the junit5 UT framework
 
-* For integration test, you can put the integration test in the test directory or the seata-test module. It is recommended to use the mockito test framework.
+* For integration test, you can put the integration test in the test directory or in a module under `test-suite/`, such as `test-suite/test-new-version`. It is recommended to use the mockito test framework.
 
 ## Engage to help with anything
 

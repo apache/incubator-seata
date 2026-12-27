@@ -60,7 +60,6 @@ public class RegTmProcessor implements RemotingProcessor {
     private void onRegTmMessage(ChannelHandlerContext ctx, RpcMessage rpcMessage) {
         RegisterTMRequest message = (RegisterTMRequest) rpcMessage.getBody();
         String ipAndPort = NetUtil.toStringAddress(ctx.channel().remoteAddress());
-        Version.putChannelVersion(ctx.channel(), message.getVersion());
         boolean isSuccess = false;
         String errorInfo = StringUtils.EMPTY;
         try {

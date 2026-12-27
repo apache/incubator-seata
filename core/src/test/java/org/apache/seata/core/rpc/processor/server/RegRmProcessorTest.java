@@ -29,6 +29,7 @@ import org.mockito.ArgumentCaptor;
 
 import java.net.InetSocketAddress;
 
+import static org.apache.seata.core.rpc.ChannelTestUtils.mockChannelWithAttributes;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -55,7 +56,7 @@ public class RegRmProcessorTest {
         processor = new RegRmProcessor(remotingServer);
 
         ctx = mock(ChannelHandlerContext.class);
-        channel = mock(Channel.class);
+        channel = mockChannelWithAttributes();
 
         when(ctx.channel()).thenReturn(channel);
         when(channel.remoteAddress()).thenReturn(new InetSocketAddress("127.0.0.1", 8080));
@@ -153,7 +154,7 @@ public class RegRmProcessorTest {
         String[] versions = {"1.0.0", "1.5.0", "2.0.0"};
 
         for (String version : versions) {
-            Channel versionChannel = mock(Channel.class);
+            Channel versionChannel = mockChannelWithAttributes();
             ChannelHandlerContext versionCtx = mock(ChannelHandlerContext.class);
             when(versionCtx.channel()).thenReturn(versionChannel);
             when(versionChannel.remoteAddress()).thenReturn(new InetSocketAddress("127.0.0.1", 8080));
@@ -179,7 +180,7 @@ public class RegRmProcessorTest {
     public void testProcessMultipleRegistrations() throws Exception {
         // Register multiple RMs
         for (int i = 0; i < 3; i++) {
-            Channel multiChannel = mock(Channel.class);
+            Channel multiChannel = mockChannelWithAttributes();
             ChannelHandlerContext multiCtx = mock(ChannelHandlerContext.class);
             when(multiCtx.channel()).thenReturn(multiChannel);
             when(multiChannel.remoteAddress()).thenReturn(new InetSocketAddress("127.0.0." + i, 8080 + i));

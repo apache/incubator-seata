@@ -17,6 +17,9 @@
 
 blank_issues_enabled: false
 contact_links:
+  - name: Report a security vulnerability privately
+    url: https://github.com/apache/incubator-seata/security/policy
+    about: Follow the private ASF reporting process; do not disclose vulnerabilities in public issues.
   - name: Ask a question
     url: https://github.com/apache/incubator-seata/discussions/categories/q-a
     about: Ask the community for help

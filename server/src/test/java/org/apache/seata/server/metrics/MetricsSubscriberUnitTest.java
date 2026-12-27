@@ -19,16 +19,83 @@ package org.apache.seata.server.metrics;
 import org.apache.seata.core.event.*;
 import org.apache.seata.metrics.*;
 import org.apache.seata.metrics.registry.Registry;
+import org.apache.seata.metrics.registry.compact.CompactRegistry;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class MetricsSubscriberUnitTest {
+    @Test
+    void parallelAdmissionKeepsOneOverflowSeriesAndTheOriginalTagNames() {
+        MeterSeries series = new MeterSeries(new Id("retry"), new String[] {"app", "group", "name"}, 2);
+        Set<Id> ids = IntStream.range(0, 12)
+                .parallel()
+                .mapToObj(i -> series.resolve("shop", "group", "order-" + i))
+                .collect(Collectors.toSet());
+        assertEquals(3, ids.size());
+        Id overflow = series.resolve("shop", "group", "extra");
+        assertTrue(ids.contains(overflow));
+        Map<String, String> tags = new HashMap<>();
+        overflow.getTags().forEach(tag -> tags.put(tag.getKey(), tag.getValue()));
+        assertEquals(new HashSet<>(Arrays.asList("app", "group", "name")), tags.keySet());
+        assertTrue(tags.values().stream().allMatch("__other__"::equals));
+    }
+
+    @Test
+    void activeCountsStayBalancedAcrossOverflowAndConcurrentUpdates() {
+        CompactRegistry registry = new CompactRegistry();
+        MetricsSubscriber subscriber = new MetricsSubscriber(registry, 2);
+        subscriber.recordGlobalTransactionEventForMetrics(event("orders", "Begin"));
+        subscriber.recordGlobalTransactionEventForMetrics(event("payments", "Begin"));
+        IntStream.range(0, 8)
+                .parallel()
+                .forEach(i -> subscriber.recordGlobalTransactionEventForMetrics(event("batch-" + i, "Begin")));
+        subscriber.recordGlobalTransactionEventForMetrics(event("batch-0", "Rollbacked"));
+        subscriber.recordGlobalTransactionEventForMetrics(event("orders", "Committed"));
+
+        Map<String, Double> activeCounts = new HashMap<>();
+        registry.measure().forEach(measurement -> {
+            Map<String, String> tags = new HashMap<>();
+            measurement.getId().getTags().forEach(tag -> tags.put(tag.getKey(), tag.getValue()));
+            if (IdConstants.STATUS_VALUE_ACTIVE.equals(tags.get(IdConstants.STATUS_KEY))) {
+                activeCounts.put(tags.get(IdConstants.APP_ID_KEY), measurement.getValue());
+            }
+        });
+        assertEquals(3, activeCounts.size());
+        assertEquals(0.0, activeCounts.get("orders").doubleValue());
+        assertEquals(1.0, activeCounts.get("payments").doubleValue());
+        assertEquals(7.0, activeCounts.get("__other__").doubleValue());
+    }
+
+    private static GlobalTransactionEvent event(String app, String status) {
+        return new GlobalTransactionEvent(1, "tc", "order", app, "group", 10L, 40L, status, false, false);
+    }
+
+    @Test
+    void longExceptionLabelIsAggregated() {
+        Registry registry = mock(Registry.class);
+        Summary summary = mock(Summary.class);
+        when(registry.getSummary(any())).thenReturn(summary);
+        String label = org.apache.commons.lang3.StringUtils.repeat('x', 257);
+
+        new MetricsSubscriber(registry).exceptionEventForMetrics(new ExceptionEvent(label));
+
+        verify(registry).getSummary(argThat(id -> id.getMeterKey().contains("__other__")));
+        verify(summary).increase(1);
+    }
+
     @ParameterizedTest
     @ValueSource(
             strings = {
@@ -52,10 +119,11 @@ class MetricsSubscriberUnitTest {
         verify(counter).decrease(1);
         verify(timer).record(30, TimeUnit.MILLISECONDS);
         verify(summary, atLeastOnce()).increase(1);
-        verify(registry)
-                .getSummary(MeterIdConstants.SUMMARY_FAILED
-                        .withTag(IdConstants.APP_ID_KEY, "app")
-                        .withTag(IdConstants.GROUP_KEY, "group"));
+        Id expected = new Id(MeterIdConstants.SUMMARY_FAILED.getName())
+                .withTag(MeterIdConstants.SUMMARY_FAILED.getTags())
+                .withTag(IdConstants.APP_ID_KEY, "app")
+                .withTag(IdConstants.GROUP_KEY, "group");
+        verify(registry).getSummary(argThat(id -> expected.getMeterKey().equals(id.getMeterKey())));
     }
 
     @ParameterizedTest

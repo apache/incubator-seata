@@ -106,6 +106,7 @@ public abstract class AbstractStateMachineConfig implements StateMachineConfig {
     private ThreadPoolExecutor threadPoolExecutor;
 
     private ServiceInvokerManager serviceInvokerManager;
+    private boolean enableScriptTask;
     private ScriptEngineManager scriptEngineManager;
 
     private String charset = "UTF-8";
@@ -436,6 +437,15 @@ public abstract class AbstractStateMachineConfig implements StateMachineConfig {
 
     public void setServiceInvokerManager(ServiceInvokerManager serviceInvokerManager) {
         this.serviceInvokerManager = serviceInvokerManager;
+    }
+
+    @Override
+    public boolean isEnableScriptTask() {
+        return enableScriptTask;
+    }
+
+    public void setEnableScriptTask(boolean enableScriptTask) {
+        this.enableScriptTask = enableScriptTask;
     }
 
     public void setScriptEngineManager(ScriptEngineManager scriptEngineManager) {

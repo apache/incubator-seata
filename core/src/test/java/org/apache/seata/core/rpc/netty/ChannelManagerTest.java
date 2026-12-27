@@ -17,7 +17,9 @@
 package org.apache.seata.core.rpc.netty;
 
 import io.netty.channel.Channel;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.seata.common.exception.FrameworkException;
+import org.apache.seata.core.protocol.IncompatibleVersionException;
 import org.apache.seata.core.protocol.RegisterRMRequest;
 import org.apache.seata.core.protocol.RegisterTMRequest;
 import org.apache.seata.core.rpc.RpcContext;
@@ -118,6 +120,23 @@ public class ChannelManagerTest {
         identifiedChannels.put(channel, context);
 
         assertSame(context, ChannelManager.getContextFromIdentified(channel));
+    }
+
+    @Test
+    public void registrationValidatesVersionLengthBeforeChangingChannelState() throws Exception {
+        String maxVersion = StringUtils.rightPad("2.8.0-", 128, 'v');
+        RegisterTMRequest tm = new RegisterTMRequest("app", "group");
+        RegisterRMRequest rm = new RegisterRMRequest();
+        tm.setVersion(maxVersion + "v");
+        rm.setVersion(maxVersion + "v");
+        assertThrows(IncompatibleVersionException.class, () -> ChannelManager.registerTMChannel(tm, channel));
+        assertThrows(IncompatibleVersionException.class, () -> ChannelManager.registerRMChannel(rm, channel));
+        assertFalse(ChannelManager.isRegistered(channel));
+
+        tm.setVersion(maxVersion);
+        ChannelManager.registerTMChannel(tm, channel);
+        assertEquals(
+                maxVersion, ChannelManager.getContextFromIdentified(channel).getVersion());
     }
 
     @Test
@@ -660,6 +679,35 @@ public class ChannelManagerTest {
         assertTrue(ChannelManager.isRegistered(channel), "Channel should be registered even with null resourceIds");
         RpcContext context = ChannelManager.getContextFromIdentified(channel);
         assertNotNull(context);
+    }
+
+    @Test
+    public void testOversizedRegistrationLeavesChannelUnregistered() {
+        RegisterRMRequest request = new RegisterRMRequest();
+        request.setResourceIds(String.join(",", java.util.Collections.nCopies(1025, "resource")));
+        assertThrows(IllegalArgumentException.class, () -> ChannelManager.registerRMChannel(request, channel));
+        assertTrue(rmChannels.isEmpty());
+        assertTrue(identifiedChannels.isEmpty());
+    }
+
+    @Test
+    public void testRegistrationBatchIncludesPeerPorts() throws Exception {
+        RegisterRMRequest request = new RegisterRMRequest();
+        request.setApplicationId("test-app");
+        request.setResourceIds("first");
+        ChannelManager.registerRMChannel(request, channel);
+
+        Channel peer = mock(Channel.class);
+        when(peer.remoteAddress()).thenReturn(new InetSocketAddress("127.0.0.1", 8081));
+        request.setResourceIds("second,third");
+        ChannelManager.registerRMChannel(request, peer);
+
+        for (String resource : new String[] {"second", "third"}) {
+            Map<Integer, RpcContext> ports =
+                    rmChannels.get(resource).get("test-app").get("127.0.0.1");
+            assertSame(channel, ports.get(8080).getChannel());
+            assertSame(peer, ports.get(8081).getChannel());
+        }
     }
 
     @Test
