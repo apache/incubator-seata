@@ -47,6 +47,7 @@
 		<property name="tablePrefix" value="seata_"/>
 		<property name="resources" value="saga/statelang/*.json"/>
 		<property name="enableAsync" value="true"/>
+		<property name="enableScriptTask" value="true"/>
 		<property name="threadPoolExecutor" ref="threadExecutor"/>
 		<property name="applicationId" value="test_saga"/>
 		<property name="txServiceGroup" value="default_tx_group"/>

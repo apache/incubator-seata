@@ -18,17 +18,19 @@
 name: Bug Report
 description: If you would like to report an issue to Seata, please use this template.
 
+labels: ["type: bug-suspected", "status: waiting-for-triage"]
+
 body:
 - type: markdown
   attributes:
-    value: Please do not use this issue template to report security vulnerabilities but refer to our [security policy](https://github.com/seata/seata/security/policy).
+    value: Please do not use this issue template to report security vulnerabilities but refer to our [security policy](https://github.com/apache/incubator-seata/security/policy).
 
 - type: checkboxes
   attributes:
     label: Check Ahead
     options:
       - label: >
-          I have searched the [issues](https://github.com/seata/seata/issues) of this repository and believe that this is not a duplicate.
+          I have searched the [issues](https://github.com/apache/incubator-seata/issues) of this repository and believe that this is not a duplicate.
         required: true
       - label: >
           I am willing to try to fix this bug myself.
@@ -38,7 +40,7 @@ body:
   attributes:
     label: Ⅰ. Issue Description
   validations:
-    required: false
+    required: true
 
 - type: textarea
   attributes:
@@ -50,17 +52,18 @@ body:
       Just paste your stack trace here!
       ```
   validations:
-    required: false
+    required: true
 
 - type: textarea
   attributes:
     label: Ⅲ. Describe what you expected to happen
   validations:
-    required: false
+    required: true
 
 - type: textarea
   attributes:
     label: Ⅳ. How to reproduce it (as minimally and precisely as possible)
+    description: If a minimal reproducer is not available, describe the steps tried and the circumstances in which the problem occurs. Remove credentials and private data before sharing logs or a reproducer.
     placeholder: >
       1. xxx
       2. xxx
@@ -68,7 +71,7 @@ body:
 
       Minimal yet complete reproducer code (or URL to code):
   validations:
-    required: false
+    required: true
 
 - type: textarea
   attributes:
@@ -86,4 +89,4 @@ body:
       - OS(e.g. `uname -a`):
       - Others:      
   validations:
-    required: false
+    required: true

@@ -129,6 +129,22 @@ public class StateMachineTests {
     }
 
     @Test
+    public void testScriptTasksDisabledByDefault() {
+        try (ClassPathXmlApplicationContext context = new ClassPathXmlApplicationContext()) {
+            context.setConfigLocation("classpath:saga/spring/statemachine_engine_test.xml");
+            context.addBeanFactoryPostProcessor(factory -> factory.getBeanDefinition("defaultStateMachineConfig")
+                    .getPropertyValues()
+                    .removePropertyValue("enableScriptTask"));
+            context.refresh();
+            StateMachineEngine engine = context.getBean(StateMachineEngine.class);
+            StateMachineInstance instance =
+                    engine.start("simpleScriptTaskStateMachine", null, Collections.singletonMap("a", 1));
+            Assertions.assertEquals(ExecutionStatus.FA, instance.getStatus());
+            Assertions.assertNull(instance.getEndParams().get("scriptStateResult"));
+        }
+    }
+
+    @Test
     public void testSimpleScriptTaskStateMachine() throws Exception {
         String stateMachineName = "simpleScriptTaskStateMachine";
 

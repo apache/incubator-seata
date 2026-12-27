@@ -17,11 +17,14 @@
 package org.apache.seata.core.rpc.netty;
 
 import io.netty.channel.Channel;
+import org.apache.seata.common.ConfigurationKeys;
 import org.apache.seata.common.Constants;
+import org.apache.seata.common.DefaultValues;
 import org.apache.seata.common.exception.FrameworkException;
 import org.apache.seata.common.util.CollectionUtils;
 import org.apache.seata.common.util.NetUtil;
 import org.apache.seata.common.util.StringUtils;
+import org.apache.seata.config.ConfigurationFactory;
 import org.apache.seata.core.protocol.IncompatibleVersionException;
 import org.apache.seata.core.protocol.RegisterRMRequest;
 import org.apache.seata.core.protocol.RegisterTMRequest;
@@ -44,6 +47,7 @@ import java.util.concurrent.ConcurrentMap;
  */
 public class ChannelManager {
 
+    private static final int MAX_CLIENT_VERSION_LENGTH = 128;
     private static final Logger LOGGER = LoggerFactory.getLogger(ChannelManager.class);
     private static final ConcurrentMap<Channel, RpcContext> IDENTIFIED_CHANNELS = new ConcurrentHashMap<>();
 
@@ -116,7 +120,7 @@ public class ChannelManager {
             String version,
             String applicationId,
             String txServiceGroup,
-            String dbkeys,
+            Set<String> resources,
             Channel channel) {
         RpcContext holder = new RpcContext();
         holder.setClientRole(clientRole);
@@ -124,7 +128,7 @@ public class ChannelManager {
         holder.setClientId(buildClientId(applicationId, channel));
         holder.setApplicationId(applicationId);
         holder.setTransactionServiceGroup(txServiceGroup);
-        holder.addResources(dbKeytoSet(dbkeys));
+        holder.addResources(resources);
         holder.setChannel(channel);
         return holder;
     }
@@ -138,6 +142,7 @@ public class ChannelManager {
      */
     public static void registerTMChannel(RegisterTMRequest request, Channel channel)
             throws IncompatibleVersionException {
+        validateClientVersion(request.getVersion());
         RpcContext rpcContext = buildChannelHolder(
                 NettyPoolKey.TransactionRole.TMROLE,
                 request.getVersion(),
@@ -163,6 +168,7 @@ public class ChannelManager {
      */
     public static void registerRMChannel(RegisterRMRequest resourceManagerRequest, Channel channel)
             throws IncompatibleVersionException {
+        validateClientVersion(resourceManagerRequest.getVersion());
         Set<String> dbkeySet = dbKeytoSet(resourceManagerRequest.getResourceIds());
         RpcContext rpcContext;
         if (!IDENTIFIED_CHANNELS.containsKey(channel)) {
@@ -171,7 +177,7 @@ public class ChannelManager {
                     resourceManagerRequest.getVersion(),
                     resourceManagerRequest.getApplicationId(),
                     resourceManagerRequest.getTransactionServiceGroup(),
-                    resourceManagerRequest.getResourceIds(),
+                    dbkeySet,
                     channel);
             rpcContext.holdInIdentifiedChannels(IDENTIFIED_CHANNELS);
         } else {
@@ -181,16 +187,25 @@ public class ChannelManager {
         if (dbkeySet == null || dbkeySet.isEmpty()) {
             return;
         }
+        String applicationId = resourceManagerRequest.getApplicationId();
+        String clientIp = ChannelUtil.getClientIpFromChannel(channel);
+        Map<String, ConcurrentMap<Integer, RpcContext>> registered = new HashMap<>();
         for (String resourceId : dbkeySet) {
-            String clientIp;
             ConcurrentMap<Integer, RpcContext> portMap = CollectionUtils.computeIfAbsent(
                             RM_CHANNELS, resourceId, key -> new ConcurrentHashMap<>())
-                    .computeIfAbsent(resourceManagerRequest.getApplicationId(), key -> new ConcurrentHashMap<>())
-                    .computeIfAbsent(
-                            clientIp = ChannelUtil.getClientIpFromChannel(channel), key -> new ConcurrentHashMap<>());
+                    .computeIfAbsent(applicationId, key -> new ConcurrentHashMap<>())
+                    .computeIfAbsent(clientIp, key -> new ConcurrentHashMap<>());
 
             rpcContext.holdInResourceManagerChannels(resourceId, portMap);
-            updateChannelsResource(resourceId, clientIp, resourceManagerRequest.getApplicationId());
+            registered.put(resourceId, portMap);
+        }
+        updateChannelsResource(registered, clientIp, applicationId);
+    }
+
+    private static void validateClientVersion(String version) throws IncompatibleVersionException {
+        if (version == null || version.length() > MAX_CLIENT_VERSION_LENGTH) {
+            throw new IncompatibleVersionException(
+                    "Client version must be present and at most " + MAX_CLIENT_VERSION_LENGTH + " characters long");
         }
     }
 
@@ -241,41 +256,54 @@ public class ChannelManager {
         return true;
     }
 
-    private static void updateChannelsResource(String resourceId, String clientIp, String applicationId) {
-        ConcurrentMap<Integer, RpcContext> sourcePortMap =
-                RM_CHANNELS.get(resourceId).get(applicationId).get(clientIp);
-        for (ConcurrentMap.Entry<
-                        String, ConcurrentMap<String, ConcurrentMap<String, ConcurrentMap<Integer, RpcContext>>>>
-                rmChannelEntry : RM_CHANNELS.entrySet()) {
-            if (rmChannelEntry.getKey().equals(resourceId)) {
-                continue;
-            }
-            ConcurrentMap<String, ConcurrentMap<String, ConcurrentMap<Integer, RpcContext>>> applicationIdMap =
-                    rmChannelEntry.getValue();
-            if (!applicationIdMap.containsKey(applicationId)) {
-                continue;
-            }
-            ConcurrentMap<String, ConcurrentMap<Integer, RpcContext>> clientIpMap = applicationIdMap.get(applicationId);
-            if (!clientIpMap.containsKey(clientIp)) {
-                continue;
-            }
-            ConcurrentMap<Integer, RpcContext> portMap = clientIpMap.get(clientIp);
-            for (ConcurrentMap.Entry<Integer, RpcContext> portMapEntry : portMap.entrySet()) {
-                Integer port = portMapEntry.getKey();
-                if (!sourcePortMap.containsKey(port)) {
-                    RpcContext rpcContext = portMapEntry.getValue();
-                    sourcePortMap.put(port, rpcContext);
-                    rpcContext.holdInResourceManagerChannels(resourceId, port);
+    private static void updateChannelsResource(
+            Map<String, ConcurrentMap<Integer, RpcContext>> registered, String clientIp, String applicationId) {
+        // Collect the peer ports once for the entire registration batch.
+        Map<Integer, RpcContext> peers = new HashMap<>();
+        for (ConcurrentMap<String, ConcurrentMap<String, ConcurrentMap<Integer, RpcContext>>> applications :
+                RM_CHANNELS.values()) {
+            ConcurrentMap<String, ConcurrentMap<Integer, RpcContext>> addresses = applications.get(applicationId);
+            if (addresses != null) {
+                ConcurrentMap<Integer, RpcContext> ports = addresses.get(clientIp);
+                if (ports != null) {
+                    ports.forEach(peers::putIfAbsent);
                 }
             }
         }
+        registered.forEach((resourceId, ports) -> peers.forEach((port, peer) -> {
+            if (ports.putIfAbsent(port, peer) == null) {
+                peer.holdInResourceManagerChannels(resourceId, port);
+            }
+        }));
+    }
+
+    private static class RegistrationLimits {
+        static final int MAX_COUNT = ConfigurationFactory.getInstance()
+                .getInt(
+                        ConfigurationKeys.MAX_RM_REGISTRATION_RESOURCES,
+                        DefaultValues.DEFAULT_MAX_RM_REGISTRATION_RESOURCES);
+        static final int MAX_LENGTH = ConfigurationFactory.getInstance()
+                .getInt(ConfigurationKeys.MAX_RM_REGISTRATION_LENGTH, DefaultValues.DEFAULT_MAX_RM_REGISTRATION_LENGTH);
     }
 
     private static Set<String> dbKeytoSet(String dbkey) {
         if (StringUtils.isNullOrEmpty(dbkey)) {
             return null;
         }
-        return new HashSet<String>(Arrays.asList(dbkey.split(Constants.DBKEYS_SPLIT_CHAR)));
+        if (dbkey.length() > RegistrationLimits.MAX_LENGTH) {
+            throw new IllegalArgumentException(
+                    "Resource ID list exceeds " + RegistrationLimits.MAX_LENGTH + " characters");
+        }
+        int count = 1;
+        for (int i = dbkey.indexOf(Constants.DBKEYS_SPLIT_CHAR);
+                i >= 0;
+                i = dbkey.indexOf(Constants.DBKEYS_SPLIT_CHAR, i + 1)) {
+            if (++count > RegistrationLimits.MAX_COUNT) {
+                throw new IllegalArgumentException(
+                        "Registration exceeds " + RegistrationLimits.MAX_COUNT + " resource IDs");
+            }
+        }
+        return new HashSet<>(Arrays.asList(dbkey.split(Constants.DBKEYS_SPLIT_CHAR)));
     }
 
     /**

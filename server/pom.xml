@@ -378,6 +378,32 @@
                 </executions>
             </plugin>
             <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-antrun-plugin</artifactId>
+                <version>${maven-antrun-plugin.version}</version>
+                <executions>
+                    <execution>
+                        <id>prepare-image-legal-files</id>
+                        <phase>prepare-package</phase>
+                        <goals>
+                            <goal>run</goal>
+                        </goals>
+                        <configuration>
+                            <skip>${image.publish.skip}</skip>
+                            <target>
+                                <copy file="${project.basedir}/../distribution/LICENSE-server"
+                                      tofile="${project.build.directory}/image-legal/LICENSE" overwrite="true"/>
+                                <copy file="${project.basedir}/../distribution/NOTICE-server"
+                                      tofile="${project.build.directory}/image-legal/NOTICE" overwrite="true"/>
+                                <copy todir="${project.build.directory}/image-legal/licenses" overwrite="true">
+                                    <fileset dir="${project.basedir}/../distribution/licenses"/>
+                                </copy>
+                            </target>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
+            <plugin>
                 <groupId>com.google.cloud.tools</groupId>
                 <artifactId>jib-maven-plugin</artifactId>
                 <version>${jib-maven-plugin.version}</version>
@@ -435,6 +461,10 @@
                     <extraDirectories>
                         <paths>
                             <path>
+                                <from>${project.build.directory}/image-legal</from>
+                                <into>/</into>
+                            </path>
+                            <path>
                                 <from>target/lib/jdbc</from>
                                 <into>/seata-server/libs/jdbc</into>
                             </path>
@@ -469,6 +499,8 @@
                     <excludes>
                         <exclude>**/cluster/raft/execute/*Test.java</exclude>
                         <exclude>**/cluster/raft/RaftServerTest.java</exclude>
+                        <exclude>**/cluster/manager/ClusterWatcherManagerTest.java</exclude>
+                        <exclude>**/storage/file/store/FileStoreFailureUnitTest.java</exclude>
                     </excludes>
                 </configuration>
                 <executions>
@@ -484,6 +516,21 @@
                             <includes>
                                 <include>**/cluster/raft/execute/*Test.java</include>
                                 <include>**/cluster/raft/RaftServerTest.java</include>
+                            </includes>
+                        </configuration>
+                    </execution>
+                    <execution>
+                        <id>isolated-tests</id>
+                        <goals>
+                            <goal>test</goal>
+                        </goals>
+                        <configuration>
+                            <forkCount>1</forkCount>
+                            <reuseForks>false</reuseForks>
+                            <excludes combine.self="override"/>
+                            <includes>
+                                <include>**/cluster/manager/ClusterWatcherManagerTest.java</include>
+                                <include>**/storage/file/store/FileStoreFailureUnitTest.java</include>
                             </includes>
                         </configuration>
                     </execution>

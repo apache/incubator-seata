@@ -18,22 +18,31 @@ package org.apache.seata.core.rpc.processor.server;
 
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandlerContext;
+import org.apache.seata.common.loader.EnhancedServiceLoader;
 import org.apache.seata.core.protocol.RegisterTMRequest;
 import org.apache.seata.core.protocol.RegisterTMResponse;
 import org.apache.seata.core.protocol.RpcMessage;
+import org.apache.seata.core.protocol.Version;
+import org.apache.seata.core.rpc.RegisterCheckAuthHandler;
 import org.apache.seata.core.rpc.RemotingServer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.mockito.MockedStatic;
 
 import java.net.InetSocketAddress;
 
+import static org.apache.seata.core.rpc.ChannelTestUtils.mockChannelWithAttributes;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -55,7 +64,7 @@ public class RegTmProcessorTest {
         processor = new RegTmProcessor(remotingServer);
 
         ctx = mock(ChannelHandlerContext.class);
-        channel = mock(Channel.class);
+        channel = mockChannelWithAttributes();
 
         when(ctx.channel()).thenReturn(channel);
         when(channel.remoteAddress()).thenReturn(new InetSocketAddress("127.0.0.1", 8080));
@@ -92,19 +101,25 @@ public class RegTmProcessorTest {
         RegisterTMResponse response = responseCaptor.getValue();
         assertNotNull(response, "Response should not be null");
         assertTrue(response.isIdentified(), "TM should be successfully registered");
+        assertEquals(request.getVersion(), Version.getChannelVersion(channel));
     }
 
     @Test
-    public void testProcessTmRegisterWithAuthHandler() throws Exception {
-        // Note: Auth handler is loaded via SPI, so we can't easily mock it
-        // This test verifies the default behavior without auth handler
+    public void rejectedRegistrationLeavesChannelVersionUnset() throws Exception {
+        RegisterCheckAuthHandler auth = mock(RegisterCheckAuthHandler.class);
+        try (MockedStatic<EnhancedServiceLoader> loader = mockStatic(EnhancedServiceLoader.class)) {
+            loader.when(() -> EnhancedServiceLoader.load(RegisterCheckAuthHandler.class))
+                    .thenReturn(auth);
+            processor = new RegTmProcessor(remotingServer);
+        }
         processor.process(ctx, rpcMessage);
 
         ArgumentCaptor<RegisterTMResponse> responseCaptor = ArgumentCaptor.forClass(RegisterTMResponse.class);
         verify(remotingServer).sendAsyncResponse(eq(rpcMessage), eq(channel), responseCaptor.capture());
 
         RegisterTMResponse response = responseCaptor.getValue();
-        assertTrue(response.isIdentified(), "TM should be registered when no auth handler");
+        assertFalse(response.isIdentified());
+        assertNull(Version.getChannelVersion(channel));
     }
 
     @Test
@@ -112,7 +127,7 @@ public class RegTmProcessorTest {
         String[] versions = {"1.0.0", "1.5.0", "2.0.0"};
 
         for (String version : versions) {
-            Channel versionChannel = mock(Channel.class);
+            Channel versionChannel = mockChannelWithAttributes();
             ChannelHandlerContext versionCtx = mock(ChannelHandlerContext.class);
             when(versionCtx.channel()).thenReturn(versionChannel);
             when(versionChannel.remoteAddress()).thenReturn(new InetSocketAddress("127.0.0.1", 8080));

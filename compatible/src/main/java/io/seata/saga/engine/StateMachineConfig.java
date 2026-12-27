@@ -136,6 +136,13 @@ public interface StateMachineConfig {
     boolean isEnableAsync();
 
     /**
+     * Whether this engine executes script tasks from trusted state machine definitions.
+     */
+    default boolean isEnableScriptTask() {
+        return false;
+    }
+
+    /**
      * get ServiceInvokerManager
      *
      * @return the service invoker manager info

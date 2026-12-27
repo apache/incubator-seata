@@ -18,13 +18,15 @@
 name: Feature Request
 description: Suggest an idea for Seata
 
+labels: ["type: feature", "status: waiting-for-triage"]
+
 body:
 - type: checkboxes
   attributes:
     label: Check Ahead
     options:
       - label: >
-          I have searched the [issues](https://github.com/seata/seata/issues) of this repository and believe that this is not a duplicate.
+          I have searched the [issues](https://github.com/apache/incubator-seata/issues) of this repository and believe that this is not a duplicate.
         required: true
       - label: >
           I am willing to try to implement this feature myself.
@@ -33,7 +35,7 @@ body:
 - type: markdown
   attributes:
     value: |
-      Please do not use this issue template to report security vulnerabilities but refer to our [security policy](https://github.com/seata/seata/security/policy).
+      Please do not use this issue template to report security vulnerabilities but refer to our [security policy](https://github.com/apache/incubator-seata/security/policy).
       **For major feature requests impacting the roadmap**, please submit them to [our Mailing List](mailto:dev@seata.apache.org) for broader discussion!
 
 - type: textarea

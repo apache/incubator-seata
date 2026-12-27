@@ -1,0 +1,31 @@
+{
+    "Name": "refundRecovery",
+    "Version": "1.0.0",
+    "StartState": "ChargePayment",
+    "States": {
+        "ChargePayment": {
+            "Type": "ServiceTask",
+            "ServiceName": "refundLedger",
+            "ServiceMethod": "charge",
+            "ParameterTypes": ["java.lang.String", "java.lang.String", "java.lang.String", "int"],
+            "Input": ["$.[refundNo]", "$.[paymentNo]", "$.[accountId]", "$.[amount]"],
+            "CompensateState": "RefundPayment",
+            "Next": "Succeed"
+        },
+        "RefundPayment": {
+            "Type": "ServiceTask",
+            "ServiceName": "refundLedger",
+            "ServiceMethod": "refund",
+            "ParameterTypes": ["java.lang.String", "java.lang.String", "java.lang.String", "int"],
+            "Input": ["$.[refundNo]", "$.[paymentNo]", "$.[accountId]", "$.[amount]"],
+            "Status": {
+                "$Exception{java.lang.IllegalStateException}": "UN",
+                "#root == true": "SU",
+                "#root == false": "FA"
+            }
+        },
+        "Succeed": {
+            "Type": "Succeed"
+        }
+    }
+}

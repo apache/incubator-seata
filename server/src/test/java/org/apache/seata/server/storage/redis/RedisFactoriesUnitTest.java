@@ -20,6 +20,7 @@ import org.apache.seata.common.ConfigurationKeys;
 import org.apache.seata.config.ConfigurationCache;
 import org.apache.seata.core.lock.Locker;
 import org.apache.seata.server.BaseSpringBootTest;
+import org.apache.seata.server.ServerRunner;
 import org.apache.seata.server.lock.AbstractLockManager;
 import org.apache.seata.server.session.*;
 import org.apache.seata.server.storage.db.lock.DataBaseLockManager;
@@ -27,6 +28,7 @@ import org.apache.seata.server.storage.redis.lock.*;
 import org.apache.seata.server.storage.redis.store.*;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedConstruction;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.Arrays;
@@ -34,6 +36,7 @@ import java.util.Arrays;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
+@MockitoBean(types = ServerRunner.class)
 class RedisFactoriesUnitTest extends BaseSpringBootTest {
     @Test
     void modeSelectsAndCachesPipelineOrLuaImplementations() {
