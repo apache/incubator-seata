@@ -112,6 +112,20 @@ public abstract class AbstractTransactionExecutor implements TransactionExecutor
             status = BenchmarkConstants.STATUS_COMMITTED;
             success = true;
 
+        } catch (TransactionalExecutor.ExecutionException e) {
+            if (e.getOriginalException() instanceof BenchmarkRollbackException
+                    && e.getCode() == TransactionalExecutor.Code.RollbackDone) {
+                // Simulated rollback completed - this is expected behavior
+                status = BenchmarkConstants.STATUS_ROLLBACKED;
+                getLogger().debug("Transaction rolled back as configured");
+            } else {
+                // Actual exception - transaction failed (or rollback did not complete)
+                status = BenchmarkConstants.STATUS_FAILED;
+                getLogger()
+                        .warn(
+                                "Transaction execution failed: {}",
+                                e.getMessage() != null ? e.getMessage() : e.getCode());
+            }
         } catch (BenchmarkRollbackException e) {
             // Simulated rollback - this is expected behavior
             status = BenchmarkConstants.STATUS_ROLLBACKED;
