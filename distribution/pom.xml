@@ -48,11 +48,6 @@
                     <artifactId>seata-namingserver</artifactId>
                     <version>${project.version}</version>
                 </dependency>
-                <dependency>
-                    <groupId>org.apache.seata</groupId>
-                    <artifactId>apm-seata-skywalking-plugin</artifactId>
-                    <version>${project.version}</version>
-                </dependency>
             </dependencies>
             <build>
                 <finalName>apache-seata</finalName>
