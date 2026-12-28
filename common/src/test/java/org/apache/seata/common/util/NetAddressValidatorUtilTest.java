@@ -131,6 +131,30 @@ public class NetAddressValidatorUtilTest {
     }
 
     @Test
+    public void testCompressedAddressWithTooManyGroups() {
+        // "::" stands for at least one zero group, so at most 7 explicit groups may appear
+        assertThat(NetAddressValidatorUtil.isIPv6HexCompressedAddress("1:2:3:4:5:6:7::"))
+                .isTrue();
+        assertThat(NetAddressValidatorUtil.isIPv6HexCompressedAddress("1::2:3:4:5:6:7"))
+                .isTrue();
+        assertThat(NetAddressValidatorUtil.isIPv6HexCompressedAddress("1:2:3:4:5:6:7:8::"))
+                .isFalse();
+        assertThat(NetAddressValidatorUtil.isIPv6HexCompressedAddress("1::2:3:4:5:6:7:8"))
+                .isFalse();
+        assertThat(NetAddressValidatorUtil.isIPv6Address("1:2:3:4:5:6:7:8:9::")).isFalse();
+        assertThat(NetAddressValidatorUtil.isLinkLocalIPv6WithZoneIndex("fe80:1:2:3:4:5:6:7::1%eth0"))
+                .isFalse();
+
+        // the IPv4 tail takes two groups, so at most 5 explicit groups before it
+        assertThat(NetAddressValidatorUtil.isIPv6MixedAddress("1:2:3:4:5::1.2.3.4"))
+                .isTrue();
+        assertThat(NetAddressValidatorUtil.isIPv6MixedAddress("1:2:3:4:5:6::1.2.3.4"))
+                .isFalse();
+        assertThat(NetAddressValidatorUtil.isIPv6MixedAddress("1:2:3:4:5:6:7::1.2.3.4"))
+                .isFalse();
+    }
+
+    @Test
     public void testIsIPv6MixedAddressEnhanced() {
         // Test IPv6 mixed addresses
         assertThat(NetAddressValidatorUtil.isIPv6MixedAddress("::192.168.1.1")).isTrue();
