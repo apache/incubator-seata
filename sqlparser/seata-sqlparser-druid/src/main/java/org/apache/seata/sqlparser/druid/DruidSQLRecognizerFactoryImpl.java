@@ -23,7 +23,9 @@ import com.alibaba.druid.sql.ast.statement.SQLInsertStatement;
 import com.alibaba.druid.sql.ast.statement.SQLReplaceStatement;
 import com.alibaba.druid.sql.ast.statement.SQLSelectStatement;
 import com.alibaba.druid.sql.ast.statement.SQLUpdateStatement;
+import com.alibaba.druid.sql.dialect.mysql.ast.statement.MySqlInsertStatement;
 import com.alibaba.druid.sql.dialect.oracle.ast.stmt.OracleMultiInsertStatement;
+import com.alibaba.druid.sql.dialect.postgresql.ast.stmt.PGInsertStatement;
 import org.apache.seata.common.exception.NotSupportYetException;
 import org.apache.seata.common.util.CollectionUtils;
 import org.apache.seata.sqlparser.SQLRecognizer;
@@ -64,6 +66,12 @@ class DruidSQLRecognizerFactoryImpl implements SQLRecognizerFactory {
         List<SQLRecognizer> recognizers = null;
         SQLRecognizer recognizer = null;
         for (SQLStatement sqlStatement : sqlStatements) {
+            if (mayKeepExistingRow(sqlStatement)) {
+                // AT mode would record this as a plain insert, and the rollback would delete the existing row
+                throw new NotSupportYetException(
+                        "not support the sql syntax with INSERT IGNORE or ON CONFLICT:" + sqlStatement
+                                + "\nplease see the doc about SQL restrictions https://seata.apache.org/zh-cn/docs/user/sqlreference/dml");
+            }
             SQLOperateRecognizerHolder recognizerHolder =
                     SQLOperateRecognizerHolderFactory.getSQLRecognizerHolder(dbType.toLowerCase());
             if (sqlStatement instanceof SQLInsertStatement) {
@@ -101,6 +109,25 @@ class DruidSQLRecognizerFactoryImpl implements SQLRecognizerFactory {
             }
         }
         return recognizers;
+    }
+
+    /**
+     * INSERT IGNORE and INSERT ... ON CONFLICT can leave an existing row in place instead of inserting a new one.
+     */
+    private static boolean mayKeepExistingRow(SQLStatement sqlStatement) {
+        if (sqlStatement instanceof MySqlInsertStatement) {
+            MySqlInsertStatement insert = (MySqlInsertStatement) sqlStatement;
+            // with ON DUPLICATE KEY UPDATE the existing row is updated, which has its own executor
+            return insert.isIgnore() && CollectionUtils.isEmpty(insert.getDuplicateKeyUpdate());
+        }
+        if (sqlStatement instanceof PGInsertStatement) {
+            PGInsertStatement insert = (PGInsertStatement) sqlStatement;
+            return insert.isOnConflictDoNothing()
+                    || CollectionUtils.isNotEmpty(insert.getOnConflictTarget())
+                    || insert.getOnConflictConstraint() != null
+                    || CollectionUtils.isNotEmpty(insert.getOnConflictUpdateSetItems());
+        }
+        return false;
     }
 
     /**
