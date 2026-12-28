@@ -90,13 +90,7 @@ public class WorkloadGenerator {
                             continue;
                         }
 
-                        long remainingMillis = endTime - System.currentTimeMillis();
-                        if (remainingMillis <= 0
-                                || !rateLimiter.tryAcquire(remainingMillis, TimeUnit.MILLISECONDS)
-                                || !running.get()
-                                || System.currentTimeMillis() >= endTime) {
-                            break;
-                        }
+                        rateLimiter.acquire();
                         executeTransaction();
                     }
                 });
