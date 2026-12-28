@@ -85,6 +85,10 @@ public class BenchmarkRunner {
                 System.out.println("\nMetrics exported to: " + exportCsv);
             }
 
+            if (metrics.allTransactionStartsFailed()) {
+                System.err.println("Error: Every transaction start failed.");
+                return 1;
+            }
             return 0;
 
         } catch (Exception e) {
