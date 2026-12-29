@@ -315,4 +315,84 @@ class UndoLogManagerBehaviorTest {
         verify(proxy).close();
         assertNull(AbstractUndoLogManager.getCurrentSerializer());
     }
+
+    @Test
+    void uniqueIndexConflictDuringUndoIsUnretriable() throws Exception {
+        SQLIntegrityConstraintViolationException failure = new SQLIntegrityConstraintViolationException(
+                "Duplicate entry 'a@example.com' for key 'users.uk_email'");
+        BranchTransactionException error = assertUndoExecutionFailure(failure);
+        assertEquals(TransactionExceptionCode.BranchRollbackFailed_Unretriable, error.getCode());
+        assertSame(failure, error.getCause());
+    }
+
+    @Test
+    void ordinarySqlErrorDuringUndoRemainsRetriable() throws Exception {
+        SQLException failure = new SQLException("ordinary sql error");
+        BranchTransactionException error = assertUndoExecutionFailure(failure);
+        assertEquals(TransactionExceptionCode.BranchRollbackFailed_Retriable, error.getCode());
+        assertSame(failure, error.getCause());
+    }
+
+    @Test
+    void nonUnretriableBranchTransactionExceptionDuringUndoRemainsRetriable() throws Exception {
+        BranchTransactionException failure =
+                new BranchTransactionException(TransactionExceptionCode.BranchRollbackFailed_Retriable, "retry me");
+        when(result.next()).thenReturn(true, false);
+        when(result.getString(ClientTableColumnsName.UNDO_LOG_CONTEXT)).thenReturn("serializer=test");
+        byte[] bytes = {1};
+        doReturn(bytes).when(manager).getRollbackInfo(result);
+        when(parser.decode(bytes)).thenAnswer(invocation -> sneakyThrow(failure));
+        BranchTransactionException error;
+        try (MockedStatic<UndoLogParserFactory> parsers = mockStatic(UndoLogParserFactory.class)) {
+            parsers.when(() -> UndoLogParserFactory.getInstance("test")).thenReturn(parser);
+            error = assertThrows(BranchTransactionException.class, () -> manager.undo(source, "xid", 42));
+        }
+        assertEquals(TransactionExceptionCode.BranchRollbackFailed_Retriable, error.getCode());
+        assertSame(failure, error.getCause());
+        verify(connection).rollback();
+        verify(manager, never()).deleteUndoLog(anyString(), anyLong(), any());
+        verify(result).close();
+        verify(statement).close();
+        verify(proxy).close();
+        assertNull(AbstractUndoLogManager.getCurrentSerializer());
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <R, T extends Throwable> R sneakyThrow(Throwable t) throws T {
+        throw (T) t;
+    }
+
+    private BranchTransactionException assertUndoExecutionFailure(SQLException failure) throws Exception {
+        when(result.next()).thenReturn(true, false);
+        when(result.getString(ClientTableColumnsName.UNDO_LOG_CONTEXT)).thenReturn("serializer=test");
+        byte[] bytes = {1};
+        doReturn(bytes).when(manager).getRollbackInfo(result);
+        SQLUndoLog sqlUndoLog = mock(SQLUndoLog.class);
+        when(sqlUndoLog.getTableName()).thenReturn("users");
+        BranchUndoLog log = new BranchUndoLog();
+        log.setSqlUndoLogs(new ArrayList<>(Collections.singletonList(sqlUndoLog)));
+        when(parser.decode(bytes)).thenReturn(log);
+        TableMetaCache cache = mock(TableMetaCache.class);
+        when(cache.getTableMeta(connection, "users", "resource")).thenReturn(new TableMeta());
+        AbstractUndoExecutor executor = mock(AbstractUndoExecutor.class);
+        doThrow(failure).when(executor).executeOn(proxy);
+        BranchTransactionException error;
+        try (MockedStatic<UndoLogParserFactory> parsers = mockStatic(UndoLogParserFactory.class);
+                MockedStatic<TableMetaCacheFactory> caches = mockStatic(TableMetaCacheFactory.class);
+                MockedStatic<UndoExecutorFactory> executors = mockStatic(UndoExecutorFactory.class)) {
+            parsers.when(() -> UndoLogParserFactory.getInstance("test")).thenReturn(parser);
+            caches.when(() -> TableMetaCacheFactory.getTableMetaCache("mysql")).thenReturn(cache);
+            executors
+                    .when(() -> UndoExecutorFactory.getUndoExecutor("mysql", sqlUndoLog))
+                    .thenReturn(executor);
+            error = assertThrows(BranchTransactionException.class, () -> manager.undo(source, "xid", 42));
+        }
+        verify(connection).rollback();
+        verify(manager, never()).deleteUndoLog(anyString(), anyLong(), any());
+        verify(result).close();
+        verify(statement).close();
+        verify(proxy).close();
+        assertNull(AbstractUndoLogManager.getCurrentSerializer());
+        return error;
+    }
 }

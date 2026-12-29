@@ -429,6 +429,10 @@ public abstract class AbstractUndoLogManager implements UndoLogManager {
                         LOGGER.warn("Failed to close JDBC resource while undo ... ", rollbackEx);
                     }
                 }
+                if (e instanceof BranchTransactionException
+                        && ((BranchTransactionException) e).getCode() == BranchRollbackFailed_Unretriable) {
+                    throw (BranchTransactionException) e;
+                }
                 if (e instanceof SQLUndoDirtyException) {
                     throw new BranchTransactionException(
                             BranchRollbackFailed_Unretriable,

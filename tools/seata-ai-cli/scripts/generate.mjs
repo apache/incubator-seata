@@ -12,7 +12,7 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
-import { readFile, writeFile, mkdir } from "node:fs/promises";
+import { readFile, writeFile, mkdir, copyFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { resolve } from "node:path";
 import { createHash } from "node:crypto";
@@ -104,12 +104,15 @@ invoke.invocation = {
   oneOf: registry.filter(spec => spec.id !== invoke.id).map(spec => spec.invocation),
 };
 await write("api/protocol/registry.json", registry);
-await write("api/protocol/outputs.json", outputs());
+await write("api/protocol/outputs.json", outputs(registry));
+await mkdir(resolve(root, "api/store"), { recursive: true });
+await copyFile(resolve(root, "src/adapter/statestore/schema.sql"), resolve(root, "api/store/schema.sql"));
 
 const envelope = await read("src/protocol/envelope.schema.json");
 envelope.properties.command = { enum: registry.map(spec => spec.id) };
 await write("schemas/envelope.schema.json", envelope);
 const files = [
+  "api/store/schema.sql",
   "api/protocol/registry.json",
   "api/protocol/outputs.json",
   "schemas/envelope.schema.json",

@@ -19,6 +19,7 @@ package org.apache.seata.spring.boot.autoconfigure;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.SpringApplication;
+import org.springframework.core.Ordered;
 import org.springframework.mock.env.MockEnvironment;
 
 import java.lang.reflect.Field;
@@ -75,7 +76,14 @@ public class SeataServerEnvironmentPostProcessorTest {
     }
 
     @Test
-    void testGetOrderShouldBeHighestPrecedence() {
-        assertEquals(org.springframework.core.Ordered.HIGHEST_PRECEDENCE, processor.getOrder());
+    void testServerListenerIsRegistered() {
+        assertTrue(new SpringApplication()
+                .getListeners().stream().anyMatch(SeataServerEnvironmentPostProcessor.class::isInstance));
+    }
+
+    @Test
+    void testListenerRunsAfterCloudBootstrapAndBeforeBootPostProcessors() {
+        assertTrue(processor.getOrder() > Ordered.HIGHEST_PRECEDENCE + 5);
+        assertTrue(processor.getOrder() < Ordered.HIGHEST_PRECEDENCE + 10);
     }
 }

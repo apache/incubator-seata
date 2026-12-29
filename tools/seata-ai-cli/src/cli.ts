@@ -135,7 +135,7 @@ async function main(): Promise<void> {
     context = inv.context;
     if (typeof inv.options.client_request_id === "string")
       clientRequestId = inv.options.client_request_id;
-    const data = dispatch(inv, abort.signal);
+    const data = await dispatch(inv, abort.signal);
     validateOutput(inv.command, data);
     const result = envelope(command, context, started, data, undefined, invoked, clientRequestId);
     const text = serialize(result);

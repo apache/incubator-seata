@@ -34,3 +34,7 @@
 
 ### Ⅴ. Special notes for reviews
 
+
+### Ⅵ. Was generative AI tooling used?
+<!-- If yes, write the trailer you used, for example "Generated-by: <tool name> <version>". If no, write "No". See "AI-assisted Contributions" in CONTRIBUTING.md. -->
+

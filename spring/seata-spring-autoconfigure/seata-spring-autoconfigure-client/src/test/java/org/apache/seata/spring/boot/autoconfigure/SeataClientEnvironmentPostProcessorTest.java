@@ -16,11 +16,16 @@
  */
 package org.apache.seata.spring.boot.autoconfigure;
 
+import org.apache.seata.common.ConfigurationKeys;
 import org.apache.seata.common.holder.ObjectHolder;
+import org.apache.seata.config.ConfigurationFactory;
+import org.apache.seata.spring.boot.autoconfigure.properties.client.UndoCompressProperties;
+import org.apache.seata.spring.boot.autoconfigure.properties.config.ConfigProperties;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
-import org.springframework.context.annotation.AnnotationConfigApplicationContext;
-import org.springframework.core.Ordered;
+import org.springframework.boot.SpringApplication;
+import org.springframework.boot.WebApplicationType;
+import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.core.env.MapPropertySource;
 import org.springframework.core.env.StandardEnvironment;
 
@@ -30,18 +35,24 @@ import java.util.Map;
 
 import static org.apache.seata.common.Constants.OBJECT_KEY_SPRING_CONFIGURABLE_ENVIRONMENT;
 import static org.apache.seata.spring.boot.autoconfigure.StarterConstants.BOOTSTRAP_PROPERTY_SOURCE_NAME;
+import static org.apache.seata.spring.boot.autoconfigure.StarterConstants.COMPRESS_PREFIX;
+import static org.apache.seata.spring.boot.autoconfigure.StarterConstants.CONFIG_PREFIX;
+import static org.apache.seata.spring.boot.autoconfigure.StarterConstants.PROPERTY_BEAN_MAP;
 
 public class SeataClientEnvironmentPostProcessorTest {
 
     @Test
-    public void testSeataClientEnvironmentPostProcessor() throws Exception {
+    public void testSpringApplicationLoadsCoreAndClientProperties() throws Exception {
         Object previousEnvironment = ObjectHolder.INSTANCE.getObject(OBJECT_KEY_SPRING_CONFIGURABLE_ENVIRONMENT);
-        try (AnnotationConfigApplicationContext applicationContext =
-                new AnnotationConfigApplicationContext("io.seata.spring.boot.autoconfigure.properties")) {
-            SeataClientEnvironmentPostProcessor seataClientEnvironmentPostProcessor =
-                    new SeataClientEnvironmentPostProcessor();
-            seataClientEnvironmentPostProcessor.postProcessEnvironment(applicationContext.getEnvironment(), null);
-            Assertions.assertEquals(Ordered.HIGHEST_PRECEDENCE, seataClientEnvironmentPostProcessor.getOrder());
+        SpringApplication application = new SpringApplication(TestApplication.class);
+        application.setWebApplicationType(WebApplicationType.NONE);
+        try (ConfigurableApplicationContext applicationContext =
+                application.run("--seata.client.undo.compress.type=gzip")) {
+            Assertions.assertEquals(ConfigProperties.class, PROPERTY_BEAN_MAP.get(CONFIG_PREFIX));
+            Assertions.assertEquals(UndoCompressProperties.class, PROPERTY_BEAN_MAP.get(COMPRESS_PREFIX));
+            Assertions.assertEquals("file", ConfigurationFactory.CURRENT_FILE_INSTANCE.getConfig("config.type"));
+            Assertions.assertEquals(
+                    "gzip", ConfigurationFactory.getInstance().getConfig(ConfigurationKeys.CLIENT_UNDO_COMPRESS_TYPE));
             Assertions.assertSame(
                     applicationContext.getEnvironment(),
                     ObjectHolder.INSTANCE.getObject(OBJECT_KEY_SPRING_CONFIGURABLE_ENVIRONMENT));
@@ -49,6 +60,8 @@ public class SeataClientEnvironmentPostProcessorTest {
             restoreEnvironment(previousEnvironment);
         }
     }
+
+    static class TestApplication {}
 
     @Test
     public void testSkipSpringCloudBootstrapEnvironment() throws Exception {
