@@ -29,6 +29,7 @@ import org.apache.seata.config.ConfigurationFactory;
 import org.apache.seata.core.rpc.Disposable;
 import org.apache.seata.core.rpc.netty.NettyRemotingServer;
 import org.apache.seata.core.rpc.netty.NettyServerConfig;
+import org.apache.seata.server.controller.ConnectionPoolController;
 import org.apache.seata.server.coordinator.DefaultCoordinator;
 import org.apache.seata.server.instance.SeataInstanceStrategy;
 import org.apache.seata.server.lock.LockerManagerFactory;
@@ -61,6 +62,9 @@ public class Server implements Disposable {
 
     @Resource
     SeataInstanceStrategy seataInstanceStrategy;
+
+    @Resource
+    private ConnectionPoolController connectionPoolController;
 
     /**
      * The entry point of application.
@@ -141,6 +145,7 @@ public class Server implements Disposable {
         nettyRemotingServer.setHandler(coordinator);
         Optional.ofNullable(seataInstanceStrategy).ifPresent(SeataInstanceStrategy::init);
         nettyRemotingServer.init();
+        connectionPoolController.setNettyRemotingServer(nettyRemotingServer);
     }
 
     // Spring also disposes this bean if an earlier ServerRunner callback fails.
