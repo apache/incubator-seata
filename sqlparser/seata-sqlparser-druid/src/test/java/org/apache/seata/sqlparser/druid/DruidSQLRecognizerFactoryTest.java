@@ -287,6 +287,17 @@ public class DruidSQLRecognizerFactoryTest {
             assertTrue(e.getMessage().contains("INSERT IGNORE or ON CONFLICT"), sql);
         }
 
+        // the insert inside a WITH clause is checked too
+        String cteSql = "with x as (insert into t (id, name) values (?, ?) on conflict (id) do update"
+                + " set name = excluded.name returning id) select * from x";
+        Assertions.assertThrows(
+                NotSupportYetException.class, () -> recognizerFactory.create(cteSql, JdbcConstants.POSTGRESQL));
+
+        // OceanBase records ON DUPLICATE KEY UPDATE as a plain insert, so the IGNORE form is rejected there
+        String ignoreOnDup = "insert ignore into t (id, name) values (?, ?) on duplicate key update name = ?";
+        Assertions.assertThrows(
+                NotSupportYetException.class, () -> recognizerFactory.create(ignoreOnDup, JdbcConstants.OCEANBASE));
+
         // plain inserts and ON DUPLICATE KEY UPDATE are still supported
         Assertions.assertEquals(
                 SQLType.INSERT,
