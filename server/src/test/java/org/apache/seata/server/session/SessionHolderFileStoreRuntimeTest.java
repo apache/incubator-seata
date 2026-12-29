@@ -34,6 +34,7 @@ import org.apache.seata.server.lock.LockManager;
 import org.apache.seata.server.lock.LockerManagerFactory;
 import org.apache.seata.server.lock.distributed.DistributedLockerFactory;
 import org.apache.seata.server.storage.file.FileStoreProviderFactory;
+import org.apache.seata.server.storage.file.lock.DefaultFileLockStore;
 import org.apache.seata.server.storage.file.lock.FileLockManager;
 import org.apache.seata.server.storage.file.session.FileSessionManager;
 import org.apache.seata.server.storage.file.spi.FileLockStore;
@@ -41,6 +42,7 @@ import org.apache.seata.server.storage.file.spi.FileStoreProvider;
 import org.apache.seata.server.storage.file.spi.FileStoreRuntime;
 import org.apache.seata.server.storage.file.spi.SessionHolderFaultFileStoreProvider;
 import org.apache.seata.server.storage.file.spi.SessionHolderFaultFileStoreProvider.FailurePoint;
+import org.apache.seata.server.storage.file.spi.TestFileStoreRuntime;
 import org.apache.seata.server.store.StoreConfig;
 import org.apache.seata.server.store.VGroupMappingStoreManager;
 import org.junit.jupiter.api.AfterEach;
@@ -49,6 +51,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
@@ -99,6 +102,31 @@ class SessionHolderFileStoreRuntimeTest {
         ConfigurationCache.clear();
         clearProviderCaches();
         restoreEnvironment();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"default", "session-holder-fault"})
+    void testLockBindingUsesEngineSelectedBeforeProviderOpen(String engine) {
+        System.setProperty(ConfigurationKeys.STORE_FILE_ENGINE, engine);
+        ConfigurationCache.clear();
+        boolean defaultEngine = "default".equals(engine);
+        FileStoreRuntime runtime = new TestFileStoreRuntime();
+        FileStoreProvider provider = context -> {
+            System.setProperty(ConfigurationKeys.STORE_FILE_ENGINE, defaultEngine ? "session-holder-fault" : "default");
+            ConfigurationCache.clear();
+            return runtime;
+        };
+        try (MockedStatic<FileStoreProviderFactory> providers = Mockito.mockStatic(FileStoreProviderFactory.class)) {
+            providers.when(() -> FileStoreProviderFactory.getProvider(engine)).thenReturn(provider);
+            SessionHolder.init(SessionMode.FILE);
+
+            FileLockManager manager = (FileLockManager) LockerManagerFactory.getLockManager();
+            if (defaultEngine) {
+                Assertions.assertInstanceOf(DefaultFileLockStore.class, manager.getFileLockStore());
+            } else {
+                Assertions.assertSame(runtime.lockStore(), manager.getFileLockStore());
+            }
+        }
     }
 
     @Test
@@ -287,6 +315,45 @@ class SessionHolderFileStoreRuntimeTest {
             SessionHolder.destroy();
             Mockito.verify(sessions).destroy();
             assertFileModeReferencesCleared();
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"false, false", "false, true", "true, false", "true, true"})
+    void testRepeatedDbInitPreservesLockOwnership(boolean preinstalled, boolean failSecondInit) throws Exception {
+        LockManager original = preinstalled ? LockerManagerFactory.getLockManager() : null;
+        SessionManager sessions = Mockito.mock(SessionManager.class);
+        VGroupMappingStoreManager mappings = Mockito.mock(VGroupMappingStoreManager.class);
+        try (MockedStatic<EnhancedServiceLoader> loader = Mockito.mockStatic(EnhancedServiceLoader.class);
+                MockedStatic<DistributedLockerFactory> distributed =
+                        Mockito.mockStatic(DistributedLockerFactory.class)) {
+            loader.when(() -> EnhancedServiceLoader.load(LockManager.class, "file"))
+                    .thenReturn(new FileLockManager());
+            loader.when(() -> EnhancedServiceLoader.load(SessionManager.class, "db"))
+                    .thenReturn(sessions);
+            loader.when(() -> EnhancedServiceLoader.load(VGroupMappingStoreManager.class, "db"))
+                    .thenReturn(mappings);
+            SessionHolder.init(SessionMode.DB);
+            Object installed = lockManagerField().get(null);
+            Assertions.assertNotNull(installed);
+
+            if (failSecondInit) {
+                RuntimeException failure = new RuntimeException("vgroup startup");
+                loader.when(() -> EnhancedServiceLoader.load(VGroupMappingStoreManager.class, "db"))
+                        .thenThrow(failure);
+                Assertions.assertSame(
+                        failure,
+                        Assertions.assertThrows(RuntimeException.class, () -> SessionHolder.init(SessionMode.DB)));
+            } else {
+                SessionHolder.init(SessionMode.DB);
+                Assertions.assertSame(installed, lockManagerField().get(null));
+                SessionHolder.destroy();
+            }
+
+            Assertions.assertSame(original, lockManagerField().get(null));
+            loader.verify(() -> EnhancedServiceLoader.unload(LockManager.class), Mockito.times(preinstalled ? 0 : 1));
+            Mockito.verify(sessions).destroy();
+            assertSessionReferencesCleared();
         }
     }
 

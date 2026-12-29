@@ -123,13 +123,14 @@ public class SessionHolder {
         boolean fileSessionMode = SessionMode.FILE.equals(sessionMode);
         boolean fileLockMode = LockMode.FILE.equals(lockMode);
         if (!fileSessionMode) {
-            boolean installed = LockerManagerFactory.install(lockMode);
+            // A repeated legacy init can reuse the manager this holder installed earlier.
+            boolean ownsLockManager = LockerManagerFactory.install(lockMode) || LOCK_MANAGER_INSTALLED;
             try {
                 initLegacyMode(sessionMode);
-                LOCK_MANAGER_INSTALLED = installed;
+                LOCK_MANAGER_INSTALLED = ownsLockManager;
             } catch (RuntimeException | Error failure) {
                 cleanup(failure, ROOT_SESSION_MANAGER == null ? null : ROOT_SESSION_MANAGER::destroy);
-                rollbackFailedFileInitialization(failure, null, installed);
+                rollbackFailedFileInitialization(failure, null, ownsLockManager);
                 throw failure;
             }
             return;
@@ -138,9 +139,10 @@ public class SessionHolder {
         FileStoreRuntime runtime = null;
         boolean lockManagerInstalled = false;
         try {
-            runtime = openFileStoreRuntime();
+            String engineName = StoreConfig.getFileEngineName();
+            runtime = openFileStoreRuntime(engineName);
             FILE_STORE_RUNTIME = runtime;
-            if (fileLockMode && !"default".equals(StoreConfig.getFileEngineName())) {
+            if (fileLockMode && !"default".equals(engineName)) {
                 lockManagerInstalled = LockerManagerFactory.init(
                         LockMode.FILE, new Class<?>[] {FileLockStore.class}, new Object[] {runtime.lockStore()});
             } else {
@@ -188,8 +190,7 @@ public class SessionHolder {
         }
     }
 
-    private static FileStoreRuntime openFileStoreRuntime() {
-        String engineName = StoreConfig.getFileEngineName();
+    private static FileStoreRuntime openFileStoreRuntime(String engineName) {
         FileStoreProvider provider = FileStoreProviderFactory.getProvider(engineName);
         String sessionStoreDir = CONFIG.getConfig(ConfigurationKeys.STORE_FILE_DIR, DEFAULT_SESSION_STORE_FILE_DIR);
         if (StringUtils.isBlank(sessionStoreDir)) {
