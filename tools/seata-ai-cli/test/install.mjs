@@ -27,6 +27,7 @@ await mkdir(prefix);
 const run = (command, args, options = {}) => {
   const r = spawnSync(command, args, {
     cwd: root,
+    env: { ...process.env, SEATA_AI_STATE_DIR: join(temp, "private state") },
     encoding: "utf8",
     timeout: 120000,
     ...options,
@@ -43,6 +44,7 @@ for (const name of [
   "dist/cli.js",
   "api/protocol/registry.json",
   "api/protocol/outputs.json",
+  "api/store/schema.sql",
   "api/resources.json",
   "LICENSE",
   "NOTICE",
@@ -118,6 +120,9 @@ const version = JSON.parse(run(shim, ["version"], { cwd: temp }).stdout);
 assert.equal(version.ok, true);
 assert.equal(version.data.contract_revision, "R9");
 assert.equal(version.data.state_store_id, null);
+const listing = run(shim, ["profile", "list"], { cwd: temp });
+assert.deepEqual(JSON.parse(listing.stdout).data, { profiles: [], current_profile: null });
+assert.match(JSON.parse(run(shim, ["version"]).stdout).data.state_store_id, /^[0-9a-f-]{36}$/);
 const schema = JSON.parse(run(shim, ["schema", "system.invoke"], { cwd: temp }).stdout);
 assert.equal(schema.data.command_id, "system.invoke");
 assert.ok(schema.data.invocation_schema.oneOf.length > 0);
