@@ -408,6 +408,8 @@ java -jar seata-benchmark-cli.jar \
   --export-csv results.csv
 ```
 
+The CLI prints the final report before exporting the CSV. If the file cannot be created or written, the command reports the error and exits with status 1.
+
 Output format:
 
 ```csv
