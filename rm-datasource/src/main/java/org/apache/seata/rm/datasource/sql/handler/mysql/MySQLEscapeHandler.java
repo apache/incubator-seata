@@ -1123,6 +1123,11 @@ public class MySQLEscapeHandler implements EscapeHandler {
         if (containsEscape(columnName)) {
             return false;
         }
+        // MySQL can parse a leading number as a literal, even when it is only a prefix of the column name.
+        char first = columnName.charAt(0);
+        if (first >= '0' && first <= '9') {
+            return true;
+        }
         for (int i = 0; i < columnName.length(); i++) {
             if (Character.isWhitespace(columnName.charAt(i))) {
                 return true;
@@ -1133,9 +1138,15 @@ public class MySQLEscapeHandler implements EscapeHandler {
 
     @Override
     public String addColNameEscape(String colName, TableMeta tableMeta) {
-        // Preserve quoted identifiers containing dots before splitting qualified names.
-        if (StringUtils.isNotBlank(colName) && containsEscape(colName)) {
+        // A dot inside a quoted column name is not a qualifier separator.
+        if (StringUtils.isBlank(colName) || colName.trim().endsWith("`")) {
             return colName;
+        }
+        // The default handler splits at the first dot. Preserve both parts of a database.table prefix.
+        int lastDot = colName.lastIndexOf('.');
+        if (lastDot > colName.indexOf('.')) {
+            return colName.substring(0, lastDot + 1)
+                    + EscapeHandler.super.addColNameEscape(colName.substring(lastDot + 1), tableMeta);
         }
         return EscapeHandler.super.addColNameEscape(colName, tableMeta);
     }
