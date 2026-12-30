@@ -12,6 +12,7 @@
 // limitations under the License.
 import { StateStore, stateDirectory } from "../statestore/client.js";
 import { CredentialStore } from "./credentials.js";
+import { withAuthTimeout } from "./timeout.js";
 import { object, str, type Obj } from "../../protocol/value.js";
 import { PrivateDirectory } from "../../platform/private-directory.js";
 import { closeSync } from "node:fs";
@@ -20,10 +21,6 @@ import { closeSync } from "node:fs";
 export async function cleanupCredentials(store: StateStore, signal: AbortSignal, root = stateDirectory(), reapFlows = false,
   deadline = store.deadline): Promise<string> {
   try {
-    // A short cleanup budget must not abort the caller's shared SQLite worker.
-    const bounded = Number.isFinite(deadline)
-      ? AbortSignal.any([signal, AbortSignal.timeout(Math.max(1, Math.ceil(deadline - performance.now())))])
-      : signal;
     const result = await store.call("credential.cleanup.list", { reap_flows: reapFlows }, signal, deadline);
     if (!Array.isArray(result.credentials)) return "pending";
     let failed = false;
@@ -36,8 +33,12 @@ export async function cleanupCredentials(store: StateStore, signal: AbortSignal,
         await store.call("credential.cleanup.attempt", { credential_ref: record.credential_ref ?? null }, signal, deadline);
         directory = new PrivateDirectory(root, false);
         lock = directory.lock("auth-flow-" + str(record.flow_id) + ".lock");
+        // Synchronous directory checks and locking consume part of the budget.
+        const remaining = deadline - performance.now();
+        if (signal.aborted || remaining <= 0) return "pending";
         const secrets = new CredentialStore(root, provider === "protected_file" ? provider : "keyring_required", str(result.state_store_id));
-        await secrets.delete(str(record.credential_ref), bounded);
+        // Only the provider can be interrupted without stopping the shared SQLite worker.
+        await withAuthTimeout(signal, remaining, bounded => secrets.delete(str(record.credential_ref), bounded));
         await store.call("credential.cleanup.done", { credential_ref: record.credential_ref ?? null }, signal, deadline);
       } catch { failed = true; }
       finally { if (lock !== undefined) closeSync(lock); directory?.close(); }

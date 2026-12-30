@@ -19,10 +19,31 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { CredentialStore } from "../dist/adapter/auth/credentials.js";
-import { recoverCredentials } from "../dist/adapter/auth/cleanup.js";
+import { cleanupCredentials, recoverCredentials } from "../dist/adapter/auth/cleanup.js";
+import { withAuthTimeout } from "../dist/adapter/auth/timeout.js";
+import { PrivateDirectory } from "../dist/platform/private-directory.js";
 import { StateStore } from "../dist/adapter/statestore/client.js";
 import { profileConfig } from "../dist/app/profile.js";
 import { authStatus } from "../dist/app/auth.js";
+
+test("authentication deadlines cancel only their operation and release the timer on completion", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const parent = new AbortController();
+  await withAuthTimeout(parent.signal, 250, async signal => {
+    t.mock.timers.tick(249);
+    assert.equal(signal.aborted, false);
+    t.mock.timers.tick(1);
+    assert.equal(signal.reason.subtype, "timeout");
+    assert.equal(parent.signal.aborted, false);
+  });
+  const finished = await withAuthTimeout(parent.signal, 250, async signal => signal);
+  t.mock.timers.tick(250);
+  await withAuthTimeout(parent.signal, 250, async signal => {
+    parent.abort();
+    assert.equal(signal.reason, parent.signal.reason);
+  });
+  assert.equal(finished.aborted, false);
+});
 
 test("slow orphan backlog yields a pending warning within a small recovery budget", async t => {
   const root = await mkdtemp(join(tmpdir(), "seata-recovery-budget-"));
@@ -31,8 +52,7 @@ test("slow orphan backlog yields a pending warning within a small recovery budge
   const originalDelete = CredentialStore.prototype.delete;
   let deletions = 0;
   CredentialStore.prototype.delete = async function (_ref, signal) {
-    await delay(180);
-    signal.throwIfAborted();
+    await delay(180, undefined, { signal });
     deletions++;
   };
   t.after(async () => {
@@ -58,6 +78,29 @@ test("slow orphan backlog yields a pending warning within a small recovery budge
   assert.ok(deletions < records.length);
   assert.deepEqual(warnings.map(w => w.code), ["credential_cleanup_pending"]);
   assert.deepEqual(calls[0], { op: "credential.cleanup.list", args: { reap_flows: true } });
+});
+
+test("cleanup defers deletion when acquiring the flow lock exhausts its budget", async t => {
+  const root = await mkdtemp(join(tmpdir(), "seata-cleanup-lock-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const deadline = performance.now() + 10000;
+  const lock = PrivateDirectory.prototype.lock;
+  const acquire = t.mock.method(PrivateDirectory.prototype, "lock", function (name) {
+    const fd = lock.call(this, name);
+    // A synchronous lock can run past the deadline before the abort timer fires.
+    t.mock.method(performance, "now", () => deadline);
+    return fd;
+  });
+  const remove = t.mock.method(CredentialStore.prototype, "delete", async () => {});
+  const record = { credential_ref: randomUUID(), flow_id: randomUUID(), provider: "protected_file" };
+  const store = { deadline, async call(op) {
+    if (op === "credential.cleanup.list") return { credentials: [record], state_store_id: randomUUID() };
+    return {};
+  } };
+  assert.equal(await cleanupCredentials(store, new AbortController().signal, root), "pending");
+  assert.equal(acquire.mock.callCount(), 1);
+  assert.ok(Number.isInteger(acquire.mock.calls[0].result), "the flow lock must be acquired");
+  assert.equal(remove.mock.callCount(), 0);
 });
 
 test("auth status returns its local result while slow owned credentials remain queued", async t => {
@@ -92,8 +135,7 @@ test("auth status returns its local result while slow owned credentials remain q
   CredentialStore.prototype.delete = async function (ref, signal) {
     attempted.push(ref);
     if (ref === first) await delay(2000, undefined, { signal });
-    await delay(250);
-    signal.throwIfAborted();
+    await delay(250, undefined, { signal });
     return originalDelete.call(this, ref, signal);
   };
   const warnings = [];

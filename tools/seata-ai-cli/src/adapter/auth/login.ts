@@ -14,15 +14,18 @@ import { requestOnce } from "../transport/http.js";
 import { isObject } from "../../protocol/value.js";
 import { CliError } from "../../protocol/error.js";
 import { bearer } from "./credentials.js";
+import { withAuthTimeout } from "./timeout.js";
 
 /** The sole password-send path: one POST, no retries or redirects. */
 export async function login(endpoint: string, username: string, password: string, signal: AbortSignal, ca?: string, proxyEndpoint?: string): Promise<string> {
   if (!username || !password || username.length > 4096 || password.length > 4096)
     throw new CliError("authentication", "login_rejected", "Login fields are missing or too large.");
-  const response = await requestOnce({ endpoint, suffix: "/api/v1/auth/login", method: "POST",
+  const response = await withAuthTimeout(signal, 15000, bounded => requestOnce({
+    endpoint, suffix: "/api/v1/auth/login", method: "POST",
     ...(ca === undefined ? {} : { ca }),
     ...(proxyEndpoint === undefined ? {} : { proxyEndpoint }),
-    body: JSON.stringify({ username, password }) }, AbortSignal.any([signal, AbortSignal.timeout(15000)]));
+    body: JSON.stringify({ username, password }),
+  }, bounded));
   if (response.status !== 200 || !isObject(response.body) || response.body.code !== "200")
     throw new CliError("authentication", "login_rejected", "Console did not accept the login.");
   if (typeof response.body.data !== "string" || !response.authorization || response.authorization !== response.body.data)

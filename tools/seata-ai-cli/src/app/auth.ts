@@ -24,6 +24,7 @@ import { loadCa } from "../adapter/transport/ca.js";
 import { profileProxy } from "../adapter/transport/proxy.js";
 import { endpoint } from "./profile.js";
 import { cleanupCredentials, recoverCredentials } from "../adapter/auth/cleanup.js";
+import { withAuthTimeout } from "../adapter/auth/timeout.js";
 
 export function localBrowser(): boolean {
   if (!["linux", "darwin"].includes(process.platform)) return false;
@@ -164,10 +165,7 @@ export async function authLogin(inv: Invocation, signal: AbortSignal, warn?: (wa
 
 export async function authCommand(inv: Invocation, signal: AbortSignal, warn?: (warning: Obj) => void): Promise<Obj> {
   const timeout = Number(inv.options.timeout_ms);
-  const deadline = new AbortController();
-  const timer = setTimeout(() => deadline.abort(new CliError("network", "timeout", "Authentication deadline exceeded.")), timeout);
-  const bounded = AbortSignal.any([signal, deadline.signal]);
-  try {
+  return withAuthTimeout(signal, timeout, async bounded => {
     if (inv.command === "auth.login") return await authLogin(inv, bounded, warn);
     if (inv.command === "auth.status") return await authStatus(inv, bounded, warn);
     const store = new StateStore(undefined, timeout);
@@ -184,5 +182,5 @@ export async function authCommand(inv: Invocation, signal: AbortSignal, warn?: (
         await recoverCredentials(store, bounded, warn, timeout);
       }
     } finally { await store.close(); }
-  } finally { clearTimeout(timer); }
+  });
 }

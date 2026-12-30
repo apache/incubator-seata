@@ -48,12 +48,12 @@ export class CredentialStore {
       ? [{ store: "put", lookup: "get", clear: "delete" }[action], this.storeId, reference(ref)]
       : [action, ...(action === "store" ? ["--label=Seata AI CLI credential"] : action === "search" ? ["--all"] : []),
           "application", "seata-ai-cli", "state-store", this.storeId, "credential-ref", reference(ref)];
-    const bounded = AbortSignal.any([signal, AbortSignal.timeout(5000)]);
     return await new Promise((resolve, reject) => {
       // A provider can outlive the helper after an abrupt exit. Keep the
       // same flow lock until the provider finishes its write.
       const child = spawn(binary, args, {
-        stdio: ["pipe", "pipe", "pipe", ...(lifetime === undefined ? [] : [lifetime])], signal: bounded, killSignal: "SIGKILL",
+        stdio: ["pipe", "pipe", "pipe", ...(lifetime === undefined ? [] : [lifetime])],
+        signal, timeout: 5000, killSignal: "SIGKILL",
       });
       let output = "", bytes = 0, hasOutput = false, failed = false;
       // Wait for the owned subprocess to actually exit before reporting a
