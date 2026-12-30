@@ -24,15 +24,27 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.api.parallel.Resources;
 
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Locale;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class MetricsCollectorTest {
+
+    @Test
+    void reportsCsvExportFailureWhenParentIsMissing(@TempDir Path directory) {
+        Path report = directory.resolve("missing").resolve("benchmark.csv");
+        MetricsCollector collector = new MetricsCollector(new BenchmarkConfig(), new BenchmarkMetrics());
+
+        UncheckedIOException failure =
+                assertThrows(UncheckedIOException.class, () -> collector.exportToCsv(report.toString()));
+        assertTrue(failure.getMessage().contains(report.toString()));
+    }
 
     @Test
     @ResourceLock(Resources.LOCALE)
