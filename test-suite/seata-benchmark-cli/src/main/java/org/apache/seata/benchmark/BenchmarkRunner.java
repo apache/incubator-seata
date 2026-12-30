@@ -85,11 +85,7 @@ public class BenchmarkRunner {
                 System.out.println("\nMetrics exported to: " + exportCsv);
             }
 
-            if (metrics.allTransactionStartsFailed()) {
-                System.err.println("Error: Every transaction start failed.");
-                return 1;
-            }
-            return 0;
+            return exitCode(metrics);
 
         } catch (Exception e) {
             System.err.println("Error: " + e.getMessage());
@@ -104,6 +100,14 @@ public class BenchmarkRunner {
                 executor.destroy();
             }
         }
+    }
+
+    static int exitCode(BenchmarkMetrics metrics) {
+        if (metrics.allTransactionStartsFailed()) {
+            System.err.println("Error: Every transaction start failed.");
+            return 1;
+        }
+        return 0;
     }
 
     private void initSeataClient() {
