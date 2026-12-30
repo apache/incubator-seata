@@ -16,6 +16,7 @@
       "type": "string",
       "enum": [
         "completed",
+        "pending",
         "partial",
         "failed"
       ]
@@ -69,6 +70,16 @@
           "vgroup": {}
         }
       }
+    },
+    "continuation": {
+      "type": "object",
+      "properties": {
+        "reason": { "const": "authentication_pending" },
+        "not_before_ms": { "type": "integer", "minimum": 0 },
+        "invocation": { "type": "object" }
+      },
+      "required": ["reason", "not_before_ms", "invocation"],
+      "additionalProperties": false
     },
     "data": {
       "type": "object"
@@ -190,10 +201,27 @@
   "additionalProperties": true,
   "allOf": [
     {
+      "if": { "type": "object", "properties": { "state": { "const": "pending" } } },
+      "then": {
+        "type": "object",
+        "properties": {
+          "command": { "enum": ["auth.login", "auth.login.status"] },
+          "data": {
+            "type": "object",
+            "properties": { "flow_state": { "const": "pending" }, "flow_id": { "type": "string" } },
+            "required": ["flow_state", "flow_id"]
+          },
+          "continuation": {}
+        },
+        "required": ["continuation"]
+      },
+      "else": { "type": "object", "properties": { "continuation": false } }
+    },
+    {
       "if": {
         "properties": {
           "state": {
-            "const": "completed"
+            "enum": ["completed", "pending"]
           }
         },
         "type": "object"

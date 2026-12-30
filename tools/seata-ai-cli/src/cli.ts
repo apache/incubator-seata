@@ -17,6 +17,7 @@
 import { randomUUID } from "node:crypto";
 import { open } from "node:fs/promises";
 import { constants } from "node:fs";
+import type { Obj } from "./protocol/value.js";
 import type { CliError as InvocationError } from "./protocol/error.js";
 let outputStarted = false;
 
@@ -106,6 +107,7 @@ async function main(): Promise<void> {
   let command = "system.help",
     context = {},
     invoked = false;
+  const warnings: Obj[] = [];
   let clientRequestId: string | undefined;
   try {
     const args = process.argv.slice(2);
@@ -135,9 +137,9 @@ async function main(): Promise<void> {
     context = inv.context;
     if (typeof inv.options.client_request_id === "string")
       clientRequestId = inv.options.client_request_id;
-    const data = await dispatch(inv, abort.signal);
+    const data = await dispatch(inv, abort.signal, warning => warnings.push(warning));
     validateOutput(inv.command, data);
-    const result = envelope(command, context, started, data, undefined, invoked, clientRequestId);
+    const result = envelope(command, context, started, data, undefined, invoked, clientRequestId, warnings, Number(inv.options.timeout_ms));
     const text = serialize(result);
     outputStarted = true;
     await write(
@@ -157,6 +159,7 @@ async function main(): Promise<void> {
       error,
       invoked,
       clientRequestId,
+      warnings,
     );
     // Once output begins, EPIPE is handled by the outer boundary, never by a second envelope.
     const text = serialize(result);

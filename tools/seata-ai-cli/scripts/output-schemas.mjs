@@ -15,6 +15,12 @@
 
 export function outputs(registry) {
   const text = { type: "string" };
+  const bool = { type: "boolean" };
+  const generation = { type: "integer", minimum: 0 };
+  const cleanup = { enum: ["complete", "pending"] };
+  const assurance = { enum: ["local_user_file", "os_keyring"] };
+  const flowState = { enum: ["pending", "authenticated", "failed", "expired", "cancelled"] };
+  const dateTime = { type: "string", format: "date-time" };
   const strings = { type: "array", items: text };
   const obj = (properties) => ({
     type: "object",
@@ -124,10 +130,43 @@ export function outputs(registry) {
     "profile.create": obj({ profile, trust: profile.properties.trust }),
     "profile.update": obj({
       profile,
+      auth_invalidated: bool,
+      credential_cleanup: cleanup,
     }),
     "profile.use": obj({ current_profile: text }),
     "profile.delete": obj({
       deleted_profile_id: text,
+      credential_cleanup: cleanup,
     }),
+    "auth.status": {
+      ...obj({
+        authenticated: bool, generation, storage: { enum: ["protected_file", "keyring_required"] },
+        verification: { enum: ["not_evaluated", "not_authenticated", "credential_changed", "invalid", "unavailable"] },
+        expiry_hint: nullableText, assurance,
+        verification_scope: { const: "naming_namespace_read" },
+        probe_result: { const: "read_succeeded" }, reason_code: text, observed_at: dateTime,
+        credential_cleanup: cleanup,
+      }),
+      required: ["authenticated", "generation", "storage", "verification", "expiry_hint", "assurance"],
+      additionalProperties: false,
+    },
+    "auth.logout": obj({ authenticated: { const: false }, auth_generation: generation, credential_cleanup: cleanup }),
+    "auth.login.cancel": obj({ flow_id: text, flow_state: flowState, changed: bool }),
+    "auth.login.status": obj({
+      flow_id: text, flow_state: flowState, phase: { enum: [...flowState.enum, "submitting"] },
+      reason: { type: ["object", "null"] }, expires_at: dateTime, terminal_at: nullableText,
+    }),
+    "auth.login": {
+      ...obj({
+        flow_id: text, flow_state: { const: "pending" }, expires_at: dateTime, assurance,
+        host_support: { const: "not_evaluated" }, verification_url: { type: "string", format: "uri" },
+        verification_url_available: { const: false },
+      }),
+      required: ["flow_id", "flow_state", "expires_at", "assurance", "host_support"],
+      oneOf: ["verification_url", "verification_url_available"].map(key => ({
+        type: "object", properties: { [key]: {} }, required: [key],
+      })),
+      additionalProperties: false,
+    },
   };
 }

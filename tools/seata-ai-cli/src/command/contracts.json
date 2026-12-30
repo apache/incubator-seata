@@ -627,5 +627,121 @@
     "confirmation": "agent_judgment",
     "backends": "filesystem",
     "skills": "—"
+  },
+  {
+    "id": "auth.login",
+    "input_schema": {
+      "type": "object",
+      "properties": {},
+      "required": [],
+      "additionalProperties": false
+    },
+    "output_contract": "flow_id、flow_state、verification_url?、expires_at",
+    "notes": "context.profile 必需；重复活动 flow 可无 URL",
+    "input_example": {},
+    "remote": false,
+    "path": "seata-ai auth login",
+    "risk": "local_write",
+    "confirmation": "none",
+    "backends": "local_auth, console_auth, credential_store",
+    "skills": "—"
+  },
+  {
+    "id": "auth.login.status",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "flow_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[A-Za-z0-9_-]+$"
+        }
+      },
+      "required": [
+        "flow_id"
+      ],
+      "additionalProperties": false
+    },
+    "output_contract": "flow_id、flow_state、phase、reason?、expires_at、terminal_at?",
+    "notes": "",
+    "input_example": {
+      "flow_id": "flow_001"
+    },
+    "remote": false,
+    "path": "seata-ai auth login status",
+    "risk": "read",
+    "confirmation": "none",
+    "backends": "local / credential_store",
+    "skills": "—"
+  },
+  {
+    "id": "auth.login.cancel",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "flow_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[A-Za-z0-9_-]+$"
+        }
+      },
+      "required": [
+        "flow_id"
+      ],
+      "additionalProperties": false
+    },
+    "output_contract": "flow_id、flow_state、changed",
+    "notes": "",
+    "input_example": {
+      "flow_id": "flow_001"
+    },
+    "remote": false,
+    "path": "seata-ai auth login cancel",
+    "risk": "local_write",
+    "confirmation": "none",
+    "backends": "local",
+    "skills": "—"
+  },
+  {
+    "id": "auth.status",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "verify": {
+          "type": "boolean"
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "output_contract": "authenticated、generation、storage、verification、expiry_hint",
+    "notes": "",
+    "input_example": {},
+    "remote": false,
+    "path": "seata-ai auth status",
+    "risk": "sensitive_read",
+    "confirmation": "none",
+    "backends": "credential_store / console_auth",
+    "skills": "—"
+  },
+  {
+    "id": "auth.logout",
+    "input_schema": {
+      "type": "object",
+      "properties": {},
+      "required": [],
+      "additionalProperties": false
+    },
+    "output_contract": "authenticated=false、auth_generation、credential_cleanup",
+    "notes": "",
+    "input_example": {},
+    "remote": false,
+    "path": "seata-ai auth logout",
+    "risk": "local_write",
+    "confirmation": "agent_judgment",
+    "backends": "credential_store",
+    "skills": "—"
   }
 ]

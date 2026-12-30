@@ -18,9 +18,10 @@ import { type Obj, str } from "../protocol/value.js";
 import { renderHelp } from "../help/render.js";
 import { CliError } from "../protocol/error.js";
 import { inspectStorage } from "../capability/storage.js";
+import { authCommand, localBrowser } from "./auth.js";
 import { localCommand } from "./profile.js";
 
-export async function dispatch(inv: Invocation, signal: AbortSignal): Promise<Obj> {
+export async function dispatch(inv: Invocation, signal: AbortSignal, warn?: (warning: Obj) => void): Promise<Obj> {
   signal.throwIfAborted();
   switch (inv.command) {
     case "system.version": {
@@ -65,18 +66,22 @@ export async function dispatch(inv: Invocation, signal: AbortSignal): Promise<Ob
       const { status: storage } = await inspectStorage(signal, Number(inv.options.timeout_ms));
       signal.throwIfAborted();
       return {
-        commands: list.map(spec => ({
-          command_id: spec.id,
-          risk: spec.risk,
-          confirmation: spec.confirmation,
-          schema_version: spec.schema_version,
-          backends: spec.backends,
-          status: spec.id.startsWith("profile.") && storage === "unavailable" ? "unavailable" : "available",
-          reason_code: spec.id.startsWith("profile.") && storage === "unavailable" ? "private_storage_unavailable" : "local_implementation",
-          observed_at: observedAt,
-          scope: "local",
-          source: "command_registry",
-        })),
+        commands: list.map(spec => {
+          const reason = !spec.id.startsWith("system.") && storage === "unavailable" ? "private_storage_unavailable"
+            : spec.id === "auth.login" && !localBrowser() ? "local_auth_unavailable" : null;
+          return {
+            command_id: spec.id,
+            risk: spec.risk,
+            confirmation: spec.confirmation,
+            schema_version: spec.schema_version,
+            backends: spec.backends,
+            status: reason ? "unavailable" : "available",
+            reason_code: reason ?? "local_implementation",
+            observed_at: observedAt,
+            scope: "local",
+            source: "command_registry",
+          };
+        }),
         runtime: {
           authenticated: "not_evaluated",
           management_reachable: "not_evaluated",
@@ -100,6 +105,12 @@ export async function dispatch(inv: Invocation, signal: AbortSignal): Promise<Ob
         },
       };
     }
+    case "auth.login":
+    case "auth.login.status":
+    case "auth.login.cancel":
+    case "auth.status":
+    case "auth.logout":
+      return authCommand(inv, signal, warn);
     case "profile.list":
     case "profile.get":
     case "profile.create":

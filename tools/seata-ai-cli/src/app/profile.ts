@@ -14,6 +14,7 @@
 // limitations under the License.
 import { type Obj, object, str, digest } from "../protocol/value.js";
 import { CliError } from "../protocol/error.js";
+import { cleanupCredentials } from "../adapter/auth/cleanup.js";
 import { StateStore } from "../adapter/statestore/client.js";
 import { type Invocation, validate } from "../command/registry.js";
 import { profileProxy, proxyUrl } from "../adapter/transport/proxy.js";
@@ -193,7 +194,7 @@ export async function localCommand(
         const config = renameOnly
           ? profileRecord(str(patch.name), settings, accepted, object(old.trust))
           : profileConfig(updated, accepted, patch.management !== undefined);
-        return await store.call(
+        const result = await store.call(
           "profile.update",
           {
             ...checkedRecord(inv, config),
@@ -203,6 +204,11 @@ export async function localCommand(
           },
           signal,
         );
+        return { ...result, credential_cleanup: result.auth_invalidated ? await cleanupCredentials(store, signal) : "complete" };
+      }
+      case "profile.delete": {
+        const result = await store.call(inv.command, inv.input, signal);
+        return { ...result, credential_cleanup: await cleanupCredentials(store, signal) };
       }
       default:
         return await store.call(inv.command, inv.input, signal);
