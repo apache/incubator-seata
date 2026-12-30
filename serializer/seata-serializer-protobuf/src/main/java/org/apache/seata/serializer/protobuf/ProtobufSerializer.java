@@ -67,9 +67,8 @@ public class ProtobufSerializer implements Serializer {
         }
         ByteBuffer byteBuffer = ByteBuffer.wrap(bytes);
         int clazzNameLength = byteBuffer.getInt();
-        byte[] clazzName = new byte[clazzNameLength];
-        byteBuffer.get(clazzName);
-        byte[] body = new byte[bytes.length - clazzNameLength - 4];
+        byte[] clazzName = BufferUtils.readBytes(byteBuffer, clazzNameLength);
+        byte[] body = new byte[byteBuffer.remaining()];
         byteBuffer.get(body);
         final String descriptorName = new String(clazzName, UTF8);
         Class protobufClazz = ProtobufConvertManager.getInstance().fetchProtoClass(descriptorName);

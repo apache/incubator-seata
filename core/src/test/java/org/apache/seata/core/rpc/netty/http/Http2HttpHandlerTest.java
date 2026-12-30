@@ -325,6 +325,22 @@ class Http2HttpHandlerTest {
     }
 
     @Test
+    void testCumulativeBodyLength() {
+        EmbeddedChannel limited = new EmbeddedChannel(new Http2HttpHandler(4));
+        try {
+            limited.writeInbound(new DefaultHttp2HeadersFrame(
+                    new DefaultHttp2Headers().method("POST").path("/test")));
+            limited.writeInbound(new DefaultHttp2DataFrame(Unpooled.wrappedBuffer(new byte[4])));
+            assertTrue(limited.isOpen());
+            limited.writeInbound(new DefaultHttp2DataFrame(Unpooled.wrappedBuffer(new byte[1]), true));
+            Http2HeadersFrame response = limited.readOutbound();
+            assertEquals("413", response.headers().status().toString());
+        } finally {
+            limited.finishAndReleaseAll();
+        }
+    }
+
+    @Test
     void testHttp2InvalidJsonDoesNotDiscardQueryParameters() {
         HttpRequestFilterManager.initializeFilters();
         Http2Headers headers = new DefaultHttp2Headers();

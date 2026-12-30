@@ -19,6 +19,8 @@ package org.apache.seata.core.rpc.netty.http;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
+import io.netty.channel.ChannelFuture;
+import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.handler.codec.http.HttpHeaderNames;
 import io.netty.handler.codec.http.HttpMethod;
@@ -53,14 +55,27 @@ import static org.apache.seata.core.protocol.ProtocolConstants.MAX_FRAME_LENGTH;
  */
 public class Http2HttpHandler extends BaseHttpChannelHandler<Http2StreamFrame> {
     private static final Logger LOGGER = LoggerFactory.getLogger(Http2HttpHandler.class);
+    private final int maxBodyLength;
     private Http2Headers http2Headers;
     private ByteBuf bodyBuffer;
     private boolean headersEndStream = false;
+    private boolean bodyRejected;
+
+    public Http2HttpHandler() {
+        this(MAX_FRAME_LENGTH);
+    }
+
+    Http2HttpHandler(int maxBodyLength) {
+        this.maxBodyLength = maxBodyLength;
+    }
 
     @Override
     protected void channelRead0(ChannelHandlerContext ctx, Http2StreamFrame msg) throws Exception {
+        if (bodyRejected) {
+            return;
+        }
         if (bodyBuffer == null) {
-            bodyBuffer = ctx.alloc().buffer();
+            bodyBuffer = ctx.alloc().buffer(Math.min(256, maxBodyLength), maxBodyLength);
         }
         try {
             if (msg instanceof Http2HeadersFrame) {
@@ -72,13 +87,12 @@ public class Http2HttpHandler extends BaseHttpChannelHandler<Http2StreamFrame> {
                 }
             } else if (msg instanceof Http2DataFrame) {
                 Http2DataFrame dataFrame = (Http2DataFrame) msg;
-                if (dataFrame.content().readableBytes() > MAX_FRAME_LENGTH) {
-                    LOGGER.error(
-                            "Packet size {} exceeds maximum {}, closing connection from {}",
-                            dataFrame.content().readableBytes(),
-                            MAX_FRAME_LENGTH,
-                            ctx.channel().remoteAddress());
-                    ctx.close();
+                if (dataFrame.content().readableBytes() > maxBodyLength - bodyBuffer.readableBytes()) {
+                    bodyRejected = true;
+                    bodyBuffer.release();
+                    bodyBuffer = null;
+                    sendErrorResponse(ctx, HttpResponseStatus.REQUEST_ENTITY_TOO_LARGE)
+                            .addListener(ChannelFutureListener.CLOSE);
                     return;
                 }
                 bodyBuffer.writeBytes(dataFrame.content());
@@ -224,9 +238,9 @@ public class Http2HttpHandler extends BaseHttpChannelHandler<Http2StreamFrame> {
         ctx.flush();
     }
 
-    private void sendErrorResponse(ChannelHandlerContext ctx, HttpResponseStatus status) {
+    private ChannelFuture sendErrorResponse(ChannelHandlerContext ctx, HttpResponseStatus status) {
         Http2Headers headers = new DefaultHttp2Headers().status(status.codeAsText());
-        ctx.writeAndFlush(new DefaultHttp2HeadersFrame(headers, true));
+        return ctx.writeAndFlush(new DefaultHttp2HeadersFrame(headers, true));
     }
 
     @Override

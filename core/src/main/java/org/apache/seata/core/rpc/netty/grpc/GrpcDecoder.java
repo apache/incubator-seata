@@ -52,24 +52,17 @@ public class GrpcDecoder extends ChannelDuplexHandler {
     public void onDataRead(ChannelHandlerContext ctx, Http2DataFrame msg) throws Exception {
         ByteBuf content = msg.content();
         try {
-            int readableBytes = content.readableBytes();
-            byte[] bytes = new byte[readableBytes];
-            content.readBytes(bytes);
-            if (bytes.length < 5) {
-                return;
-            }
-
-            int srcPos = 0;
-            while (srcPos < readableBytes) {
-                // The first byte defaults to 0, indicating that no decompression is required
-                // Read the value of the next four bytes as the length of the body
-                int length = ((bytes[srcPos + 1] & 0xFF) << 24)
-                        | ((bytes[srcPos + 2] & 0xFF) << 16)
-                        | ((bytes[srcPos + 3] & 0xFF) << 8)
-                        | (bytes[srcPos + 4] & 0xFF);
-
+            while (content.isReadable()) {
+                if (content.readableBytes() < 5) {
+                    throw new IllegalArgumentException("Incomplete gRPC message header");
+                }
+                content.skipBytes(1); // compression flag
+                int length = content.readInt();
+                if (length < 0 || length > content.readableBytes()) {
+                    throw new IllegalArgumentException("Invalid gRPC message length: " + length);
+                }
                 byte[] data = new byte[length];
-                System.arraycopy(bytes, srcPos + 5, data, 0, length);
+                content.readBytes(data);
                 GrpcMessageProto grpcMessageProto = GrpcMessageProto.parseFrom(data);
                 byte[] bodyBytes = grpcMessageProto.getBody().toByteArray();
                 int messageType = grpcMessageProto.getMessageType();
@@ -107,8 +100,6 @@ public class GrpcDecoder extends ChannelDuplexHandler {
                 }
 
                 ctx.fireChannelRead(rpcMsg);
-
-                srcPos += length + 5;
             }
         } finally {
             ReferenceCountUtil.release(content);

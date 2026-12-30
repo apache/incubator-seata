@@ -40,6 +40,20 @@ public class BranchReportRequestSerializerTest {
      * Test codec.
      */
     @Test
+    public void roundTripsAbsentOptionalFields() {
+        BranchReportRequest request = new BranchReportRequest();
+        request.setBranchType(BranchType.AT);
+        request.setStatus(BranchStatus.PhaseOne_Done);
+
+        BranchReportRequest decoded = seataSerializer.deserialize(seataSerializer.serialize(request));
+
+        assertThat(decoded.getBranchType()).isEqualTo(BranchType.AT);
+        assertThat(decoded.getXid()).isNull();
+        assertThat(decoded.getResourceId()).isNull();
+        assertThat(decoded.getApplicationData()).isNull();
+    }
+
+    @Test
     public void test_codec() {
         BranchReportRequest branchReportRequest = new BranchReportRequest();
         branchReportRequest.setBranchId(1346);
