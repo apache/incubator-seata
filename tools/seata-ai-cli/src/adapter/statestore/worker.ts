@@ -349,8 +349,23 @@ function expireFlows(): void {
   run("UPDATE auth_flows SET state='failed',terminal_at=strftime('%Y-%m-%dT%H:%M:%fZ',heartbeat_at,'+10 seconds'),reason_json=? WHERE state IN ('pending','submitting') AND heartbeat_at<?",
     canonical({ subtype: "helper_unavailable" }), new Date(Date.now() - 10000).toISOString());
   run("UPDATE credential_metadata SET status='cleanup_pending',updated_at=? WHERE status='staged' AND flow_id IN (SELECT flow_id FROM auth_flows WHERE state IN ('expired','failed','cancelled'))", time);
-  run("DELETE FROM auth_flows WHERE terminal_at<? AND terminal_at=strftime('%Y-%m-%dT%H:%M:%fZ',terminal_at) AND NOT EXISTS (SELECT 1 FROM credential_metadata WHERE flow_id=auth_flows.flow_id)",
-    new Date(Date.now() - 86400000).toISOString());
+  // Once terminal history and all credential metadata have gone, the flow
+  // cannot stage another write or be selected by a future cleanup.
+  const expired = database().prepare(
+    `DELETE FROM auth_flows WHERE flow_id IN (
+       SELECT flow_id FROM auth_flows WHERE terminal_at<?
+       AND NOT EXISTS (SELECT 1 FROM credential_metadata WHERE flow_id=auth_flows.flow_id)
+       LIMIT 128
+     ) RETURNING flow_id`,
+  ).all(new Date(Date.now() - 86400000).toISOString());
+  if (directory && expired.length) {
+    directory.assertCurrent();
+    for (const { flow_id } of expired) {
+      if (typeof flow_id !== "string" || !/^[0-9a-f-]{36}$/.test(flow_id)) continue;
+      try { unlinkSync(directory.path + "/auth-flow-" + flow_id + ".lock"); }
+      catch { /* A helper may never have started. Lock cleanup is best effort. */ }
+    }
+  }
 }
 function visibleFlow(args: Obj): Obj | undefined {
   return row(
@@ -510,7 +525,8 @@ function op(name: string, args: Obj): Obj {
         `SELECT p.*, c.provider FROM profiles p LEFT JOIN credential_metadata c
            ON c.credential_ref=p.active_credential_ref AND c.profile_id=p.profile_id
            AND c.auth_generation=p.auth_generation AND c.status='active'
-         WHERE p.name=? AND p.deleted_at IS NULL`, str(args.name));
+         WHERE ${args.profile_id ? "p.profile_id" : "p.name"}=? AND p.deleted_at IS NULL`,
+        str(args.profile_id ?? args.name));
       if (!p) throw new CliError("config", "profile_not_found", "Profile does not exist.");
       if (p.active_credential_ref !== null && p.provider === null)
         throw new CliError("policy", "store_unsafe", "Active credential binding is inconsistent.");
@@ -524,15 +540,31 @@ function op(name: string, args: Obj): Obj {
     case "credential.cleanup.list":
       return tx(() => {
         if (args.reap_flows === true) expireFlows();
-        return { credentials: database().prepare("SELECT credential_ref,provider,flow_id FROM credential_metadata c WHERE status IN ('retired','cleanup_pending') AND NOT EXISTS (SELECT 1 FROM profiles p WHERE p.active_credential_ref=c.credential_ref) LIMIT 128").all().map(r => object(r)),
+        const credentials = database().prepare(
+          `SELECT credential_ref,provider,flow_id FROM credential_metadata c
+           WHERE status IN ('retired','cleanup_pending')
+           AND NOT EXISTS (SELECT 1 FROM profiles p WHERE p.active_credential_ref=c.credential_ref)
+           ORDER BY c.updated_at, c.credential_ref LIMIT 128`,
+        ).all().map(r => object(r));
+        return { credentials,
           state_store_id: row("SELECT state_store_id FROM store_meta")?.state_store_id ?? null };
       });
     case "credential.invalidate":
       return tx(() => {
-        const p = profile(str(args.name));
-        if (p.active_credential_ref !== args.credential_ref) return { changed: false };
-        invalidateAuthentication(p);
+        // A rejected read concerns only its original binding. A newer login
+        // may already be in progress, even if the profile has been renamed.
+        const id = str(args.profile_id), ref = str(args.credential_ref);
+        if (!row("SELECT 1 FROM profiles WHERE profile_id=? AND active_credential_ref=? AND deleted_at IS NULL", id, ref))
+          return { changed: false };
+        run("UPDATE profiles SET active_credential_ref=NULL,updated_at=? WHERE profile_id=?", now(), id);
+        run("UPDATE credential_metadata SET status='cleanup_pending',updated_at=? WHERE credential_ref=?", now(), ref);
         return { changed: true };
+      });
+    case "credential.cleanup.attempt":
+      return tx(() => {
+        run("UPDATE credential_metadata SET updated_at=? WHERE credential_ref=? AND status IN ('retired','cleanup_pending')",
+          now(), str(args.credential_ref));
+        return {};
       });
     case "credential.cleanup.done":
       return tx(() => {

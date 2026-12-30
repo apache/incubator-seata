@@ -59,7 +59,7 @@ async function probe(store: StateStore, binding: Obj, signal: AbortSignal): Prom
     endpoint: naming, suffix: "/api/v1/naming/namespace", method: "GET", headers: { authorization },
     ...(ca === undefined ? {} : { ca }), ...(proxyEndpoint === undefined ? {} : { proxyEndpoint }),
   }, signal, async () => {
-    const current = await store.call("auth.binding", { name: str(profile.name) }, signal);
+    const current = await store.call("auth.binding", { profile_id: str(profile.profile_id) }, signal);
     if (current.credential === null || object(current.credential).credential_ref !== credential.credential_ref ||
         current.target_digest !== binding.target_digest || current.trust_digest !== binding.trust_digest)
       throw new CliError("authentication", "credential_changed", "Authentication changed before the read.");
@@ -75,39 +75,44 @@ async function probe(store: StateStore, binding: Obj, signal: AbortSignal): Prom
 export async function authStatus(inv: Invocation, signal: AbortSignal, warn?: (warning: Obj) => void): Promise<Obj> {
   const store = new StateStore(undefined, Number(inv.options.timeout_ms));
   try {
-    const local = await store.call("auth.status", { name: inv.context.profile ?? null }, signal);
-    await recoverCredentials(store, signal, warn, Number(inv.options.timeout_ms));
+    const name = inv.context.profile ?? null;
+    let local: Obj;
+    try {
+      local = await store.call("auth.status", { name }, signal);
+    } finally {
+      // Deleting the last profile can leave deferred cleanup behind.
+      await recoverCredentials(store, signal, warn, Number(inv.options.timeout_ms));
+    }
     const withAssurance = (status: Obj): Obj => ({ ...status,
       assurance: status.storage === "protected_file" ? "local_user_file" : "os_keyring" });
     if (inv.input.verify !== true) return withAssurance(local);
-    const binding = await store.call("auth.binding", { name: inv.context.profile ?? null }, signal);
-    if (binding.credential === null) {
-      const current = await store.call("auth.status", { name: inv.context.profile ?? null }, signal);
-      return { ...withAssurance(current), verification: current.authenticated === true ? "credential_changed" : "not_authenticated" };
-    }
-    const credential = object(binding.credential);
+    const binding = await store.call("auth.binding", { name }, signal);
+    if (binding.credential === null)
+      return { ...withAssurance(statusFromBinding(binding)), verification: "not_authenticated" };
+    const profile_id = str(object(binding.profile).profile_id);
+    const credential_ref = str(object(binding.credential).credential_ref);
+    let failure: string | undefined;
     try {
       await probe(store, binding, signal);
-      const current = await store.call("auth.binding", { name: inv.context.profile ?? null }, signal);
-      if (current.credential === null || object(current.credential).credential_ref !== credential.credential_ref)
-        return { ...withAssurance(await store.call("auth.status", { name: inv.context.profile ?? null }, signal)), verification: "credential_changed" };
-      return { ...withAssurance(statusFromBinding(current)), verification: "unavailable", verification_scope: "naming_namespace_read",
-        probe_result: "read_succeeded", reason_code: "token_validity_unproven_by_read", observed_at: new Date().toISOString() };
     } catch (error) {
-      if (error instanceof CliError && error.type === "authentication" && error.subtype === "authentication_required") {
-        const invalidated = await store.call("credential.invalidate", { name: inv.context.profile ?? null, credential_ref: credential.credential_ref ?? null }, signal);
-        const current = await store.call("auth.status", { name: inv.context.profile ?? null }, signal);
-        return { ...withAssurance(current), verification: invalidated.changed === true ? "invalid" : "credential_changed",
-          credential_cleanup: await cleanupCredentials(store, signal) };
-      }
+      signal.throwIfAborted();
       if (error instanceof CliError && error.type === "cancelled") throw error;
-      const current = await store.call("auth.status", { name: inv.context.profile ?? null }, signal);
-      const changed = current.authenticated !== local.authenticated || current.generation !== local.generation ||
-        (error instanceof CliError && error.subtype === "credential_changed");
-      return { ...withAssurance(current), verification: changed ? "credential_changed" : "unavailable",
-        verification_scope: "naming_namespace_read",
-        reason_code: error instanceof CliError ? error.subtype : "verification_failed" };
+      failure = error instanceof CliError ? error.subtype : "verification_failed";
     }
+    const invalidated = failure === "authentication_required" &&
+      (await store.call("credential.invalidate", { profile_id, credential_ref }, signal)).changed === true;
+    const current = await store.call("auth.binding", { profile_id }, signal);
+    const status = withAssurance(statusFromBinding(current));
+    if (invalidated) {
+      return { ...status, verification: current.credential === null ? "invalid" : "credential_changed",
+        credential_cleanup: await cleanupCredentials(store, signal) };
+    }
+    if (current.credential === null || object(current.credential).credential_ref !== credential_ref)
+      return { ...status, verification: "credential_changed" };
+    return { ...status, verification: "unavailable", verification_scope: "naming_namespace_read",
+      ...(failure ? { reason_code: failure } : {
+        probe_result: "read_succeeded", reason_code: "token_validity_unproven_by_read", observed_at: new Date().toISOString(),
+      }) };
   } finally { await store.close(); }
 }
 

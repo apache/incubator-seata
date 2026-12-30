@@ -37,35 +37,44 @@ export class CredentialStore {
     if (!["linux", "darwin"].includes(process.platform)) throw unavailable();
   }
   get assurance(): string { return this.policy === "protected_file" ? "local_user_file" : "os_keyring"; }
-  private async keyring(action: "store" | "lookup" | "clear", ref: string, signal: AbortSignal, secret?: string): Promise<string> {
+  private async keyring(action: "store" | "lookup" | "clear" | "search", ref: string, signal: AbortSignal,
+    secret?: string, lifetime?: number): Promise<string> {
     signal.throwIfAborted();
     const darwin = process.platform === "darwin";
     const binary = darwin
       ? fileURLToPath(new URL("../../native/seata-darwin-helper", import.meta.url))
       : "/usr/bin/secret-tool";
-    const args = darwin
+    const args = darwin && action !== "search"
       ? [{ store: "put", lookup: "get", clear: "delete" }[action], this.storeId, reference(ref)]
-      : [action, ...(action === "store" ? ["--label=Seata AI CLI credential"] : []),
+      : [action, ...(action === "store" ? ["--label=Seata AI CLI credential"] : action === "search" ? ["--all"] : []),
           "application", "seata-ai-cli", "state-store", this.storeId, "credential-ref", reference(ref)];
     const bounded = AbortSignal.any([signal, AbortSignal.timeout(5000)]);
     return await new Promise((resolve, reject) => {
-      const child = spawn(binary, args, { stdio: ["pipe", "pipe", "pipe"], signal: bounded });
-      let output = "", bytes = 0, failed = false;
+      // A provider can outlive the helper after an abrupt exit. Keep the
+      // same flow lock until the provider finishes its write.
+      const child = spawn(binary, args, {
+        stdio: ["pipe", "pipe", "pipe", ...(lifetime === undefined ? [] : [lifetime])], signal: bounded, killSignal: "SIGKILL",
+      });
+      let output = "", bytes = 0, hasOutput = false, failed = false;
       // Wait for the owned subprocess to actually exit before reporting a
       // write failure; otherwise cleanup could race a late Keyring write.
-      const fail = () => { failed = true; child.kill(); };
+      const fail = () => { failed = true; child.kill("SIGKILL"); };
       child.on("error", fail);
-      child.stdout.on("data", (chunk: Buffer) => {
+      child.stdout!.on("data", (chunk: Buffer) => {
+        hasOutput = true;
         bytes += chunk.length;
-        if (bytes > 16385) fail(); else output += chunk.toString("utf8");
+        if (bytes > 32768) fail();
+        else if (action === "lookup") output += chunk.toString("utf8");
       });
-      child.stderr.on("data", (chunk: Buffer) => { bytes += chunk.length; if (bytes > 32768) fail(); });
-      child.stdin.on("error", fail);
+      child.stderr!.on("data", (chunk: Buffer) => { bytes += chunk.length; if (bytes > 32768) fail(); });
+      child.stdin!.on("error", fail);
       child.on("close", code => {
         if (failed || code !== 0) reject(unavailable());
+        else if (action === "search" && !hasOutput && bytes > 0) reject(unavailable());
+        else if (action === "search") resolve(hasOutput ? "present" : "absent");
         else resolve(darwin ? output : output.replace(/\n$/, ""));
       });
-      child.stdin.end(secret === undefined || darwin ? secret : secret + "\n");
+      child.stdin!.end(secret === undefined || darwin ? secret : secret + "\n");
     });
   }
   private directory(): PrivateDirectory {
@@ -73,9 +82,9 @@ export class CredentialStore {
     // another store's files merely by reusing its filesystem directory.
     return new PrivateDirectory(join(this.root, "credentials", this.storeId));
   }
-  async put(ref: string, token: string, signal: AbortSignal): Promise<void> {
+  async put(ref: string, token: string, signal: AbortSignal, lifetime?: number): Promise<void> {
     bearer(token); reference(ref); signal.throwIfAborted();
-    if (this.policy === "keyring_required") { await this.keyring("store", ref, signal, token); return; }
+    if (this.policy === "keyring_required") { await this.keyring("store", ref, signal, token, lifetime); return; }
     const directory = this.directory(); let fd: number | undefined;
     try {
       directory.assertCurrent();
@@ -100,7 +109,13 @@ export class CredentialStore {
   }
   async delete(ref: string, signal: AbortSignal): Promise<void> {
     reference(ref); signal.throwIfAborted();
-    if (this.policy === "keyring_required") { await this.keyring("clear", ref, signal); return; }
+    if (this.policy === "keyring_required") {
+      // Some secret-tool versions crash on clear when a prior cleanup
+      // already removed the entry. Only an empty successful search is final.
+      if (process.platform === "linux" && await this.keyring("search", ref, signal) === "absent") return;
+      await this.keyring("clear", ref, signal);
+      return;
+    }
     const directory = this.directory(); let fd: number | undefined;
     try {
       directory.assertCurrent();

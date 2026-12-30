@@ -35,7 +35,7 @@ export class StateStore {
   private closed = false;
   private closing?: Promise<void>;
   private termination?: Promise<number>;
-  private readonly deadline: number;
+  readonly deadline: number;
   constructor(directory = stateDirectory(), budgetMs = 30000) {
     this.deadline = performance.now() + budgetMs;
     this.worker = new Worker(new URL("./worker.js", import.meta.url), {
@@ -128,7 +128,7 @@ export class StateStore {
       ),
     );
   }
-  async call(op: string, args: Obj = {}, signal?: AbortSignal): Promise<Obj> {
+  async call(op: string, args: Obj = {}, signal?: AbortSignal, deadline = this.deadline): Promise<Obj> {
     if (this.closed)
       throw new CliError(
         "internal",
@@ -171,7 +171,7 @@ export class StateStore {
         id,
         op,
         args,
-        deadline: op === "close" ? performance.now() + 2000 : this.deadline,
+        deadline: op === "close" ? performance.now() + 2000 : Math.min(deadline, this.deadline),
       });
     });
   }

@@ -194,3 +194,48 @@ for (const status of [401, 403]) {
     assert.doesNotMatch(JSON.stringify(result), /private rejection|RACE_TEST/);
   });
 }
+
+for (const status of [401, 403]) {
+  test("HTTP " + status + " stays bound to the original profile and credential", async t => {
+    let respond;
+    const arrived = new Promise(resolve => { respond = resolve; });
+    const server = http.createServer((_req, res) => respond(res));
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    t.after(() => server.close());
+    const root = await activeProfile("http://127.0.0.1:" + server.address().port);
+    const store = new StateStore(root);
+    t.after(() => store.close());
+    const original = await store.call("auth.binding", { name: "p" });
+    const secrets = new CredentialStore(root, "protected_file", original.state_store_id);
+    const verification = verifyIn(root, inv => authStatus(inv, AbortSignal.timeout(10000)));
+    const res = await arrived;
+    const { flow } = await store.call("flow.create", { name: "p" });
+    const args = { flow_id: flow.flow_id };
+    if (status === 401) {
+      const profile = original.profile;
+      await store.call("profile.update", {
+        ...profileConfig({ ...profile, name: "renamed" }, true),
+        name: "p", profile_id: profile.profile_id, expected_revision: profile.revision,
+      });
+    } else {
+      await store.call("flow.submit", args);
+      const staged = await store.call("flow.stage", { ...args, provider: "protected_file" });
+      await secrets.put(staged.credential_ref, "Bearer REPLACEMENT_TEST", AbortSignal.timeout(5000));
+      await store.call("flow.activate", { ...args, credential_ref: staged.credential_ref });
+    }
+    res.writeHead(status);
+    res.end();
+    const result = await verification;
+    if (status === 401) {
+      assert.equal(result.verification, "invalid");
+      assert.equal(result.authenticated, false);
+      assert.equal((await store.call("flow.status", { ...args, name: "renamed" })).flow_state, "pending");
+      await assert.rejects(secrets.get(original.credential.credential_ref, AbortSignal.timeout(5000)));
+    } else {
+      assert.equal(result.verification, "credential_changed");
+      assert.equal(result.authenticated, true);
+      assert.equal(result.reason_code, undefined);
+    }
+  });
+}

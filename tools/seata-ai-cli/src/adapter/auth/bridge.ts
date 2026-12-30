@@ -77,13 +77,13 @@ export async function startBridge(root: string, flowId: string, helperId: string
       res.end(html);
     };
     const terminal = (res: ServerResponse, code: number, text: string) => {
-      res.once("finish", () => { void close(); });
+      if (res.destroyed) { void close(); return; }
+      res.once("close", () => { void close(); });
       respond(res, code, text);
     };
     const failFlow = async (reason: string) => {
       try { await store.call("flow.fail", { flow_id: flowId, helper_instance_id: helperId, reason }); }
       catch { /* Heartbeat recovery also fails this helper closed. */ }
-      await cleanupCredentials(store, AbortSignal.timeout(5000), root);
     };
     const handle = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
       req.setTimeout(5000, () => req.destroy());
@@ -129,6 +129,8 @@ export async function startBridge(root: string, flowId: string, helperId: string
         if (size > 16384) { respond(res, 413, "Login form is too large."); req.resume(); return; }
         chunks.push(Buffer.from(chunk));
       }
+      // The body deadline ends here. Console login has its own 15s timeout.
+      req.setTimeout(0);
       let fields: URLSearchParams;
       try { fields = new URLSearchParams(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks))); }
       catch { respond(res, 400, "Invalid form encoding."); return; }
@@ -150,9 +152,8 @@ export async function startBridge(root: string, flowId: string, helperId: string
         const credential = await login(consoleEndpoint, fields.get("username")!, fields.get("password")!, abort.signal, ca, proxy);
         fields.delete("username"); fields.delete("password");
         const stage = await store.call("flow.stage", { flow_id: flowId, provider: policy === "protected_file" ? "protected_file" : "keyring" }, abort.signal);
-        await secrets.put(str(stage.credential_ref), credential, abort.signal);
+        await secrets.put(str(stage.credential_ref), credential, abort.signal, lifetime);
         await store.call("flow.activate", { flow_id: flowId, credential_ref: stage.credential_ref ?? null }, abort.signal);
-        await cleanupCredentials(store, AbortSignal.timeout(5000), root);
         terminal(res, 200, "Login completed. You may close this window.");
       } catch (error) {
         fields.delete("username"); fields.delete("password");
@@ -174,7 +175,11 @@ export async function startBridge(root: string, flowId: string, helperId: string
     const beat = async () => {
       try {
         const state = await store.call("flow.heartbeat", { flow_id: flowId, helper_instance_id: helperId }, abort.signal);
-        if (!state.active) { await close(); return; }
+        if (!state.active) {
+          // A terminal handler closes the server once its response is flushed.
+          if (!submitting || !["authenticated", "failed"].includes(str(state.flow_state))) await close();
+          return;
+        }
         heartbeat = setTimeout(() => { void beat(); }, 2000);
       } catch { await close(); }
     };

@@ -12,6 +12,7 @@
 // limitations under the License.
 import test from "node:test";
 import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -46,7 +47,7 @@ test("slow orphan backlog yields a pending warning within a small recovery budge
     signal?.throwIfAborted();
     calls.push({ op, args });
     if (op === "credential.cleanup.list") return { credentials: records, state_store_id: randomUUID() };
-    if (op === "credential.cleanup.done") return {};
+    if (op === "credential.cleanup.done" || op === "credential.cleanup.attempt") return {};
     throw new Error("unexpected store operation");
   } };
   const warnings = [];
@@ -86,7 +87,11 @@ test("auth status returns its local result while slow owned credentials remain q
     await store.call("flow.fail", { flow_id: flow.flow_id, helper_instance_id: flow.helper_instance_id,
       reason: "helper_unavailable" });
   }
+  const first = (await store.call("credential.cleanup.list")).credentials[0].credential_ref;
+  const attempted = [];
   CredentialStore.prototype.delete = async function (ref, signal) {
+    attempted.push(ref);
+    if (ref === first) await delay(2000, undefined, { signal });
     await delay(250);
     signal.throwIfAborted();
     return originalDelete.call(this, ref, signal);
@@ -96,5 +101,26 @@ test("auth status returns its local result while slow owned credentials remain q
     AbortSignal.timeout(1500), warning => warnings.push(warning));
   assert.equal(status.authenticated, false);
   assert.deepEqual(warnings.map(w => w.code), ["credential_cleanup_pending"]);
-  assert.ok((await store.call("credential.cleanup.list")).credentials.length > 0);
+  const remaining = (await store.call("credential.cleanup.list")).credentials;
+  assert.ok(remaining.length > 0);
+  assert.equal(attempted[0], first);
+  assert.notEqual(remaining[0].credential_ref, first, "a timed-out provider must not block later records");
+});
+
+test("recovery under a SQLite write lock leaves the caller's worker usable", async t => {
+  const root = await mkdtemp(join(tmpdir(), "seata-recovery-lock-"));
+  const store = new StateStore(root, 5000);
+  t.after(async () => {
+    await store.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  await store.call("profile.list");
+  const db = new DatabaseSync(join(root, "state.db"));
+  const warnings = [];
+  try {
+    db.exec("BEGIN IMMEDIATE");
+    await recoverCredentials(store, AbortSignal.timeout(3000), warning => warnings.push(warning), 1000);
+    assert.deepEqual(warnings.map(w => w.code), ["credential_cleanup_pending"]);
+    assert.deepEqual((await store.call("profile.list")).profiles, []);
+  } finally { db.close(); }
 });

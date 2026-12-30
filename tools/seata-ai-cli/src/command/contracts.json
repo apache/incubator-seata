@@ -719,11 +719,11 @@
     "output_contract": "authenticated、generation、storage、verification、expiry_hint",
     "notes": "",
     "input_example": {},
-    "remote": false,
+    "remote": true,
     "path": "seata-ai auth status",
     "risk": "sensitive_read",
     "confirmation": "none",
-    "backends": "credential_store / console_auth",
+    "backends": "credential_store / naming",
     "skills": "—"
   },
   {

@@ -410,3 +410,48 @@ test("login pages and request bodies are bounded without consuming the upstream 
   assert.equal(f.received.length, 0);
   assert.equal((await f.store.call("flow.status", { name: "p", flow_id: f.flow.flow_id })).flow_state, "pending");
 });
+
+test("a slow Console response still reaches the browser after the form body deadline", async t => {
+  const f = await fixture(t, async (_req, res) => {
+    await new Promise(resolve => setTimeout(resolve, 5500));
+    res.writeHead(200, { authorization: token });
+    res.end(JSON.stringify({ code: "200", data: token }));
+  });
+  const post = form(await request(f.url), f.url);
+  const response = await request(post.url, "POST", post.headers, post.body);
+  assert.equal(response.status, 200);
+  assert.match(response.text, /Login completed/);
+  assert.equal(f.received.length, 1);
+});
+
+test("status retries deferred cleanup after the last profile has been deleted", async t => {
+  const f = await fixture(t, undefined, false);
+  const { flow, staged, secrets } = await strandedCredential(f);
+  const directory = new PrivateDirectory(f.root);
+  const held = directory.lock("auth-flow-" + flow.flow_id + ".lock");
+  try {
+    const deleted = await cli(f.root, ["profile", "delete", "--name", "p", "--expected-revision", "1"]);
+    assert.equal(JSON.parse(deleted.stdout).data.credential_cleanup, "pending");
+  } finally { closeSync(held); directory.close(); }
+  const status = await cli(f.root, ["auth", "status", "--profile", "p"]);
+  assert.equal(JSON.parse(status.stderr).error.subtype, "profile_not_found");
+  await assert.rejects(secrets.get(staged.credential_ref, AbortSignal.timeout(5000)));
+  assert.deepEqual((await f.store.call("credential.cleanup.list")).credentials, []);
+});
+
+test("retiring old terminal history removes the corresponding login lock", async t => {
+  const f = await fixture(t, undefined, false);
+  const { flow } = await f.store.call("flow.create", { name: "p" });
+  const name = "auth-flow-" + flow.flow_id + ".lock";
+  const directory = new PrivateDirectory(f.root);
+  try { closeSync(directory.lock(name)); } finally { directory.close(); }
+  const args = { name: "p", flow_id: flow.flow_id };
+  await f.store.call("flow.cancel", args);
+  const db = new DatabaseSync(join(f.root, "state.db"));
+  try {
+    db.prepare("UPDATE auth_flows SET terminal_at=? WHERE flow_id=?")
+      .run(new Date(Date.now() - 25 * 60 * 60 * 1000).toISOString(), flow.flow_id);
+  } finally { db.close(); }
+  await assert.rejects(f.store.call("flow.status", args), e => e.subtype === "auth_flow_not_found");
+  assert.ok(!(await readdir(f.root)).includes(name));
+});
