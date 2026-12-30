@@ -34,7 +34,6 @@ WORKDIR /$BASE_DIR
 
 # ADD FORM distribution
 ADD bin/ /seata-server/bin
-ADD ext/ /seata-server/ext
 ADD lib/ /seata-server/lib
 ADD conf/ /seata-server/conf
 ADD target /seata-server/target

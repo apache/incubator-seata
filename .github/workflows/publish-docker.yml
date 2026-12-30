@@ -16,14 +16,20 @@
 #
 name: "Publish Docker Image"
 
+# Automatic Docker image publication (on branch push or schedule) is disabled
+# to comply with ASF release policy. Trigger this workflow manually via
+# workflow_dispatch (use publish_type=release only after an official vote passes).
 on:
-  push:
-    branches: [ snapshot, "*.*.*-release" ]
-    #tags: [ "*" ]
-
-  # Temporarily disable scheduled latest image publication.
-  # schedule:
-  #   - cron: '0 16 * * *' #GMT+0
+  workflow_dispatch:
+    inputs:
+      publish_type:
+        description: "Image tag type to publish (snapshot or release after vote passes)"
+        required: true
+        default: "snapshot"
+        type: choice
+        options:
+          - snapshot
+          - release
 
 jobs:
   # job 1
@@ -47,39 +53,49 @@ jobs:
       # step 3
       - name: "Print maven version"
         run: ./mvnw -version
-      # step 4 based on java8
-      - name: "Publish images to DockerHub based on java8"
-        if: matrix.java == 8
-        env:
-          REGISTRY_USERNAME: ${{ secrets.DOCKERHUB_USER }}
-          REGISTRY_PASSWORD: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: "Validate release version"
+        if: ${{ inputs.publish_type == 'release' }}
         run: |
-          if [ "${{ github.ref_name }}" == "develop" ] || [ "${{ github.ref_name }}" == "snapshot"  || [ "${{ github.ref_name }}" == "2.x" ]; then
-            ./mvnw -T 4C clean package -Dimage.name=eclipse-temurin:8u422-b05-jdk -Pimage -DskipTests -e -B -Dorg.slf4j.simpleLogger.log.org.apache.maven.cli.transfer.Slf4jMavenTransferListener=warn;
-          else
-            ./mvnw -T 4C clean package -Dimage.name=eclipse-temurin:8u422-b05-jdk -Pimage,release-image-based-on-java8 -DskipTests -e -B -Dorg.slf4j.simpleLogger.log.org.apache.maven.cli.transfer.Slf4jMavenTransferListener=warn;
+          revision=$(sed -n 's:.*<revision>\(.*\)</revision>.*:\1:p' build/pom.xml | head -n 1)
+          echo "Detected revision: ${revision}"
+          if [ -z "${revision}" ] || [[ "${revision}" == *-SNAPSHOT ]]; then
+            echo "::error::Refusing to publish release Docker images from a SNAPSHOT or empty revision (${revision})."
+            exit 1
           fi
-      # step 4 based on java17
-      - name: "Publish images to DockerHub based on java17"
-        if: ${{ matrix.java == 17 && github.ref_name != 'develop' && github.ref_name != 'snapshot' && github.ref_name != '2.x' }}
+      # step 4 snapshot based on java8 (never release-image)
+      - name: "Publish snapshot images to DockerHub based on java8"
+        if: ${{ matrix.java == 8 && inputs.publish_type == 'snapshot' }}
         env:
           REGISTRY_USERNAME: ${{ secrets.DOCKERHUB_USER }}
           REGISTRY_PASSWORD: ${{ secrets.DOCKERHUB_TOKEN }}
         run: |
-          ./mvnw -T 4C clean package -Dimage.name=eclipse-temurin:17.0.12_7-jdk -Pimage,release-image-based-on-java17 -DskipTests -e -B -Dorg.slf4j.simpleLogger.log.org.apache.maven.cli.transfer.Slf4jMavenTransferListener=warn;
-      # step 5 based on java21
-      - name: "Publish images to DockerHub based on java21"
-        if: ${{ matrix.java == 21 && github.ref_name != 'develop' && github.ref_name != 'snapshot' && github.ref_name != '2.x' }}
+          ./mvnw -T 4C clean package -Dimage.name=eclipse-temurin:8u422-b05-jdk -Pimage -DskipTests -e -B -Dorg.slf4j.simpleLogger.log.org.apache.maven.cli.transfer.Slf4jMavenTransferListener=warn
+      # official release tags: manual dispatch only after the vote passes
+      - name: "Publish official images to DockerHub based on java8"
+        if: ${{ matrix.java == 8 && inputs.publish_type == 'release' }}
         env:
           REGISTRY_USERNAME: ${{ secrets.DOCKERHUB_USER }}
           REGISTRY_PASSWORD: ${{ secrets.DOCKERHUB_TOKEN }}
         run: |
-          ./mvnw -T 4C clean package -Dimage.name=eclipse-temurin:21.0.4_7-jdk -Pimage,release-image-based-on-java21 -DskipTests -e -B -Dorg.slf4j.simpleLogger.log.org.apache.maven.cli.transfer.Slf4jMavenTransferListener=warn;
-      # step 6 based on java25
-      - name: "Publish images to DockerHub based on java25"
-        if: ${{ matrix.java == 25 && github.ref_name != 'develop' && github.ref_name != 'snapshot' && github.ref_name != '2.x' }}
+          ./mvnw -T 4C clean package -Dimage.name=eclipse-temurin:8u422-b05-jdk -Pimage,release-image-based-on-java8 -DskipTests -e -B -Dorg.slf4j.simpleLogger.log.org.apache.maven.cli.transfer.Slf4jMavenTransferListener=warn
+      - name: "Publish official images to DockerHub based on java17"
+        if: ${{ matrix.java == 17 && inputs.publish_type == 'release' }}
         env:
           REGISTRY_USERNAME: ${{ secrets.DOCKERHUB_USER }}
           REGISTRY_PASSWORD: ${{ secrets.DOCKERHUB_TOKEN }}
         run: |
-          ./mvnw -T 4C clean package -Dimage.name=eclipse-temurin:25-jdk -Pimage,release-image-based-on-java25 -DskipTests -e -B -Dorg.slf4j.simpleLogger.log.org.apache.maven.cli.transfer.Slf4jMavenTransferListener=warn;
+          ./mvnw -T 4C clean package -Dimage.name=eclipse-temurin:17.0.12_7-jdk -Pimage,release-image-based-on-java17 -DskipTests -e -B -Dorg.slf4j.simpleLogger.log.org.apache.maven.cli.transfer.Slf4jMavenTransferListener=warn
+      - name: "Publish official images to DockerHub based on java21"
+        if: ${{ matrix.java == 21 && inputs.publish_type == 'release' }}
+        env:
+          REGISTRY_USERNAME: ${{ secrets.DOCKERHUB_USER }}
+          REGISTRY_PASSWORD: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          ./mvnw -T 4C clean package -Dimage.name=eclipse-temurin:21.0.4_7-jdk -Pimage,release-image-based-on-java21 -DskipTests -e -B -Dorg.slf4j.simpleLogger.log.org.apache.maven.cli.transfer.Slf4jMavenTransferListener=warn
+      - name: "Publish official images to DockerHub based on java25"
+        if: ${{ matrix.java == 25 && inputs.publish_type == 'release' }}
+        env:
+          REGISTRY_USERNAME: ${{ secrets.DOCKERHUB_USER }}
+          REGISTRY_PASSWORD: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          ./mvnw -T 4C clean package -Dimage.name=eclipse-temurin:25-jdk -Pimage,release-image-based-on-java25 -DskipTests -e -B -Dorg.slf4j.simpleLogger.log.org.apache.maven.cli.transfer.Slf4jMavenTransferListener=warn

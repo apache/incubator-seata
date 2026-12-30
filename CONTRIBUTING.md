@@ -129,10 +129,11 @@ For larger features, we will pull out the feature branch for development and ver
 
 ### Commit Rules
 
-In Seata, we take two rules very seriously when committing:
+In Seata, we take three rules very seriously when committing:
 
 * [Commit Message](#commit-message)
 * [Commit Content](#commit-content)
+* [AI-assisted Contributions](#ai-assisted-contributions)
 
 #### Commit Message
 
@@ -173,6 +174,23 @@ In addition, in the code change part, we suggest that all contributors should re
 
 Apart from having a standard commit message and appropriate commit content, we do take more emphasis on code review.
 
+#### AI-assisted Contributions
+
+You may use AI tools to contribute to Seata, as long as you follow the [ASF Generative Tooling Guidance](https://www.apache.org/legal/generative-tooling.html). You are still responsible for every change you submit, including making sure that it can be contributed under the Apache License 2.0.
+
+If an AI tool wrote a meaningful part of the code, tests or docs in a commit, add one of these trailers at the end of the commit message:
+
+```
+Generated-by: <tool name> <version>
+Co-authored-by: <tool name> <version>
+```
+
+Either one is fine. If your tool already adds `Co-authored-by`, there is no need to change it. Single-line code completion, or help with the wording of a comment or commit message, does not need a trailer.
+
+Please also answer "Was generative AI tooling used?" in the [PR template](./.github/PULL_REQUEST_TEMPLATE.md).
+
+When committers squash merge a PR, they should not remove the `Generated-by` / `Co-authored-by` lines from the commit message that GitHub fills in.
+
 
 ### PR Description
 
@@ -184,7 +202,7 @@ Any test case would be welcomed. Currently, Seata function test cases are high p
 
 * For unit test, you need to create a test file named `xxxTest.java` in the test directory of the same module. We recommend you to use the junit5 UT framework
 
-* For integration test, you can put the integration test in the test directory or the seata-test module. It is recommended to use the mockito test framework.
+* For integration test, you can put the integration test in the test directory or in a module under `test-suite/`, such as `test-suite/test-new-version`. It is recommended to use the mockito test framework.
 
 ## Engage to help with anything
 

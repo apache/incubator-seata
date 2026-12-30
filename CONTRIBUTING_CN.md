@@ -127,10 +127,11 @@ upstream   no-pushing (push)
 
 ### 提交规则
 
-实际上，在 Seata 中，我们在提交时会认真对待两条规则：
+实际上，在 Seata 中，我们在提交时会认真对待三条规则：
 
 * [提交消息](#提交消息)
 * [提交内容](#提交内容)
+* [AI 辅助贡献](#ai-辅助贡献)
 
 #### 提交消息
 
@@ -171,6 +172,23 @@ git config --get user.email
 
 无论是提交信息，还是提交内容，我们都更加重视代码审查。
 
+#### AI 辅助贡献
+
+只要遵循 [ASF 生成式工具指南](https://www.apache.org/legal/generative-tooling.html)，你就可以使用 AI 工具为 Seata 做贡献。你仍然要对提交的每一处更改负责，包括确保它可以按照 Apache License 2.0 进行贡献。
+
+如果 AI 工具编写了某次提交中代码、测试或文档的实质性部分，请在提交消息末尾添加以下任一 trailer：
+
+```
+Generated-by: <tool name> <version>
+Co-authored-by: <tool name> <version>
+```
+
+两者都可以。如果你使用的工具已经自动添加了 `Co-authored-by`，无需修改。单行代码补全，或者只是帮忙修改注释、提交消息的措辞，不需要添加 trailer。
+
+同时请在 [PR 模板](./.github/PULL_REQUEST_TEMPLATE.md) 中回答 "Was generative AI tooling used?"。
+
+Committer 在 squash 合并 PR 时，不要删除 GitHub 自动填入的提交消息中的 `Generated-by` / `Co-authored-by` 行。
+
 
 ### PR说明
 
@@ -182,7 +200,7 @@ PR 是更改 Seata 项目文件的唯一方法。为了帮助审查人更好地�
 
 * 对于单元测试，您需要在同一模块的 test 目录中创建一个名为 xxxTest.java 的测试文件。推荐你使用junit5 UT框架
 
-* 对于集成测试，您可以将集成测试放在 test 目录或 seata-test 模块中。推荐使用mockito测试框架。
+* 对于集成测试，您可以将集成测试放在 test 目录或 `test-suite/` 下的模块中（例如 `test-suite/test-new-version`）。推荐使用mockito测试框架。
 
 ## 参与帮助任何事情
 
