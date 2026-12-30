@@ -27,6 +27,7 @@ import org.apache.seata.benchmark.saga.PaymentDbSagaService;
 import org.apache.seata.benchmark.saga.PaymentSagaService;
 import org.apache.seata.benchmark.saga.SagaDbEnvironment;
 import org.apache.seata.benchmark.saga.SimpleSpelExpressionFactory;
+import org.apache.seata.common.exception.FrameworkException;
 import org.apache.seata.core.exception.TransactionException;
 import org.apache.seata.core.model.GlobalStatus;
 import org.apache.seata.saga.engine.StateMachineEngine;
@@ -148,7 +149,7 @@ public class SagaModeExecutor implements TransactionExecutor {
 
         try {
             tx.begin(30000, "benchmark-saga-tx");
-        } catch (TransactionException e) {
+        } catch (TransactionException | FrameworkException e) {
             LOGGER.debug("Transaction start failed: {}", e.getMessage());
             long duration = System.currentTimeMillis() - startTime;
             return new TransactionRecord(null, STATUS_BEGIN_FAILED, duration, branchCount, false);

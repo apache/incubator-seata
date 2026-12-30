@@ -18,12 +18,14 @@ package org.apache.seata.benchmark.executor;
 
 import org.apache.seata.benchmark.config.BenchmarkConfig;
 import org.apache.seata.benchmark.model.TransactionRecord;
+import org.apache.seata.common.exception.FrameworkException;
 import org.apache.seata.core.exception.TransactionException;
 import org.apache.seata.core.model.BranchType;
 import org.apache.seata.core.model.GlobalStatus;
 import org.apache.seata.tm.api.GlobalTransaction;
 import org.apache.seata.tm.api.GlobalTransactionContext;
 import org.apache.seata.tm.api.GlobalTransactionRole;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.MockedStatic;
@@ -51,8 +53,20 @@ class TransactionExecutorTest {
             value = BranchType.class,
             names = {"AT", "SAGA"})
     void recordsBeginFailureWithoutCompletingTransaction(BranchType mode) throws TransactionException {
+        assertBeginFailure(mode, new TransactionException("begin failed"));
+    }
+
+    @ParameterizedTest
+    @EnumSource(
+            value = BranchType.class,
+            names = {"AT", "SAGA"})
+    void recordsConnectionFailureDuringBegin(BranchType mode) throws TransactionException {
+        assertBeginFailure(mode, new FrameworkException("coordinator unavailable"));
+    }
+
+    private void assertBeginFailure(BranchType mode, Exception failure) throws TransactionException {
         GlobalTransaction tx = mock(GlobalTransaction.class);
-        doThrow(new TransactionException("begin failed")).when(tx).begin(anyInt(), anyString());
+        doThrow(failure).when(tx).begin(anyInt(), anyString());
 
         TransactionRecord result = execute(mode, tx);
 
@@ -75,6 +89,20 @@ class TransactionExecutorTest {
         doThrow(new TransactionException("commit failed")).when(tx).commit();
 
         TransactionRecord result = execute(mode, tx);
+
+        assertEquals(STATUS_FAILED, result.getStatus());
+        assertEquals("benchmark-xid", result.getXid());
+        assertFalse(result.isSuccess());
+        verify(tx).commit();
+    }
+
+    @Test
+    void recordsConnectionFailureDuringCommitAsFailureAfterBegin() throws TransactionException {
+        GlobalTransaction tx = mock(GlobalTransaction.class);
+        when(tx.getXid()).thenReturn("benchmark-xid");
+        doThrow(new FrameworkException("coordinator unavailable")).when(tx).commit();
+
+        TransactionRecord result = execute(BranchType.AT, tx);
 
         assertEquals(STATUS_FAILED, result.getStatus());
         assertEquals("benchmark-xid", result.getXid());

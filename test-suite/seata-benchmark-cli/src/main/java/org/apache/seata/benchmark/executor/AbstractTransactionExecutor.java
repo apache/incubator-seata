@@ -19,6 +19,7 @@ package org.apache.seata.benchmark.executor;
 import org.apache.seata.benchmark.config.BenchmarkConfig;
 import org.apache.seata.benchmark.constant.BenchmarkConstants;
 import org.apache.seata.benchmark.model.TransactionRecord;
+import org.apache.seata.common.exception.FrameworkException;
 import org.apache.seata.tm.api.GlobalTransaction;
 import org.apache.seata.tm.api.GlobalTransactionContext;
 import org.apache.seata.tm.api.TransactionalExecutor;
@@ -72,6 +73,7 @@ public abstract class AbstractTransactionExecutor implements TransactionExecutor
     public final TransactionRecord execute() {
         long startTime = System.currentTimeMillis();
         final String[] xidHolder = new String[1]; // Use array to capture xid in lambda
+        final boolean[] businessStarted = {false};
         String status = BenchmarkConstants.STATUS_UNKNOWN;
         int branchCount = getBranchCount();
         boolean success = false;
@@ -82,6 +84,7 @@ public abstract class AbstractTransactionExecutor implements TransactionExecutor
             template.execute(new TransactionalExecutor() {
                 @Override
                 public Object execute() throws Throwable {
+                    businessStarted[0] = true;
                     // Capture XID after transaction begins
                     GlobalTransaction tx = GlobalTransactionContext.getCurrent();
                     if (tx != null) {
@@ -117,11 +120,11 @@ public abstract class AbstractTransactionExecutor implements TransactionExecutor
             status = BenchmarkConstants.STATUS_ROLLBACKED;
             getLogger().debug("Transaction rolled back as configured");
         } catch (Throwable e) {
-            status = e instanceof TransactionalExecutor.ExecutionException
+            boolean beginFailed = (e instanceof TransactionalExecutor.ExecutionException
                             && ((TransactionalExecutor.ExecutionException) e).getCode()
-                                    == TransactionalExecutor.Code.BeginFailure
-                    ? BenchmarkConstants.STATUS_BEGIN_FAILED
-                    : BenchmarkConstants.STATUS_FAILED;
+                                    == TransactionalExecutor.Code.BeginFailure)
+                    || (e instanceof FrameworkException && !businessStarted[0]);
+            status = beginFailed ? BenchmarkConstants.STATUS_BEGIN_FAILED : BenchmarkConstants.STATUS_FAILED;
             getLogger().warn("Transaction execution failed: {}", e.getMessage());
         }
 
