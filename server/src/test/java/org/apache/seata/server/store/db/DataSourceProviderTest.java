@@ -16,6 +16,7 @@
  */
 package org.apache.seata.server.store.db;
 
+import com.zaxxer.hikari.HikariDataSource;
 import org.apache.seata.common.loader.EnhancedServiceLoader;
 import org.apache.seata.common.loader.EnhancedServiceNotFoundException;
 import org.apache.seata.config.ConfigurationFactory;
@@ -24,6 +25,7 @@ import org.apache.seata.server.BaseSpringBootTest;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
@@ -33,11 +35,13 @@ import org.springframework.context.ApplicationContext;
 import javax.sql.DataSource;
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  */
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
-public class AbstractDataSourceProviderTest extends BaseSpringBootTest {
+public class DataSourceProviderTest extends BaseSpringBootTest {
 
     private final String dbcpDatasourceType = "dbcp";
 
@@ -48,6 +52,14 @@ public class AbstractDataSourceProviderTest extends BaseSpringBootTest {
     private final String mysqlJdbcDriver = "com.mysql.jdbc.Driver";
     private final String mysql8JdbcDriver = "com.mysql.cj.jdbc.Driver";
 
+    private final List<AutoCloseable> dataSources = new ArrayList<>();
+    private String previousLoaderPath;
+
+    @BeforeEach
+    void captureLoaderPath() {
+        previousLoaderPath = System.getProperty("loader.path");
+    }
+
     @BeforeAll
     public static void setUp(ApplicationContext context) {
         EnhancedServiceLoader.unloadAll();
@@ -56,17 +68,52 @@ public class AbstractDataSourceProviderTest extends BaseSpringBootTest {
     }
 
     @AfterEach
-    public void tearDown() {
-        EnhancedServiceLoader.unloadAll();
-        ConfigurationFactory.reload();
-        System.clearProperty("store.db.driverClassName");
+    public void tearDown() throws Exception {
+        Exception failure = null;
+        try {
+            for (AutoCloseable dataSource : dataSources) {
+                try {
+                    dataSource.close();
+                } catch (Exception e) {
+                    if (failure == null) {
+                        failure = e;
+                    } else {
+                        failure.addSuppressed(e);
+                    }
+                }
+            }
+            if (failure != null) {
+                throw failure;
+            }
+        } finally {
+            dataSources.clear();
+            EnhancedServiceLoader.unloadAll();
+            ConfigurationFactory.reload();
+            System.clearProperty("store.db.driverClassName");
+            if (previousLoaderPath == null) {
+                System.clearProperty("loader.path");
+            } else {
+                System.setProperty("loader.path", previousLoaderPath);
+            }
+        }
+    }
+
+    private DataSource openDataSource(String type) {
+        DataSource dataSource =
+                EnhancedServiceLoader.load(DataSourceProvider.class, type).provide();
+        Assertions.assertNotNull(dataSource);
+        // The SPI cache can return the same provider twice. Close its pool exactly once.
+        Assertions.assertTrue(dataSource instanceof AutoCloseable);
+        if (dataSources.stream().noneMatch(existing -> existing == dataSource)) {
+            dataSources.add((AutoCloseable) dataSource);
+        }
+        return dataSource;
     }
 
     @Test
     @Order(1)
     public void testDbcpDataSourceProvider() {
-        DataSource dataSource = EnhancedServiceLoader.load(DataSourceProvider.class, dbcpDatasourceType)
-                .provide();
+        DataSource dataSource = openDataSource(dbcpDatasourceType);
         Assertions.assertNotNull(dataSource);
     }
 
@@ -75,12 +122,10 @@ public class AbstractDataSourceProviderTest extends BaseSpringBootTest {
     public void testLoadMysqlDriver() {
         System.setProperty("loader.path", "/tmp");
         System.setProperty("store.db.driverClassName", mysqlJdbcDriver);
-        DataSource dataSource = EnhancedServiceLoader.load(DataSourceProvider.class, dbcpDatasourceType)
-                .provide();
+        DataSource dataSource = openDataSource(dbcpDatasourceType);
         Assertions.assertNotNull(dataSource);
         System.setProperty("store.db.driverClassName", mysql8JdbcDriver);
-        dataSource = EnhancedServiceLoader.load(DataSourceProvider.class, dbcpDatasourceType)
-                .provide();
+        dataSource = openDataSource(dbcpDatasourceType);
         Assertions.assertNotNull(dataSource);
     }
 
@@ -88,8 +133,7 @@ public class AbstractDataSourceProviderTest extends BaseSpringBootTest {
     @Order(3)
     public void testLoadDMDriver() {
         System.setProperty("store.db.driverClassName", "dm.jdbc.driver.DmDriver");
-        DataSource dataSource = EnhancedServiceLoader.load(DataSourceProvider.class, dbcpDatasourceType)
-                .provide();
+        DataSource dataSource = openDataSource(dbcpDatasourceType);
         Assertions.assertNotNull(dataSource);
     }
 
@@ -98,24 +142,21 @@ public class AbstractDataSourceProviderTest extends BaseSpringBootTest {
     public void testLoadDriverFailed() {
         System.setProperty("store.db.driverClassName", "dm.jdbc.driver.DmDriver1");
         Assertions.assertThrows(EnhancedServiceNotFoundException.class, () -> {
-            EnhancedServiceLoader.load(DataSourceProvider.class, dbcpDatasourceType)
-                    .provide();
+            openDataSource(dbcpDatasourceType);
         });
     }
 
     @Test
     @Order(5)
     public void testDruidDataSourceProvider() {
-        DataSource dataSource = EnhancedServiceLoader.load(DataSourceProvider.class, druidDatasourceType)
-                .provide();
+        DataSource dataSource = openDataSource(druidDatasourceType);
         Assertions.assertNotNull(dataSource);
     }
 
     @Test
     @Order(6)
     public void testHikariDataSourceProvider() {
-        DataSource dataSource = EnhancedServiceLoader.load(DataSourceProvider.class, hikariDatasourceType)
-                .provide();
+        DataSource dataSource = openDataSource(hikariDatasourceType);
         Assertions.assertNotNull(dataSource);
     }
 
@@ -135,8 +176,7 @@ public class AbstractDataSourceProviderTest extends BaseSpringBootTest {
 
         try {
             // Use Hikari data source provider
-            DataSource dataSource = EnhancedServiceLoader.load(DataSourceProvider.class, hikariDatasourceType)
-                    .provide();
+            DataSource dataSource = openDataSource(hikariDatasourceType);
             Assertions.assertNotNull(dataSource);
 
             // Verify it's a HikariDataSource type
@@ -183,8 +223,7 @@ public class AbstractDataSourceProviderTest extends BaseSpringBootTest {
         System.setProperty("store.db.driverClassName", mysqlJdbcDriver);
 
         try {
-            DataSource dataSource = EnhancedServiceLoader.load(DataSourceProvider.class, hikariDatasourceType)
-                    .provide();
+            DataSource dataSource = openDataSource(hikariDatasourceType);
             Assertions.assertNotNull(dataSource);
 
             // Try to get connection to verify driver loading
@@ -204,5 +243,14 @@ public class AbstractDataSourceProviderTest extends BaseSpringBootTest {
                 Assertions.fail("HikariCP should load legacy MySQL driver successfully, but got: " + e.getMessage());
             }
         }
+    }
+
+    @Test
+    @Order(10)
+    void tearDownClosesHikariPool() throws Exception {
+        HikariDataSource pool = (HikariDataSource) openDataSource(hikariDatasourceType);
+        Assertions.assertFalse(pool.isClosed());
+        tearDown();
+        Assertions.assertTrue(pool.isClosed());
     }
 }
