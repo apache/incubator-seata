@@ -73,6 +73,15 @@ public class MySQLEscapeHandlerTest {
 
     private static Stream<Arguments> columnNamesToEscape() {
         return Stream.of(
+                Arguments.of("123", "`123`"),
+                Arguments.of("123abc", "`123abc`"),
+                Arguments.of("1E3", "`1E3`"),
+                Arguments.of("sku.1e3", "`sku`.`1e3`"),
+                Arguments.of("shop.sku.1e3", "shop.sku.`1e3`"),
+                Arguments.of("shop.sku.123abc", "shop.sku.`123abc`"),
+                Arguments.of("sku.`price.1e3`", "sku.`price.1e3`"),
+                Arguments.of("`1e3`", "`1e3`"),
+                Arguments.of("qty1", "qty1"),
                 Arguments.of("current_ quantity", "`current_ quantity`"),
                 Arguments.of("current_\tquantity", "`current_\tquantity`"),
                 Arguments.of("current_\nquantity", "`current_\nquantity`"),
