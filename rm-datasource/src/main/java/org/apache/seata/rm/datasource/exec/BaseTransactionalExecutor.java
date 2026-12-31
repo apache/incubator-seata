@@ -37,6 +37,7 @@ import org.apache.seata.sqlparser.ParametersHolder;
 import org.apache.seata.sqlparser.SQLInsertRecognizer;
 import org.apache.seata.sqlparser.SQLRecognizer;
 import org.apache.seata.sqlparser.SQLType;
+import org.apache.seata.sqlparser.SQLUpdateRecognizer;
 import org.apache.seata.sqlparser.WhereRecognizer;
 import org.apache.seata.sqlparser.struct.TableMeta;
 import org.apache.seata.sqlparser.util.ColumnUtils;
@@ -46,6 +47,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -566,6 +568,49 @@ public abstract class BaseTransactionalExecutor<T, S extends Statement> implemen
         } finally {
             IOUtil.close(rs, ps);
         }
+    }
+
+    /**
+     * Use physical names only when every recognizer explicitly provides them. Single-table
+     * projections do not need a qualifier; quote each physical name before constructing SQL.
+     */
+    protected List<String> getUpdateImageColumns(TableMeta tableMeta, List<SQLRecognizer> recognizers) {
+        Set<String> names = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+        for (SQLRecognizer recognizer : recognizers) {
+            List<String> physical = ((SQLUpdateRecognizer) recognizer).getUpdateColumnNamesForImage();
+            if (physical == null) {
+                if (recognizers.size() == 1) {
+                    return getNeedColumns(
+                            tableMeta.getTableName(),
+                            sqlRecognizer.getTableAlias(),
+                            ((SQLUpdateRecognizer) recognizer).getUpdateColumnsUnEscape());
+                }
+                Set<String> legacy = new HashSet<>();
+                for (SQLRecognizer item : recognizers) {
+                    legacy.addAll(((SQLUpdateRecognizer) item).getUpdateColumnsUnEscape());
+                }
+                return getNeedColumns(tableMeta.getTableName(), sqlRecognizer.getTableAlias(), new ArrayList<>(legacy));
+            }
+            names.addAll(physical);
+        }
+        if (ONLY_CARE_UPDATE_COLUMNS && !names.isEmpty()) {
+            names.addAll(tableMeta.getPrimaryKeyOnlyName());
+            names.addAll(tableMeta.getOnUpdateColumnsOnlyName());
+        } else {
+            names.addAll(tableMeta.getAllColumns().keySet());
+        }
+        return names.stream()
+                .map(name -> ColumnUtils.escapePhysicalColumnName(name, getDbType()))
+                .collect(Collectors.toList());
+    }
+
+    protected List<String> getUpdateImagePkColumns(TableMeta tableMeta) {
+        if (!ColumnUtils.isMySQLFamily(getDbType())) {
+            return tableMeta.getPrimaryKeyOnlyName();
+        }
+        return tableMeta.getPrimaryKeyOnlyName().stream()
+                .map(name -> ColumnUtils.escapePhysicalColumnName(name, getDbType()))
+                .collect(Collectors.toList());
     }
 
     protected List<String> getNeedColumns(String table, String tableAlias, List<String> unescapeColumns) {

@@ -34,6 +34,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.StringJoiner;
 
@@ -89,8 +90,7 @@ public class UpdateExecutor<T, S extends Statement> extends AbstractDMLBaseExecu
         }
         suffix.append(" FOR UPDATE");
         StringJoiner selectSQLJoin = new StringJoiner(", ", prefix.toString(), suffix.toString());
-        List<String> needUpdateColumns = getNeedColumns(
-                tableMeta.getTableName(), sqlRecognizer.getTableAlias(), recognizer.getUpdateColumnsUnEscape());
+        List<String> needUpdateColumns = getUpdateImageColumns(tableMeta, Collections.singletonList(sqlRecognizer));
         needUpdateColumns.forEach(selectSQLJoin::add);
         return selectSQLJoin.toString();
     }
@@ -116,14 +116,12 @@ public class UpdateExecutor<T, S extends Statement> extends AbstractDMLBaseExecu
 
     private String buildAfterImageSQL(TableMeta tableMeta, TableRecords beforeImage) throws SQLException {
         StringJoiner selectSQLJoiner = new StringJoiner(", ", "SELECT ", " FROM " + getFromTableInSQL() + " WHERE ");
-        SQLUpdateRecognizer recognizer = (SQLUpdateRecognizer) sqlRecognizer;
-        List<String> needUpdateColumns = getNeedColumns(
-                tableMeta.getTableName(), sqlRecognizer.getTableAlias(), recognizer.getUpdateColumnsUnEscape());
+        List<String> needUpdateColumns = getUpdateImageColumns(tableMeta, Collections.singletonList(sqlRecognizer));
         needUpdateColumns.forEach(selectSQLJoiner::add);
         return SqlGenerateUtils.buildSQLByPKs(
                 selectSQLJoiner.toString(),
                 "",
-                tableMeta.getPrimaryKeyOnlyName(),
+                getUpdateImagePkColumns(tableMeta),
                 beforeImage.pkRows().size(),
                 getDbType());
     }

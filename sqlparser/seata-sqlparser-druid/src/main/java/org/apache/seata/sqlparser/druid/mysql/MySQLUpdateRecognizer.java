@@ -78,10 +78,10 @@ public class MySQLUpdateRecognizer extends BaseMySQLRecognizer implements SQLUpd
 
     @Override
     public List<String> getUpdateColumns() {
-        return getUpdateColumns(false);
+        return getAstUpdateColumns();
     }
 
-    private List<String> getUpdateColumns(boolean unqualifyFullPath) {
+    private List<String> getAstUpdateColumns() {
         List<SQLUpdateSetItem> updateSetItems = ast.getItems();
         List<String> list = new ArrayList<>(updateSetItems.size());
         for (SQLUpdateSetItem updateSetItem : updateSetItems) {
@@ -96,13 +96,7 @@ public class MySQLUpdateRecognizer extends BaseMySQLRecognizer implements SQLUpd
                     // This is table Field Full path, like update xxx_database.xxx_tbl set
                     // xxx_database.xxx_tbl.xxx_field...
                 } else if (((SQLPropertyExpr) expr).getOwnerName().split("\\.").length > 1) {
-                    if (unqualifyFullPath && ast.getTableSource() instanceof SQLExprTableSource) {
-                        // The snapshot selects from this one table. Use the AST's leaf identifier instead of
-                        // stripping quotes from a three-part string and losing the component boundaries.
-                        list.add(((SQLPropertyExpr) expr).getName());
-                    } else {
-                        list.add(((SQLPropertyExpr) expr).getOwnerName() + "." + ((SQLPropertyExpr) expr).getName());
-                    }
+                    list.add(((SQLPropertyExpr) expr).getOwnerName() + "." + ((SQLPropertyExpr) expr).getName());
                 }
             } else {
                 wrapSQLParsingException(expr);
@@ -130,8 +124,53 @@ public class MySQLUpdateRecognizer extends BaseMySQLRecognizer implements SQLUpd
 
     @Override
     public List<String> getUpdateColumnsUnEscape() {
-        List<String> updateColumns = getUpdateColumns(true);
+        List<String> updateColumns = getUpdateColumns();
         return ColumnUtils.delEscape(updateColumns, getDbType());
+    }
+
+    @Override
+    public List<String> getUpdateColumnNamesForImage() {
+        if (!(ast.getTableSource() instanceof SQLExprTableSource)) {
+            return null;
+        }
+        // Keep the legacy public methods and their extension hooks intact. A recognizer which
+        // supplies different columns through those hooks must retain its existing image path.
+        List<String> astColumns = getAstUpdateColumns();
+        if (!astColumns.equals(getUpdateColumns())
+                || !ColumnUtils.delEscape(astColumns, getDbType()).equals(getUpdateColumnsUnEscape())) {
+            return null;
+        }
+        List<String> names = new ArrayList<>(ast.getItems().size());
+        boolean ambiguousAnsiQuote = false;
+        for (SQLUpdateSetItem item : ast.getItems()) {
+            SQLExpr column = item.getColumn();
+            String name;
+            if (column instanceof SQLIdentifierExpr) {
+                name = ((SQLIdentifierExpr) column).getName();
+            } else if (column instanceof SQLPropertyExpr) {
+                name = ((SQLPropertyExpr) column).getName();
+            } else {
+                wrapSQLParsingException(column);
+                return null;
+            }
+            // This is one AST identifier, not a qualified SQL expression.
+            if (name.length() >= 2 && name.charAt(0) == '`' && name.charAt(name.length() - 1) == '`') {
+                name = name.substring(1, name.length() - 1).replace("``", "`");
+            } else if (name.length() >= 2 && name.charAt(0) == '"' && name.charAt(name.length() - 1) == '"') {
+                // ANSI_QUOTES: Druid normalizes doubled double quotes and interprets backslash
+                // escapes. Without the original token boundaries, do not reinterpret such input.
+                ambiguousAnsiQuote |= getOriginalSQL().indexOf('\\') >= 0;
+                name = name.substring(1, name.length() - 1).replace("\\\"", "\"");
+            }
+            names.add(name);
+        }
+        if (ambiguousAnsiQuote) {
+            if (names.stream().anyMatch(name -> name.indexOf('.') >= 0 || name.indexOf('`') >= 0)) {
+                throw new NotSupportYetException("Cannot safely resolve mixed quoted UPDATE columns");
+            }
+            return null;
+        }
+        return names;
     }
 
     @Override

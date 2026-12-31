@@ -31,6 +31,7 @@ import org.apache.seata.rm.datasource.sql.struct.KeyType;
 import org.apache.seata.rm.datasource.sql.struct.Row;
 import org.apache.seata.rm.datasource.sql.struct.TableRecords;
 import org.apache.seata.rm.datasource.util.JdbcUtils;
+import org.apache.seata.sqlparser.SQLType;
 import org.apache.seata.sqlparser.struct.TableMeta;
 import org.apache.seata.sqlparser.util.ColumnUtils;
 import org.slf4j.Logger;
@@ -305,11 +306,20 @@ public abstract class AbstractUndoExecutor {
         // build check sql
         String firstKey = pkRowValues.keySet().stream().findFirst().get();
         int pkRowSize = pkRowValues.get(firstKey).size();
+        String dbType = connectionProxy.getDbType();
+        boolean update = SQLType.UPDATE == sqlUndoLog.getSqlType() && ColumnUtils.isMySQLFamily(dbType);
+        List<String> predicateColumns = update
+                ? pkNameList.stream()
+                        .map(name -> ColumnUtils.escapePhysicalColumnName(name, dbType))
+                        .collect(Collectors.toList())
+                : pkNameList;
         List<SqlGenerateUtils.WhereSql> sqlConditions =
-                SqlGenerateUtils.buildWhereConditionListByPKs(pkNameList, pkRowSize, connectionProxy.getDbType());
+                SqlGenerateUtils.buildWhereConditionListByPKs(predicateColumns, pkRowSize, dbType);
 
         String selectColumns = undoRecords.getRows().get(0).getFields().stream()
-                .map(field -> ColumnUtils.addEscape(field.getName(), connectionProxy.getDbType()))
+                .map(field -> update
+                        ? ColumnUtils.escapeUndoColumnName(field.getName(), dbType, tableMeta)
+                        : ColumnUtils.addEscape(field.getName(), dbType))
                 .collect(Collectors.joining(", "));
 
         TableRecords currentRecords = new TableRecords(tableMeta);
@@ -370,11 +380,16 @@ public abstract class AbstractUndoExecutor {
         List<Field> pkFields = new ArrayList<>();
         // To ensure the order of the pk, the order should based on getPrimaryKeyOnlyName.
         List<String> pkColumnNameListByOrder = image.getTableMeta().getPrimaryKeyOnlyName();
-        List<String> pkColumnNameListNoOrder = row.primaryKeys().stream()
-                .map(e -> ColumnUtils.delEscape(e.getName(), dbType))
+        List<String> physicalPkNames =
+                row.primaryKeys().stream().map(Field::getName).collect(Collectors.toList());
+        List<String> pkColumnNameListNoOrder = physicalPkNames.stream()
+                .map(name -> ColumnUtils.delEscape(name, dbType))
                 .collect(Collectors.toList());
         pkColumnNameListByOrder.forEach(pkName -> {
-            int pkIndex = pkColumnNameListNoOrder.indexOf(pkName);
+            int pkIndex = ColumnUtils.isMySQLFamily(dbType) ? physicalPkNames.indexOf(pkName) : -1;
+            if (pkIndex == -1) {
+                pkIndex = pkColumnNameListNoOrder.indexOf(pkName);
+            }
             if (pkIndex != -1) {
                 // add PK to the last of the list.
                 pkFields.add(row.primaryKeys().get(pkIndex));

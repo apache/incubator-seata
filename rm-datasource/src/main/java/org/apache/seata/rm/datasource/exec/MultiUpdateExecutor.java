@@ -31,9 +31,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Set;
 import java.util.StringJoiner;
 
 /**
@@ -67,7 +65,6 @@ public class MultiUpdateExecutor<T, S extends Statement> extends AbstractDMLBase
         final TableMeta tmeta = getTableMeta(sqlRecognizers.get(0).getTableName());
 
         final ArrayList<List<Object>> paramAppenderList = new ArrayList<>();
-        Set<String> updateColumnsSet = new HashSet<>();
         StringBuilder whereCondition = new StringBuilder();
         boolean noWhereCondition = false;
         for (SQLRecognizer recognizer : sqlRecognizers) {
@@ -81,8 +78,6 @@ public class MultiUpdateExecutor<T, S extends Statement> extends AbstractDMLBase
                 throw new NotSupportYetException("Multi update SQL with orderBy condition is not support yet !");
             }
 
-            List<String> updateColumns = sqlUpdateRecognizer.getUpdateColumnsUnEscape();
-            updateColumnsSet.addAll(updateColumns);
             if (noWhereCondition) {
                 continue;
             }
@@ -104,8 +99,7 @@ public class MultiUpdateExecutor<T, S extends Statement> extends AbstractDMLBase
         }
         final StringJoiner selectSQLAppender =
                 new StringJoiner(", ", prefix, buildSuffixSql(whereCondition.toString()));
-        List<String> needColumns =
-                getNeedColumns(tmeta.getTableName(), sqlRecognizer.getTableAlias(), new ArrayList<>(updateColumnsSet));
+        List<String> needColumns = getUpdateImageColumns(tmeta, sqlRecognizers);
         needColumns.forEach(selectSQLAppender::add);
         return buildTableRecords(tmeta, selectSQLAppender.toString(), paramAppenderList);
     }
@@ -135,21 +129,15 @@ public class MultiUpdateExecutor<T, S extends Statement> extends AbstractDMLBase
 
     private String buildAfterImageSQL(TableMeta tableMeta, TableRecords beforeImage) throws SQLException {
 
-        Set<String> updateColumnsSet = new HashSet<>();
-        for (SQLRecognizer recognizer : sqlRecognizers) {
-            sqlRecognizer = recognizer;
-            SQLUpdateRecognizer sqlUpdateRecognizer = (SQLUpdateRecognizer) sqlRecognizer;
-            updateColumnsSet.addAll(sqlUpdateRecognizer.getUpdateColumnsUnEscape());
-        }
+        sqlRecognizer = sqlRecognizers.get(sqlRecognizers.size() - 1);
         StringJoiner selectSQLJoiner = new StringJoiner(", ", "SELECT ", " FROM " + getFromTableInSQL() + " WHERE ");
         // Use the same escaped projection (including automatic update columns) as the before image.
-        List<String> needColumns = getNeedColumns(
-                tableMeta.getTableName(), sqlRecognizer.getTableAlias(), new ArrayList<>(updateColumnsSet));
+        List<String> needColumns = getUpdateImageColumns(tableMeta, sqlRecognizers);
         needColumns.forEach(selectSQLJoiner::add);
         return SqlGenerateUtils.buildSQLByPKs(
                 selectSQLJoiner.toString(),
                 "",
-                tableMeta.getPrimaryKeyOnlyName(),
+                getUpdateImagePkColumns(tableMeta),
                 beforeImage.pkRows().size(),
                 getDbType());
     }

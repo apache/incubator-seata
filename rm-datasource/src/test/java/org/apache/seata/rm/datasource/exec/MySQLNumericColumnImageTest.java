@@ -49,6 +49,7 @@ import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doReturn;
@@ -114,6 +115,44 @@ class MySQLNumericColumnImageTest {
         TableRecords after = executor.afterImage(before);
         assertEquals(values(43, 85), imageValues(after));
         assertEquals(values(11, 21), imageValues(after, "DESC"));
+        connection.commit();
+        new MySQLUndoUpdateExecutor(executor.buildUndoItem(before, after)).executeOn(connectionProxy);
+        connection.commit();
+        assertRows(42, 84, 126);
+    }
+
+    @Test
+    void testMultiUpdateChecksAutomaticColumnForDirtyData() throws SQLException {
+        // H2 does not need to implement MySQL's ON UPDATE timestamp mechanism here: the
+        // fixture explicitly changes the metadata-marked column as the database would.
+        tableMeta.getColumnMeta("DESC").setOnUpdate(true);
+        String first = "UPDATE shop.sku SET `1E3` = 43 WHERE id = 1";
+        String second = "UPDATE shop.sku SET `1E3` = 85 WHERE id = 2";
+        MultiUpdateExecutor<Integer, Statement> executor = spy(new MultiUpdateExecutor<>(
+                statementProxy, null, SQLVisitorFactory.get(first + ";" + second, JdbcConstants.MYSQL)));
+        doReturn(tableMeta).when(executor).getTableMeta(anyString());
+        TableRecords before = executor.beforeImage();
+        assertEquals(values(10, 20), imageValues(before, "DESC"));
+        statement.executeUpdate(first);
+        statement.executeUpdate(second);
+        statement.executeUpdate("UPDATE shop.sku SET `desc` = `desc` + 1 WHERE id IN (1, 2)");
+        TableRecords after = executor.afterImage(before);
+        assertEquals(values(11, 21), imageValues(after, "DESC"));
+        connection.commit();
+        statement.executeUpdate("UPDATE shop.sku SET `desc` = 99 WHERE id = 1");
+        connection.commit();
+        SQLException dirty = assertThrows(
+                SQLException.class,
+                () -> new MySQLUndoUpdateExecutor(executor.buildUndoItem(before, after)).executeOn(connectionProxy));
+        assertEquals("SQLUndoDirtyException", dirty.getClass().getSimpleName());
+        assertEquals("Has dirty records when undo.", dirty.getMessage());
+        connection.rollback();
+        try (ResultSet rows = statement.executeQuery("SELECT `1E3`, `desc` FROM shop.sku WHERE id = 1")) {
+            assertTrue(rows.next());
+            assertEquals(43, rows.getInt(1));
+            assertEquals(99, rows.getInt(2));
+        }
+        statement.executeUpdate("UPDATE shop.sku SET `desc` = 11 WHERE id = 1");
         connection.commit();
         new MySQLUndoUpdateExecutor(executor.buildUndoItem(before, after)).executeOn(connectionProxy);
         connection.commit();

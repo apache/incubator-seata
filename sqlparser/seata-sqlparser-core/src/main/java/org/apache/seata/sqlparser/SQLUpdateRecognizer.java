@@ -54,4 +54,13 @@ public interface SQLUpdateRecognizer extends WhereRecognizer {
      * @return (`a`, `b`, `c`)  ->  (a, b, c)
      */
     List<String> getUpdateColumnsUnEscape();
+
+    /**
+     * Physical column names for a single-table UPDATE image, without qualifiers or SQL quoting.
+     * A literal dot or quote is part of the name. Return null to retain the legacy projection path.
+     * @return physical column names, or null when not supported
+     */
+    default List<String> getUpdateColumnNamesForImage() {
+        return null;
+    }
 }

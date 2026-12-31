@@ -1,0 +1,288 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.seata.rm.datasource.exec;
+
+import com.alibaba.druid.sql.SQLUtils;
+import com.alibaba.druid.sql.ast.SQLStatement;
+import org.apache.seata.common.exception.NotSupportYetException;
+import org.apache.seata.core.context.RootContext;
+import org.apache.seata.core.model.BranchType;
+import org.apache.seata.rm.datasource.ConnectionProxy;
+import org.apache.seata.rm.datasource.DataSourceProxy;
+import org.apache.seata.rm.datasource.sql.struct.TableMetaCacheFactory;
+import org.apache.seata.rm.datasource.sql.struct.TableRecords;
+import org.apache.seata.rm.datasource.undo.BranchUndoLog;
+import org.apache.seata.rm.datasource.undo.SQLUndoLog;
+import org.apache.seata.rm.datasource.undo.UndoExecutorFactory;
+import org.apache.seata.rm.datasource.undo.UndoLogParser;
+import org.apache.seata.rm.datasource.undo.UndoLogParserFactory;
+import org.apache.seata.sqlparser.druid.mariadb.MariadbUpdateRecognizer;
+import org.apache.seata.sqlparser.druid.mysql.MySQLUpdateRecognizer;
+import org.apache.seata.sqlparser.druid.polardbx.PolarDBXUpdateRecognizer;
+import org.apache.seata.sqlparser.struct.ColumnMeta;
+import org.apache.seata.sqlparser.struct.IndexMeta;
+import org.apache.seata.sqlparser.struct.IndexType;
+import org.apache.seata.sqlparser.struct.TableMeta;
+import org.apache.seata.sqlparser.struct.TableMetaCache;
+import org.apache.seata.sqlparser.util.ColumnUtils;
+import org.apache.seata.sqlparser.util.JdbcConstants;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.mockito.MockedStatic;
+
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.Statement;
+import java.sql.Types;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+import java.util.Locale;
+import java.util.UUID;
+
+import static org.junit.jupiter.api.Assertions.assertAll;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.when;
+
+/**
+ * Regression test for apache/incubator-seata#8475. Run in rm-datasource with the default Druid parser
+ * and client.undo.onlyCareUpdateColumns=true. A literal dot belongs to the quoted column name.
+ * H2 executes the SQL. The data source and metadata lookup are local fixtures. No TC is contacted.
+ */
+class MySQLQualifiedIdentifierRollbackTest {
+    private static final String XID = "127.0.0.1:8091:8475";
+
+    @Test
+    void physicalImageNamesDoNotChangeTheLegacyRecognizerContract() {
+        String sql = "UPDATE shop.sku SET shop.sku.price = 1, `shop`.`sku`.`sku.price` = 2, "
+                + "shop.sku.`a``b` = 3, shop.sku.intersect = 4";
+        SQLStatement ast = SQLUtils.parseStatements(sql, JdbcConstants.MYSQL).get(0);
+        for (MySQLUpdateRecognizer recognizer : Arrays.asList(
+                new MySQLUpdateRecognizer(sql, ast),
+                new MariadbUpdateRecognizer(sql, ast),
+                new PolarDBXUpdateRecognizer(sql, ast))) {
+            assertEquals("shop.sku.price", recognizer.getUpdateColumnsUnEscape().get(0));
+            assertEquals(
+                    Arrays.asList("price", "sku.price", "a`b", "intersect"), recognizer.getUpdateColumnNamesForImage());
+        }
+        assertEquals("`a``b`", ColumnUtils.escapePhysicalColumnName("a`b", JdbcConstants.MYSQL));
+        assertEquals("`sku.price`", ColumnUtils.escapePhysicalColumnName("sku.price", JdbcConstants.MYSQL));
+        TableMeta legacyMeta = metadata("id", "desc");
+        assertEquals("`desc`", ColumnUtils.escapeUndoColumnName("`desc`", JdbcConstants.MYSQL, legacyMeta));
+        legacyMeta.getAllColumns().put("`desc`", new ColumnMeta());
+        assertEquals("```desc```", ColumnUtils.escapeUndoColumnName("`desc`", JdbcConstants.MYSQL, legacyMeta));
+        String extensionSql = "UPDATE shop.sku SET shop.sku.price = 1";
+        SQLStatement extensionAst =
+                SQLUtils.parseStatements(extensionSql, JdbcConstants.MYSQL).get(0);
+        MySQLUpdateRecognizer extension = new MySQLUpdateRecognizer(extensionSql, extensionAst) {
+            @Override
+            public List<String> getUpdateColumns() {
+                return Collections.singletonList("extension_price");
+            }
+        };
+        assertEquals(Collections.singletonList("extension_price"), extension.getUpdateColumnsUnEscape());
+        assertNull(extension.getUpdateColumnNamesForImage());
+        MySQLUpdateRecognizer unescapeExtension = new MySQLUpdateRecognizer(extensionSql, extensionAst) {
+            @Override
+            public List<String> getUpdateColumnsUnEscape() {
+                return Collections.singletonList("extension_unescaped");
+            }
+        };
+        assertNull(unescapeExtension.getUpdateColumnNamesForImage());
+        String joinSql = "UPDATE t1 JOIN t2 ON t1.id = t2.id SET t1.price = 1";
+        MySQLUpdateRecognizer join = new MySQLUpdateRecognizer(
+                joinSql, SQLUtils.parseStatements(joinSql, JdbcConstants.MYSQL).get(0));
+        assertEquals(Collections.singletonList("t1.price"), join.getUpdateColumnsUnEscape());
+        assertNull(join.getUpdateColumnNamesForImage());
+    }
+
+    @Test
+    void ambiguousAnsiQuotesRetainTheLegacyPathOrFailBeforeDml() {
+        String sql = "UPDATE shop.sku SET \"price\" = 'a\\b'";
+        MySQLUpdateRecognizer legacy = new MySQLUpdateRecognizer(
+                sql, SQLUtils.parseStatements(sql, JdbcConstants.MYSQL).get(0));
+        assertNull(legacy.getUpdateColumnNamesForImage());
+        String mixed = "UPDATE shop.sku SET \"price\" = 'a\\b', `sku.price` = 1";
+        MySQLUpdateRecognizer recognizer = new MySQLUpdateRecognizer(
+                mixed, SQLUtils.parseStatements(mixed, JdbcConstants.MYSQL).get(0));
+        assertThrows(NotSupportYetException.class, recognizer::getUpdateColumnNamesForImage);
+    }
+
+    @ParameterizedTest(name = "{0} via {1}")
+    @CsvSource({
+        "1E3, statement",
+        "1E3, prepared",
+        "1E3, multi",
+        "sku.price, statement",
+        "sku.price, prepared",
+        "sku.price, multi",
+        "intersect, statement",
+        "intersect, prepared",
+        "intersect, multi",
+        "sku.price, unqualified",
+        "sku.price, alias",
+        "sku.price, dottedPk",
+        "sku.price, ansi"
+    })
+    void undoMustRestoreTheQuotedLeaf(String leaf, String mode) throws Exception {
+        String pk = "dottedPk".equals(mode) ? "id.part" : "id";
+        String url = "jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL";
+        try (Connection raw = DriverManager.getConnection(url, "sa", "");
+                Statement sql = raw.createStatement();
+                MockedStatic<TableMetaCacheFactory> factory = mockStatic(TableMetaCacheFactory.class)) {
+            sql.execute("CREATE SCHEMA shop");
+            sql.execute("CREATE TABLE shop.sku (`" + pk + "` INT PRIMARY KEY, price INT, `" + leaf + "` INT)");
+            sql.executeUpdate("INSERT INTO shop.sku VALUES (1, 10, 42), (2, 20, 84), (3, 30, 126)");
+            raw.setAutoCommit(false);
+
+            TableMeta meta = metadata(pk, leaf);
+            DataSourceProxy ds = mock(DataSourceProxy.class);
+            when(ds.getDbType()).thenReturn(JdbcConstants.MYSQL);
+            when(ds.getResourceId()).thenReturn("shop");
+            TableMetaCache cache = mock(TableMetaCache.class);
+            factory.when(() -> TableMetaCacheFactory.getTableMetaCache(JdbcConstants.MYSQL))
+                    .thenReturn(cache);
+            when(cache.getTableMeta(eq(raw), anyString(), eq("shop"))).thenReturn(meta);
+            ConnectionProxy proxy = new ConnectionProxy(ds, raw);
+
+            update(proxy, pk, leaf, mode);
+            List<SQLUndoLog> logs = proxy.getContext().getUndoItems();
+            assertEquals(1, logs.size());
+            BranchUndoLog branch = new BranchUndoLog();
+            branch.setXid(XID);
+            branch.setBranchId(1L);
+            branch.setSqlUndoLogs(logs);
+            UndoLogParser parser = UndoLogParserFactory.getInstance();
+            byte[] bytes = parser.encode(branch);
+            raw.commit();
+            assertRows(sql, pk, leaf, 43, "multi".equals(mode) ? 85 : 84);
+
+            SQLUndoLog log = parser.decode(bytes).getSqlUndoLogs().get(0);
+            log.setTableMeta(meta);
+            String onlyCare = System.getProperty("client.undo.onlyCareUpdateColumns");
+            if (onlyCare != null) {
+                boolean includeUnchanged = !Boolean.parseBoolean(onlyCare);
+                assertEquals(
+                        includeUnchanged,
+                        log.getBeforeImage().getRows().get(0).getFields().stream()
+                                .anyMatch(field -> "PRICE".equalsIgnoreCase(field.getName())));
+                assertEquals(
+                        includeUnchanged,
+                        log.getAfterImage().getRows().get(0).getFields().stream()
+                                .anyMatch(field -> "PRICE".equalsIgnoreCase(field.getName())));
+            }
+            UndoExecutorFactory.getUndoExecutor(JdbcConstants.MYSQL, log).executeOn(proxy);
+            raw.commit();
+            assertAll(
+                    () -> assertRows(sql, pk, leaf, 42, 84),
+                    () -> assertImage(log.getBeforeImage(), pk, leaf, 42),
+                    () -> assertImage(log.getAfterImage(), pk, leaf, 43));
+        }
+    }
+
+    private void update(ConnectionProxy proxy, String pk, String leaf, String mode) throws Exception {
+        String prefix = "UPDATE shop.sku SET `shop`.`sku`.`" + leaf + "` = ";
+        if ("unqualified".equals(mode)) {
+            prefix = "UPDATE shop.sku SET `" + leaf + "` = ";
+        } else if ("alias".equals(mode)) {
+            prefix = "UPDATE shop.sku s SET s.`" + leaf + "` = ";
+        } else if ("ansi".equals(mode)) {
+            prefix = "UPDATE shop.sku SET \"" + leaf.toUpperCase(Locale.ROOT) + "\" = ";
+        }
+        String oldXid = RootContext.unbind();
+        BranchType oldType = RootContext.unbindBranchType();
+        try {
+            RootContext.bind(XID);
+            RootContext.bindBranchType(BranchType.AT);
+            if ("prepared".equals(mode)) {
+                try (PreparedStatement statement = proxy.prepareStatement(prefix + "? WHERE `" + pk + "` = ?")) {
+                    statement.setInt(1, 43);
+                    statement.setInt(2, 1);
+                    statement.executeUpdate();
+                }
+            } else {
+                try (Statement statement = proxy.createStatement()) {
+                    String second = "multi".equals(mode) ? ";" + prefix + "85 WHERE `" + pk + "` = 2" : "";
+                    statement.executeUpdate(prefix + "43 WHERE `" + pk + "` = 1" + second);
+                }
+            }
+        } finally {
+            RootContext.unbindBranchType();
+            RootContext.unbind();
+            if (oldXid != null) {
+                RootContext.bind(oldXid);
+            }
+            if (oldType != null) {
+                RootContext.bindBranchType(oldType);
+            }
+        }
+    }
+
+    private TableMeta metadata(String pk, String leaf) {
+        TableMeta meta = new TableMeta();
+        meta.setTableName("sku");
+        meta.setOriginalTableName("shop.sku");
+        for (String name : Arrays.asList(pk.toUpperCase(Locale.ROOT), "PRICE", leaf.toUpperCase(Locale.ROOT))) {
+            ColumnMeta column = new ColumnMeta();
+            column.setColumnName(name);
+            column.setDataType(Types.INTEGER);
+            meta.getAllColumns().put(name, column);
+        }
+        IndexMeta primary = new IndexMeta();
+        primary.setIndextype(IndexType.PRIMARY);
+        primary.setValues(Collections.singletonList(meta.getColumnMeta(pk.toUpperCase(Locale.ROOT))));
+        meta.getAllIndexes().put("PRIMARY", primary);
+        return meta;
+    }
+
+    private void assertRows(Statement sql, String pk, String leaf, int first, int second) throws Exception {
+        try (ResultSet rs =
+                sql.executeQuery("SELECT `" + pk + "`, price, `" + leaf + "` FROM shop.sku ORDER BY `" + pk + "`")) {
+            int id = 0;
+            for (int expected : new int[] {first, second, 126}) {
+                assertTrue(rs.next());
+                assertEquals(++id, rs.getInt(1));
+                assertEquals(id * 10, rs.getInt(2), "price must remain unchanged");
+                assertEquals(expected, rs.getInt(3), "literal column " + leaf + " at id " + id);
+            }
+            assertFalse(rs.next());
+        }
+    }
+
+    private void assertImage(TableRecords records, String pk, String leaf, int expected) {
+        assertTrue(
+                records.getRows().stream()
+                        .anyMatch(row -> row.getFields().stream()
+                                        .anyMatch(f -> pk.equalsIgnoreCase(f.getName())
+                                                && Integer.valueOf(1).equals(f.getValue()))
+                                && row.getFields().stream()
+                                        .anyMatch(f -> leaf.equalsIgnoreCase(f.getName())
+                                                && Integer.valueOf(expected).equals(f.getValue()))),
+                "Image must contain the literal column " + leaf + "=" + expected + " for id 1");
+    }
+}

@@ -32,6 +32,48 @@ import java.util.List;
 public final class ColumnUtils {
 
     /**
+     * Render a physical column name, not a qualified SQL expression. In the MySQL family,
+     * quote the complete name even if it is not in the static keyword list.
+     * @param columnName physical column name
+     * @param dbType database type
+     * @return SQL column identifier
+     */
+    public static String escapePhysicalColumnName(String columnName, String dbType) {
+        if (isMySQLFamily(dbType)) {
+            return "`" + columnName.replace("`", "``") + "`";
+        }
+        return addEscape(columnName, dbType);
+    }
+
+    /**
+     * Undo fields normally contain physical names from JDBC metadata. Older/custom callers may
+     * supply already quoted names; use metadata to disambiguate a literal quote from SQL quoting.
+     */
+    public static String escapeUndoColumnName(String name, String dbType, TableMeta tableMeta) {
+        if (!isMySQLFamily(dbType)
+                || tableMeta == null
+                || tableMeta.getAllColumns().isEmpty()) {
+            return addEscape(name, dbType);
+        }
+        if (name.length() >= 2
+                && name.charAt(0) == '`'
+                && name.charAt(name.length() - 1) == '`'
+                && tableMeta.getAllColumns().keySet().stream().noneMatch(name::equalsIgnoreCase)) {
+            String unquoted = name.substring(1, name.length() - 1).replace("``", "`");
+            if (tableMeta.getAllColumns().keySet().stream().anyMatch(unquoted::equalsIgnoreCase)) {
+                return escapePhysicalColumnName(unquoted, dbType);
+            }
+        }
+        return escapePhysicalColumnName(name, dbType);
+    }
+
+    public static boolean isMySQLFamily(String dbType) {
+        return JdbcConstants.MYSQL.equals(dbType)
+                || JdbcConstants.MARIADB.equals(dbType)
+                || JdbcConstants.POLARDBX.equals(dbType);
+    }
+
+    /**
      * del escape by db type
      *
      * @param cols   the cols

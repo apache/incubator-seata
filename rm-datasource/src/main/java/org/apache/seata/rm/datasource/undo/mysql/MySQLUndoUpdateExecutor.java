@@ -60,13 +60,15 @@ public class MySQLUndoUpdateExecutor extends AbstractUndoExecutor {
         // see BaseTransactionalExecutor#buildTableRecords
         String updateColumns = nonPkFields.stream()
                 .map(field -> {
-                    String addEscape = ColumnUtils.addEscape(field.getName(), JdbcConstants.MYSQL);
+                    String addEscape = ColumnUtils.escapeUndoColumnName(
+                            field.getName(), JdbcConstants.MYSQL, beforeImage.getTableMeta());
                     return addEscape + " = " + MySQLJsonHelper.convertIfJson(field, beforeImage.getTableMeta());
                 })
                 .collect(Collectors.joining(", "));
 
         List<String> pkNameList = getOrderedPkList(beforeImage, row, JdbcConstants.MYSQL).stream()
-                .map(e -> e.getName())
+                .map(e ->
+                        ColumnUtils.escapeUndoColumnName(e.getName(), JdbcConstants.MYSQL, beforeImage.getTableMeta()))
                 .collect(Collectors.toList());
         String whereSql = SqlGenerateUtils.buildWhereConditionByPKs(pkNameList, JdbcConstants.MYSQL);
 
