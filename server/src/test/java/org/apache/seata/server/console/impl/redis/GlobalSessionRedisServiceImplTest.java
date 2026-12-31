@@ -61,9 +61,12 @@ class GlobalSessionRedisServiceImplTest extends BaseSpringBootTest {
 
     @AfterEach
     void tearDown() {
-        cleanupRedisSessionData();
         if (jedis != null) {
-            jedis.close();
+            try {
+                cleanupRedisSessionData();
+            } finally {
+                jedis.close();
+            }
         }
     }
 
