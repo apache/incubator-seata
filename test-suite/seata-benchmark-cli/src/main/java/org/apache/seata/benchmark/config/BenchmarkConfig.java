@@ -136,6 +136,17 @@ public class BenchmarkConfig {
         this.sagaShape = sagaShape;
     }
 
+    /** Explicit shapes override the branch count for state machine selection. */
+    public boolean usesOrderSaga() {
+        if ("order".equals(sagaShape)) {
+            return true;
+        }
+        if ("simple".equals(sagaShape)) {
+            return false;
+        }
+        return branches >= 3;
+    }
+
     public String getSagaWorkload() {
         return sagaWorkload;
     }
@@ -263,6 +274,7 @@ public class BenchmarkConfig {
         if (!"inventory".equals(normalized) && !"payment".equals(normalized) && !"order".equals(normalized)) {
             throw new IllegalArgumentException("sagaFailStep must be one of: inventory, payment, order");
         }
+        validateSagaStepTarget("--saga-fail-step", normalized);
         sagaFailStep = normalized;
     }
 
@@ -275,7 +287,21 @@ public class BenchmarkConfig {
         if (!"inventory".equals(normalized) && !"payment".equals(normalized) && !"order".equals(normalized)) {
             throw new IllegalArgumentException("sagaTimeoutStep must be one of: inventory, payment, order");
         }
+        validateSagaStepTarget("--saga-timeout-step", normalized);
         sagaTimeoutStep = normalized;
+    }
+
+    private void validateSagaStepTarget(String option, String step) {
+        if (mode != BranchType.SAGA) {
+            return;
+        }
+        if (branches == 0) {
+            throw new IllegalArgumentException(option + " requires at least one SAGA branch");
+        }
+        if (!usesOrderSaga() && !"order".equals(step)) {
+            throw new IllegalArgumentException(
+                    option + " cannot target " + step + " in the simple SAGA. Use --saga-shape order.");
+        }
     }
 
     private void validateTpsAndThreads() {

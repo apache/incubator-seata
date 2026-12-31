@@ -287,6 +287,11 @@ Options:
       --saga-shape=<sagaShape>         Select SAGA state machine shape: simple or order.
                                        If omitted, the benchmark keeps the existing
                                        branches-based compatibility behavior.
+                                       Step injection needs at least one branch.
+                                       The simple shape (default for 1-2 branches)
+                                       only runs the order step. Choose the order
+                                       shape (default for 3+ branches) to target
+                                       inventory or payment as well.
       --saga-workload=<sagaWorkload>   Select SAGA workload implementation: mock or db.
                                        The default is mock. The db workload uses
                                        Testcontainers MySQL for DB-backed order,
