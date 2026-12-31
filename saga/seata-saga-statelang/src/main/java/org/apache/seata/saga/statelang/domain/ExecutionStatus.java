@@ -45,7 +45,10 @@ public enum ExecutionStatus {
     /**
      * Skipped
      */
-    SK("Skipped");
+    SK("Skipped"),
+
+    /** Suspended on an explicit external event. No business action is running. */
+    WA("Waiting");
 
     private String statusString;
 

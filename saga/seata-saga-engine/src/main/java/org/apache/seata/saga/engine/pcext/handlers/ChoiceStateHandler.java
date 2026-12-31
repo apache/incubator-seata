@@ -23,6 +23,7 @@ import org.apache.seata.saga.engine.StateMachineConfig;
 import org.apache.seata.saga.engine.exception.EngineExecutionException;
 import org.apache.seata.saga.engine.expression.Expression;
 import org.apache.seata.saga.engine.expression.ExpressionResolver;
+import org.apache.seata.saga.engine.pcext.BooleanChoiceState;
 import org.apache.seata.saga.engine.pcext.StateHandler;
 import org.apache.seata.saga.engine.pcext.StateInstruction;
 import org.apache.seata.saga.engine.pcext.utils.EngineUtils;
@@ -30,6 +31,7 @@ import org.apache.seata.saga.engine.utils.ExceptionUtils;
 import org.apache.seata.saga.proctrl.ProcessContext;
 import org.apache.seata.saga.statelang.domain.ChoiceState;
 import org.apache.seata.saga.statelang.domain.DomainConstants;
+import org.apache.seata.saga.statelang.domain.StateInstance;
 import org.apache.seata.saga.statelang.domain.StateMachineInstance;
 import org.apache.seata.saga.statelang.domain.impl.ChoiceStateImpl;
 
@@ -75,11 +77,14 @@ public class ChoiceStateHandler implements StateHandler {
             }
         }
 
-        Expression expression;
+        Object input = context.getVariable(DomainConstants.VAR_NAME_STATEMACHINE_CONTEXT);
+        if (choiceState instanceof BooleanChoiceState) {
+            StateInstance step = (StateInstance) context.getVariable(DomainConstants.VAR_NAME_STATE_INST);
+            input = ((BooleanChoiceState) choiceState).resultOf(step);
+        }
         for (Map.Entry<Object, String> entry : choiceEvaluators.entrySet()) {
-            expression = (Expression) entry.getKey();
-            if (Boolean.TRUE.equals(
-                    expression.getValue(context.getVariable(DomainConstants.VAR_NAME_STATEMACHINE_CONTEXT)))) {
+            Expression expression = (Expression) entry.getKey();
+            if (Boolean.TRUE.equals(expression.getValue(input))) {
                 context.setVariable(DomainConstants.VAR_NAME_CURRENT_CHOICE, entry.getValue());
                 return;
             }

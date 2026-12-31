@@ -37,8 +37,9 @@ public class ExecutionStatusTest {
 
     @Test
     public void testEnumValues() {
-        ExecutionStatus[] values = ExecutionStatus.values();
-        assertEquals(5, values.length, "Should have 5 enum values");
+        assertEquals(
+                org.apache.seata.saga.statelang.domain.ExecutionStatus.values().length,
+                ExecutionStatus.values().length);
     }
 
     @Test
@@ -137,6 +138,8 @@ public class ExecutionStatusTest {
                 org.apache.seata.saga.statelang.domain.ExecutionStatus.values()) {
             ExecutionStatus wrapped = ExecutionStatus.wrap(apache);
             assertNotNull(wrapped);
+            assertEquals(apache.name(), wrapped.name());
+            assertEquals(apache.getStatusString(), wrapped.getStatusString());
             org.apache.seata.saga.statelang.domain.ExecutionStatus unwrapped = wrapped.unwrap();
             assertEquals(apache, unwrapped, "Round trip should preserve value");
         }

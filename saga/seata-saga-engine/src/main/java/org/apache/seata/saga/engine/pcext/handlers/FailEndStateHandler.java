@@ -40,7 +40,16 @@ public class FailEndStateHandler implements StateHandler {
         FailEndState state = (FailEndState) instruction.getState(context);
         Map<String, Object> contextVariables =
                 (Map<String, Object>) context.getVariable(DomainConstants.VAR_NAME_STATEMACHINE_CONTEXT);
-        contextVariables.put(DomainConstants.VAR_NAME_STATEMACHINE_ERROR_CODE, state.getErrorCode());
-        contextVariables.put(DomainConstants.VAR_NAME_STATEMACHINE_ERROR_MSG, state.getMessage());
+        // Both fields are optional. The execution context does not accept null values.
+        setErrorDetail(contextVariables, DomainConstants.VAR_NAME_STATEMACHINE_ERROR_CODE, state.getErrorCode());
+        setErrorDetail(contextVariables, DomainConstants.VAR_NAME_STATEMACHINE_ERROR_MSG, state.getMessage());
+    }
+
+    private static void setErrorDetail(Map<String, Object> variables, String key, String value) {
+        if (value == null) {
+            variables.remove(key);
+        } else {
+            variables.put(key, value);
+        }
     }
 }

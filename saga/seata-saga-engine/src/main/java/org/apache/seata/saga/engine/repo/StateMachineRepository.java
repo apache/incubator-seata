@@ -63,6 +63,14 @@ public interface StateMachineRepository {
     StateMachine registerStateMachine(StateMachine stateMachine);
 
     /**
+     * Register an application-provided definition with a stable ID in this repository only.
+     * The application recreates it on startup, independently of the execution log store.
+     */
+    default void registerLocalStateMachine(StateMachine stateMachine) {
+        throw new UnsupportedOperationException("This repository does not support local state machine definitions");
+    }
+
+    /**
      * Register state machines by resources.
      *
      * @param resourceAsStreamArray the resource as stream array

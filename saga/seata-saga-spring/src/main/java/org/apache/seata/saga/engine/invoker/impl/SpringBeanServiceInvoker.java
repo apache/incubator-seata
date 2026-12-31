@@ -147,10 +147,20 @@ public class SpringBeanServiceInvoker implements ServiceInvoker, ApplicationCont
                     "Method[" + method.getName() + "] must be public", FrameworkErrorCode.MethodNotPublic);
         }
 
+        Method resolved = method;
+        return invokeWithRetry(state, () -> invokeMethod(bean, resolved, args));
+    }
+
+    @FunctionalInterface
+    protected interface Invocation {
+        Object invoke() throws Throwable;
+    }
+
+    protected Object invokeWithRetry(ServiceTaskStateImpl state, Invocation invocation) throws Throwable {
         Map<Retry, AtomicInteger> retryCountMap = new HashMap<>();
         while (true) {
             try {
-                return invokeMethod(bean, method, args);
+                return invocation.invoke();
             } catch (Throwable e) {
                 Retry matchedRetryConfig = matchRetryConfig(state.getRetry(), e);
                 if (matchedRetryConfig == null) {
@@ -179,8 +189,10 @@ public class SpringBeanServiceInvoker implements ServiceInvoker, ApplicationCont
                 }
                 try {
                     Thread.sleep(currentInterval);
-                } catch (InterruptedException e1) {
-                    LOGGER.warn("Retry interval sleep error", e1);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    // Preserve the original action failure for status and compensation routing.
+                    throw e;
                 }
                 retryCount.incrementAndGet();
             }

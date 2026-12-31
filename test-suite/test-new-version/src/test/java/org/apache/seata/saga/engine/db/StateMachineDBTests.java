@@ -29,6 +29,13 @@ import org.apache.seata.core.rpc.netty.RmNettyRemotingClient;
 import org.apache.seata.core.rpc.netty.TmNettyRemotingClient;
 import org.apache.seata.saga.engine.AsyncCallback;
 import org.apache.seata.saga.engine.StateMachineEngine;
+import org.apache.seata.saga.engine.annotation.PaymentResult;
+import org.apache.seata.saga.engine.annotation.SagaFlow;
+import org.apache.seata.saga.engine.builder.Outcome;
+import org.apache.seata.saga.engine.builder.Saga;
+import org.apache.seata.saga.engine.builder.SagaBuilder;
+import org.apache.seata.saga.engine.builder.SagaFactory;
+import org.apache.seata.saga.engine.config.DbStateMachineConfig;
 import org.apache.seata.saga.engine.exception.EngineExecutionException;
 import org.apache.seata.saga.engine.impl.DefaultStateMachineConfig;
 import org.apache.seata.saga.engine.mock.DemoService.Engineer;
@@ -37,11 +44,15 @@ import org.apache.seata.saga.proctrl.ProcessContext;
 import org.apache.seata.saga.rm.StateMachineEngineHolder;
 import org.apache.seata.saga.statelang.domain.DomainConstants;
 import org.apache.seata.saga.statelang.domain.ExecutionStatus;
+import org.apache.seata.saga.statelang.domain.StateInstance;
 import org.apache.seata.saga.statelang.domain.StateMachineInstance;
 import org.apache.seata.server.coordinator.DefaultCoordinator;
+import org.apache.seata.server.session.SessionHolder;
 import org.apache.seata.tm.TransactionManagerHolder;
 import org.apache.seata.tm.api.GlobalTransaction;
 import org.apache.seata.tm.api.GlobalTransactionContext;
+import org.apache.seata.tm.api.transaction.TransactionHookAdapter;
+import org.apache.seata.tm.api.transaction.TransactionHookManager;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
@@ -52,6 +63,7 @@ import org.springframework.context.support.ClassPathXmlApplicationContext;
 
 import java.lang.reflect.Field;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -59,6 +71,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * State machine tests with db log store
@@ -137,6 +150,272 @@ public class StateMachineDBTests extends AbstractServerTest {
             }
         }
         return globalTransaction;
+    }
+
+    @Test
+    public void javaAndJsonDefinitionsShareTheSameCoordinator() throws Exception {
+        List<String> calls = new ArrayList<>();
+        List<GlobalStatus> active = new ArrayList<>();
+        List<String> resources = new ArrayList<>();
+        Saga<String> orders = new SagaFactory(stateMachineEngine)
+                .create("order", String.class)
+                .version("1")
+                .step("stock")
+                .actionVoid(id -> {
+                    calls.add("stock/" + id);
+                    active.add(GlobalTransactionContext.reload(RootContext.getXID())
+                            .getStatus());
+                })
+                .compensateVoid(id -> calls.add("restore/" + id))
+                .step("pay")
+                .actionVoid(id -> {
+                    calls.add("pay/" + id);
+                    SessionHolder.findGlobalSession(RootContext.getXID())
+                            .getBranchSessions()
+                            .forEach(branch -> resources.add(branch.getResourceId()));
+                    if ("B".equals(id)) {
+                        throw new IllegalArgumentException("declined");
+                    }
+                })
+                .rollbackOn(IllegalArgumentException.class)
+                .build();
+        StateMachineInstance json = stateMachineEngine.start("simpleTestStateMachine", null, new HashMap<>());
+        DbStateMachineConfig config = (DbStateMachineConfig) stateMachineEngine.getStateMachineConfig();
+        boolean previouslyEnabled = config.isSagaBranchRegisterEnable();
+        StateMachineInstance success;
+        StateMachineInstance rejected;
+        try {
+            config.setSagaBranchRegisterEnable(true);
+            success = orders.execute("A");
+            rejected = orders.execute("B");
+        } finally {
+            config.setSagaBranchRegisterEnable(previouslyEnabled);
+        }
+
+        Assertions.assertEquals(ExecutionStatus.SU, json.getStatus());
+        Assertions.assertEquals(ExecutionStatus.SU, success.getStatus());
+        Assertions.assertEquals(ExecutionStatus.SU, rejected.getCompensationStatus());
+        Assertions.assertEquals(Arrays.asList("stock/A", "pay/A", "stock/B", "pay/B", "restore/B"), calls);
+        Assertions.assertEquals(Arrays.asList(GlobalStatus.Begin, GlobalStatus.Begin), active);
+        Assertions.assertEquals(
+                Arrays.asList("java:order@1#stock", "java:order@1#pay", "java:order@1#stock", "java:order@1#pay"),
+                resources);
+        Assertions.assertEquals(
+                GlobalStatus.Finished, getGlobalTransaction(success).getStatus());
+        Assertions.assertEquals(
+                GlobalStatus.Finished, getGlobalTransaction(rejected).getStatus());
+        Assertions.assertNotNull(stateMachineEngine
+                .getStateMachineConfig()
+                .getStateLangStore()
+                .getStateMachineById(json.getMachineId()));
+        Assertions.assertNull(stateMachineEngine
+                .getStateMachineConfig()
+                .getStateLangStore()
+                .getStateMachineById(success.getMachineId()));
+    }
+
+    @Test
+    public void javaRejectedPaymentReportsRollbackAfterRestoringOnlyStock() throws Exception {
+        List<String> calls = new ArrayList<>();
+        Saga<String> orders = new SagaFactory(stateMachineEngine)
+                .create("checkout", String.class)
+                .version("1")
+                .step("stock")
+                .actionVoid(id -> calls.add("stock/" + id))
+                .compensateVoid(id -> calls.add("restore/" + id))
+                .step("pay")
+                .actionWithOutcome(
+                        id -> {
+                            calls.add("pay/" + id);
+                            return false;
+                        },
+                        paid -> paid ? Outcome.SUCCEEDED : Outcome.REJECTED_AND_COMPENSATE)
+                .compensateVoid(id -> calls.add("refund/" + id))
+                .step("create")
+                .actionVoid(id -> calls.add("create/" + id))
+                .build();
+        DbStateMachineConfig config = (DbStateMachineConfig) stateMachineEngine.getStateMachineConfig();
+        boolean previouslyEnabled = config.isSagaBranchRegisterEnable();
+        StateMachineInstance rejected;
+        try {
+            config.setSagaBranchRegisterEnable(true);
+            rejected = orders.execute("C");
+        } finally {
+            config.setSagaBranchRegisterEnable(previouslyEnabled);
+        }
+
+        Assertions.assertEquals(Arrays.asList("stock/C", "pay/C", "restore/C"), calls);
+        Assertions.assertEquals(
+                ExecutionStatus.FA, rejected.getStateList().get(1).getStatus());
+        Assertions.assertEquals(Boolean.FALSE, rejected.getStateList().get(1).getOutputParams());
+        Assertions.assertEquals(ExecutionStatus.SU, rejected.getCompensationStatus());
+        GlobalTransaction transaction = getGlobalTransaction(rejected);
+        Assertions.assertEquals(GlobalStatus.Rollbacked, transaction.getLocalStatus());
+        Assertions.assertEquals(GlobalStatus.Finished, transaction.getStatus());
+    }
+
+    @Test
+    public void javaChoiceCommitsOnlyTheCompletedAlternativeWhenPaymentWasDeclined() throws Exception {
+        List<String> calls = new ArrayList<>();
+        Saga<String> orders = new SagaFactory(stateMachineEngine)
+                .create("anotherCard", String.class)
+                .version("1")
+                .step("stock")
+                .actionVoid(id -> calls.add("stock/" + id))
+                .compensateVoid(id -> calls.add("restore/" + id))
+                .step("pay")
+                .branch(
+                        id -> {
+                            calls.add("pay/" + id);
+                            return false;
+                        },
+                        "create",
+                        "card")
+                .compensateVoid(id -> calls.add("refund/" + id))
+                .step("card")
+                .actionVoid(id -> calls.add("card/" + id))
+                .next(SagaBuilder.SUCCESS)
+                .step("create")
+                .actionVoid(id -> calls.add("create/" + id))
+                .build();
+        DbStateMachineConfig config = (DbStateMachineConfig) stateMachineEngine.getStateMachineConfig();
+        boolean previouslyEnabled = config.isSagaBranchRegisterEnable();
+        StateMachineInstance redirected;
+        try {
+            config.setSagaBranchRegisterEnable(true);
+            redirected = orders.execute("E");
+        } finally {
+            config.setSagaBranchRegisterEnable(previouslyEnabled);
+        }
+        Assertions.assertEquals(Arrays.asList("stock/E", "pay/E", "card/E"), calls);
+        Assertions.assertEquals(
+                ExecutionStatus.FA, redirected.getStateList().get(1).getStatus());
+        Assertions.assertEquals(Boolean.FALSE, redirected.getStateList().get(1).getOutputParams());
+        Assertions.assertEquals(ExecutionStatus.SU, redirected.getStatus());
+        Assertions.assertNull(redirected.getCompensationStatus());
+        GlobalTransaction transaction = getGlobalTransaction(redirected);
+        Assertions.assertEquals(GlobalStatus.Committed, transaction.getLocalStatus());
+        Assertions.assertEquals(GlobalStatus.Finished, transaction.getStatus());
+    }
+
+    @Test
+    public void duplicateJavaBusinessKeyClosesOnlyTheLosingTransaction() throws Exception {
+        List<String> calls = new ArrayList<>();
+        Saga<String> orders = new SagaFactory(stateMachineEngine)
+                .create("keyedCheckout", String.class)
+                .version("1")
+                .step("stock")
+                .actionVoid(calls::add)
+                .step("confirm")
+                .awaitPayment()
+                .build();
+        StateMachineInstance waiting = orders.execute("keyed-order", "A");
+        Assertions.assertEquals(ExecutionStatus.WA, waiting.getStatus());
+        List<String> duplicate = new ArrayList<>();
+        TransactionHookManager.registerHook(new TransactionHookAdapter() {
+            @Override
+            public void afterBegin() {
+                duplicate.add(RootContext.getXID());
+            }
+        });
+        try {
+            Assertions.assertThrows(StoreException.class, () -> orders.execute("keyed-order", "A"));
+        } finally {
+            TransactionHookManager.clear();
+        }
+        Assertions.assertEquals(1, duplicate.size());
+        Assertions.assertNotEquals(waiting.getId(), duplicate.get(0));
+        Assertions.assertEquals(
+                GlobalStatus.Finished,
+                GlobalTransactionContext.reload(duplicate.get(0)).getStatus());
+        Assertions.assertEquals(
+                GlobalStatus.CommitRetrying, getGlobalTransaction(waiting).getStatus());
+        Assertions.assertNull(RootContext.getXID());
+        StateInstance step = waiting.getStateList().get(1);
+        StateMachineInstance resumed =
+                SagaFlow.resumePayment(stateMachineEngine, waiting.getId(), step.getId(), PaymentResult.PAID);
+        Assertions.assertEquals(ExecutionStatus.SU, resumed.getStatus());
+        Assertions.assertEquals(Arrays.asList("A"), calls);
+    }
+
+    @Test
+    public void javaCardPaymentWaitsForConfirmationBeforeFinishingTheOriginalTransaction() throws Exception {
+        List<String> calls = new ArrayList<>();
+        Saga<String> orders = new SagaFactory(stateMachineEngine)
+                .create("anotherCard", String.class)
+                .version("2")
+                .step("stock")
+                .actionVoid(id -> calls.add("stock/" + id))
+                .compensateVoid(id -> calls.add("restore/" + id))
+                .step("pay")
+                .branch(
+                        id -> {
+                            calls.add("pay/" + id);
+                            return false;
+                        },
+                        "create",
+                        "card")
+                .compensateVoid(id -> calls.add("refund/" + id))
+                .step("card")
+                .actionVoid(id -> calls.add("card/" + id))
+                .step("await")
+                .awaitPayment()
+                .step("create")
+                .actionVoid(id -> calls.add("create/" + id + "/" + RootContext.getXID()))
+                .build();
+        DbStateMachineConfig config = (DbStateMachineConfig) stateMachineEngine.getStateMachineConfig();
+        boolean previouslyEnabled = config.isSagaBranchRegisterEnable();
+        try {
+            config.setSagaBranchRegisterEnable(true);
+            StateMachineInstance waiting = orders.execute("F");
+            String xid = waiting.getId();
+            GlobalTransaction transaction = getGlobalTransaction(waiting);
+            Assertions.assertEquals(ExecutionStatus.WA, waiting.getStatus());
+            Assertions.assertFalse(waiting.isRunning());
+            Assertions.assertNull(RootContext.getXID());
+            Assertions.assertEquals(GlobalStatus.CommitRetrying, transaction.getLocalStatus());
+            Assertions.assertEquals(GlobalStatus.CommitRetrying, transaction.getStatus());
+
+            // A TC retry must leave the same wait in place until the payment provider confirms it.
+            StateMachineInstance retried = stateMachineEngine.forward(xid, null);
+            Assertions.assertEquals(ExecutionStatus.WA, retried.getStatus());
+            Assertions.assertEquals(4, retried.getStateList().size());
+            StateInstance pending = retried.getStateList().get(3);
+            Assertions.assertEquals("await", pending.getName());
+            Assertions.assertEquals(ExecutionStatus.WA, pending.getStatus());
+            Assertions.assertEquals(waiting.getStateList().get(3).getId(), pending.getId());
+            Assertions.assertEquals(Arrays.asList("stock/F", "pay/F", "card/F"), calls);
+
+            StateMachineInstance resumed =
+                    SagaFlow.resumePayment(stateMachineEngine, xid, pending.getId(), PaymentResult.PAID);
+            Assertions.assertEquals(xid, resumed.getId());
+            Assertions.assertEquals(ExecutionStatus.SU, resumed.getStatus());
+            Assertions.assertNull(resumed.getCompensationStatus());
+            Assertions.assertEquals(Arrays.asList("stock/F", "pay/F", "card/F", "create/F/" + xid), calls);
+            Assertions.assertEquals(GlobalStatus.Finished, transaction.getStatus());
+            Assertions.assertNull(RootContext.getXID());
+        } finally {
+            config.setSagaBranchRegisterEnable(previouslyEnabled);
+        }
+    }
+
+    @Test
+    public void javaUnknownPaymentReportsCommitRetryingToCoordinator() {
+        AtomicBoolean confirmed = new AtomicBoolean();
+        Saga<String> orders = new SagaFactory(stateMachineEngine)
+                .create("checkout", String.class)
+                .version("2")
+                .step("pay")
+                .actionWithOutcome(id -> confirmed.getAndSet(true), paid -> paid ? Outcome.SUCCEEDED : Outcome.UNKNOWN)
+                .build();
+
+        StateMachineInstance stopped = orders.execute("D");
+        Assertions.assertEquals(ExecutionStatus.UN, stopped.getStatus());
+        Assertions.assertNull(stopped.getCompensationStatus());
+        Assertions.assertEquals(Boolean.FALSE, stopped.getStateList().get(0).getOutputParams());
+        // Check the initial report response. A later TC retry can already have confirmed the payment.
+        Assertions.assertEquals(
+                GlobalStatus.CommitRetrying, getGlobalTransaction(stopped).getLocalStatus());
     }
 
     @Test

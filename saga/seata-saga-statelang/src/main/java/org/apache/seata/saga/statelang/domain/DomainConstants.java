@@ -23,8 +23,12 @@ package org.apache.seata.saga.statelang.domain;
 public interface DomainConstants {
     String COMPENSATE_SUB_MACHINE_STATE_NAME_PREFIX = "_compensate_sub_machine_state_";
 
+    String STATE_MACHINE_TYPE_JAVA = "JAVA";
+    String VAR_NAME_JAVA_REQUEST = "sagaRequest";
+
     // region Service Types
     String SERVICE_TYPE_SPRING_BEAN = "SpringBean";
+    String SERVICE_TYPE_JAVA_ACTION = "JavaAction";
     // endregion
 
     // region System Variables

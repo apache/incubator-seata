@@ -21,6 +21,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.expression.Expression;
 import org.springframework.expression.ExpressionParser;
 import org.springframework.expression.spel.standard.SpelExpressionParser;
+import org.springframework.expression.spel.support.StandardEvaluationContext;
 
 /**
  * SpringELExpressionTest
@@ -43,6 +44,19 @@ public class SpringELExpressionTest {
         SpringELExpression springELExpression = new SpringELExpression(defaultExpression);
         springELExpression.setValue("test", springELExpressionObject);
         Assertions.assertEquals(springELExpressionObject.getName(), "test");
+    }
+
+    @Test
+    void cachedExpressionsDoNotReplaceTheSharedRootWithAnOrder() {
+        Object original = new Object();
+        StandardEvaluationContext context = new StandardEvaluationContext(original);
+        SpringELExpression expression =
+                new SpringELExpression(new SpelExpressionParser().parseExpression("name"), context);
+        SpringELExpressionObject order = new SpringELExpressionObject();
+        expression.setValue("A", order);
+        Assertions.assertSame(original, context.getRootObject().getValue());
+        Assertions.assertEquals("A", expression.getValue(order));
+        Assertions.assertSame(original, context.getRootObject().getValue());
     }
 
     @Test
