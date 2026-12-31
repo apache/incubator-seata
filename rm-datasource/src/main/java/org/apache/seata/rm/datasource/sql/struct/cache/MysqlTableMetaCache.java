@@ -34,6 +34,7 @@ import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.sql.Types;
 
 /**
  * The type Table meta cache.
@@ -143,6 +144,10 @@ public class MysqlTableMetaCache extends AbstractTableMetaCache {
                 col.setColumnName(rsColumns.getString("COLUMN_NAME"));
                 col.setDataType(rsColumns.getInt("DATA_TYPE"));
                 col.setDataTypeName(rsColumns.getString("TYPE_NAME"));
+                // Connector/J can report YEAR as DATE. Bind years numerically, including in primary key predicates.
+                if (col.getDataType() == Types.DATE && "YEAR".equalsIgnoreCase(col.getDataTypeName())) {
+                    col.setDataType(Types.SMALLINT);
+                }
                 col.setColumnSize(rsColumns.getInt("COLUMN_SIZE"));
                 col.setDecimalDigits(rsColumns.getInt("DECIMAL_DIGITS"));
                 col.setNumPrecRadix(rsColumns.getInt("NUM_PREC_RADIX"));
