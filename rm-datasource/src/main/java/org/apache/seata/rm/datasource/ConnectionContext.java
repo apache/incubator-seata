@@ -126,20 +126,22 @@ public class ConnectionContext {
     }
 
     public void removeSavepoint(Savepoint savepoint) {
-        List<Savepoint> afterSavepoints = getAfterSavepoints(savepoint);
-
         if (null == savepoint) {
             sqlUndoItemsBuffer.clear();
             lockKeysBuffer.clear();
+            savepoints.clear();
         } else {
-
+            List<Savepoint> afterSavepoints = getAfterSavepoints(savepoint);
             for (Savepoint sp : afterSavepoints) {
                 sqlUndoItemsBuffer.remove(sp);
                 lockKeysBuffer.remove(sp);
             }
+            // JDBC rollback-to-savepoint retains the target savepoint and discards later ones.
+            savepoints
+                    .subList(savepoints.indexOf(savepoint) + 1, savepoints.size())
+                    .clear();
         }
 
-        savepoints.removeAll(afterSavepoints);
         currentSavepoint = savepoints.size() == 0 ? DEFAULT_SAVEPOINT : savepoints.get(savepoints.size() - 1);
     }
 
