@@ -279,6 +279,11 @@ final class SagaMethodReader extends MethodVisitor {
                 int slot = -1 - pc;
                 int iterations = locals.getOrDefault(slot, 0);
                 if (iterations == maxIterations) {
+                    if (exitsWithLocalComparisons(pc, last, locals)) {
+                        pc = last + 1;
+                        locals = at(pc, locals);
+                        continue;
+                    }
                     if (iterationLimit == END) {
                         countNode();
                         iterationLimit = calls.size();
@@ -296,6 +301,26 @@ final class SagaMethodReader extends MethodVisitor {
             pc = next;
         }
         throw unsupported();
+    }
+
+    // javac can split a short-circuit condition into several comparisons. Only follow
+    // read-only, forward counter tests that prove an exit before any further action.
+    private boolean exitsWithLocalComparisons(int pc, int last, Map<Integer, Integer> locals) {
+        while (pc <= last) {
+            Statement test = statements.get(pc);
+            if (test.opcode < Opcodes.IF_ICMPEQ
+                    || test.opcode > Opcodes.IF_ICMPLE
+                    || test.postIncrement != 0
+                    || test.target <= pc) {
+                return false;
+            }
+            Integer value = locals.get(test.local);
+            if (value == null || ++work > MAX_NODES * MAX_NODES) {
+                throw unsupported();
+            }
+            pc = compare(test.opcode, value, test.value) ? test.target : pc + 1;
+        }
+        return pc == last + 1;
     }
 
     private void countNode() {

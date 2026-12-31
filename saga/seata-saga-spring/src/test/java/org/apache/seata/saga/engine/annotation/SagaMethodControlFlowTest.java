@@ -119,6 +119,29 @@ class SagaMethodControlFlowTest {
     }
 
     @Test
+    void aSecondLocalComparisonCanExitAtTheLimit() {
+        flow.twoCounters("A");
+        assertEquals(Arrays.asList("hold", "hold", "hold", "finish"), steps.calls);
+    }
+
+    @Test
+    void aSecondServiceConditionCannotBeProbedAtTheLimit() {
+        StateMachineInstance result = assertThrows(SagaExecutionException.class, () -> flow.mixedCondition("110"))
+                .getInstance();
+        assertEquals(Arrays.asList("test", "hold", "test", "hold"), steps.calls);
+        assertEquals(ExecutionStatus.UN, result.getStatus());
+        assertNull(result.getCompensationStatus());
+    }
+
+    @Test
+    void aSecondCounterTestWithASideEffectCannotProveAnExit() {
+        StateMachineInstance result = assertThrows(SagaExecutionException.class, () -> flow.mutatingCondition("A"))
+                .getInstance();
+        assertEquals(Arrays.asList("hold", "hold"), steps.calls);
+        assertEquals(ExecutionStatus.UN, result.getStatus());
+    }
+
+    @Test
     void exceedingTheDeclaredBoundCannotRepeatTheGuardOrFallThroughToSuccess() {
         StateMachineInstance result = assertThrows(SagaExecutionException.class, () -> flow.before("110"))
                 .getInstance();
@@ -219,6 +242,30 @@ class SagaMethodControlFlowTest {
         @Saga(name = "exactlyThree", version = "1", maxIterations = 3)
         public void exactlyThree(String id) {
             for (int i = 0; i < 3; i++) {
+                steps.hold(id);
+            }
+            steps.finish(id);
+        }
+
+        @Saga(name = "twoCounters", version = "1", maxIterations = 3)
+        public void twoCounters(String id) {
+            for (int i = 0, remaining = 3; i < 4 && remaining > 0; i++, remaining--) {
+                steps.hold(id);
+            }
+            steps.finish(id);
+        }
+
+        @Saga(name = "mixedCondition", version = "1", maxIterations = 2)
+        public void mixedCondition(String id) {
+            for (int i = 0; i < 3 && steps.next(id); i++) {
+                steps.hold(id);
+            }
+            steps.finish(id);
+        }
+
+        @Saga(name = "mutatingCondition", version = "1", maxIterations = 2)
+        public void mutatingCondition(String id) {
+            for (int i = 0, remaining = 2; i < 3 && remaining-- > 0; i++) {
                 steps.hold(id);
             }
             steps.finish(id);
