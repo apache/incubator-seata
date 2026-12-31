@@ -28,6 +28,9 @@ import org.apache.seata.rm.datasource.StatementProxy;
 import org.apache.seata.rm.datasource.mock.MockDriver;
 import org.apache.seata.rm.datasource.sql.SQLVisitorFactory;
 import org.apache.seata.rm.datasource.sql.struct.TableRecords;
+import org.apache.seata.sqlparser.SQLDeleteRecognizer;
+import org.apache.seata.sqlparser.struct.ColumnMeta;
+import org.apache.seata.sqlparser.struct.TableMeta;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -36,6 +39,7 @@ import java.lang.reflect.Field;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Types;
+import java.util.ArrayList;
 import java.util.List;
 
 public class DeleteExecutorTest {
@@ -125,6 +129,20 @@ public class DeleteExecutorTest {
     private static Connection getPhysicsConnection(DruidDataSource dataSource) throws SQLException {
         Connection connection = dataSource.getConnection().getConnection();
         return connection.unwrap(Connection.class);
+    }
+
+    @Test
+    public void testBeforeImageQuotesColumnStartingWithScientificNotation() {
+        String sql = "delete from inventory";
+        SQLDeleteRecognizer recognizer = (SQLDeleteRecognizer)
+                SQLVisitorFactory.get(sql, JdbcConstants.MYSQL.name()).get(0);
+        DeleteExecutor<?, ?> executor = new DeleteExecutor<>(statementProxy, null, recognizer);
+        TableMeta tableMeta = new TableMeta();
+        tableMeta.getAllColumns().put("8e8279888afb4e2bad6c9ae91b9d5d5f", new ColumnMeta());
+
+        Assertions.assertEquals(
+                "SELECT `8e8279888afb4e2bad6c9ae91b9d5d5f` FROM inventory FOR UPDATE",
+                executor.buildBeforeImageSQL(recognizer, tableMeta, new ArrayList<>()));
     }
 
     @Test
