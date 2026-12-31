@@ -71,20 +71,24 @@ class PreparedStatementParameterLifecycleTest {
         });
         assertEquals(1, proxy.executeUpdate());
         doAnswer(call -> {
-            assertEquals(Arrays.asList(10, 10, 10), proxy.getParamsByIndex(1));
-            assertEquals(Arrays.asList(1, 2, 2), proxy.getParamsByIndex(2));
-            return new int[]{1, 1, 1};
-        }).when(raw).executeBatch();
-        assertArrayEquals(new int[]{1, 1, 1}, proxy.executeBatch());
+                    assertEquals(Arrays.asList(10, 10, 10), proxy.getParamsByIndex(1));
+                    assertEquals(Arrays.asList(1, 2, 2), proxy.getParamsByIndex(2));
+                    return new int[] {1, 1, 1};
+                })
+                .when(raw)
+                .executeBatch();
+        assertArrayEquals(new int[] {1, 1, 1}, proxy.executeBatch());
         assertEquals(Collections.singletonList(20), proxy.getParamsByIndex(1));
         assertEquals(Collections.singletonList(3), proxy.getParamsByIndex(2));
         proxy.addBatch();
         doAnswer(call -> {
-            assertEquals(Collections.singletonList(20), proxy.getParamsByIndex(1));
-            assertEquals(Collections.singletonList(3), proxy.getParamsByIndex(2));
-            return new int[]{1};
-        }).when(raw).executeBatch();
-        assertArrayEquals(new int[]{1}, proxy.executeBatch());
+                    assertEquals(Collections.singletonList(20), proxy.getParamsByIndex(1));
+                    assertEquals(Collections.singletonList(3), proxy.getParamsByIndex(2));
+                    return new int[] {1};
+                })
+                .when(raw)
+                .executeBatch();
+        assertArrayEquals(new int[] {1}, proxy.executeBatch());
     }
 
     @Test
@@ -99,10 +103,12 @@ class PreparedStatementParameterLifecycleTest {
         assertEquals(Collections.singletonList(2), proxy.getParamsByIndex(2));
         proxy.addBatch();
         doAnswer(call -> {
-            assertEquals(Collections.singletonList(2), proxy.getParamsByIndex(2));
-            return new int[]{1};
-        }).when(raw).executeBatch();
-        assertArrayEquals(new int[]{1}, proxy.executeBatch());
+                    assertEquals(Collections.singletonList(2), proxy.getParamsByIndex(2));
+                    return new int[] {1};
+                })
+                .when(raw)
+                .executeBatch();
+        assertArrayEquals(new int[] {1}, proxy.executeBatch());
     }
 
     @Test
@@ -128,9 +134,11 @@ class PreparedStatementParameterLifecycleTest {
         assertEquals(Collections.singletonList(2), proxy.getParamsByIndex(2));
         proxy.addBatch();
         doAnswer(call -> {
-            assertEquals(Collections.singletonList(2), proxy.getParamsByIndex(2));
-            return new int[]{1};
-        }).when(raw).executeBatch();
-        assertArrayEquals(new int[]{1}, proxy.executeBatch());
+                    assertEquals(Collections.singletonList(2), proxy.getParamsByIndex(2));
+                    return new int[] {1};
+                })
+                .when(raw)
+                .executeBatch();
+        assertArrayEquals(new int[] {1}, proxy.executeBatch());
     }
 }
