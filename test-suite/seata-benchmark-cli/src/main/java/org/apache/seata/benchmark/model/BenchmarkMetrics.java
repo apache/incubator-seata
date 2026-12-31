@@ -33,6 +33,7 @@ public class BenchmarkMetrics {
     private final AtomicLong successCount = new AtomicLong(0);
     private final AtomicLong failedCount = new AtomicLong(0);
     private final AtomicLong committedCount = new AtomicLong(0);
+    private final AtomicLong executionFailedCount = new AtomicLong(0);
     private final AtomicLong compensatedCount = new AtomicLong(0);
     private final AtomicLong compensationFailedCount = new AtomicLong(0);
     private final AtomicLong unknownCount = new AtomicLong(0);
@@ -56,6 +57,7 @@ public class BenchmarkMetrics {
     public void recordFailure(long latencyMs) {
         totalCount.incrementAndGet();
         failedCount.incrementAndGet();
+        executionFailedCount.incrementAndGet();
         addLatencySample(latencyMs);
     }
 
@@ -71,9 +73,11 @@ public class BenchmarkMetrics {
         } else if (BenchmarkConstants.STATUS_COMPENSATION_FAILED.equals(status)) {
             compensationFailedCount.incrementAndGet();
             failedCount.incrementAndGet();
-        } else if (BenchmarkConstants.STATUS_FAILED.equals(status)
-                || BenchmarkConstants.STATUS_ROLLBACKED.equals(status)) {
+        } else if (BenchmarkConstants.STATUS_ROLLBACKED.equals(status)) {
             failedCount.incrementAndGet();
+        } else if (BenchmarkConstants.STATUS_FAILED.equals(status)) {
+            failedCount.incrementAndGet();
+            executionFailedCount.incrementAndGet();
         } else {
             unknownCount.incrementAndGet();
             failedCount.incrementAndGet();
@@ -116,7 +120,7 @@ public class BenchmarkMetrics {
     }
 
     public long getExecutionFailedCount() {
-        return failedCount.get() - compensationFailedCount.get() - unknownCount.get();
+        return executionFailedCount.get();
     }
 
     public long getCompensationFailedCount() {
@@ -225,6 +229,7 @@ public class BenchmarkMetrics {
         successCount.set(0);
         failedCount.set(0);
         committedCount.set(0);
+        executionFailedCount.set(0);
         compensatedCount.set(0);
         compensationFailedCount.set(0);
         unknownCount.set(0);
