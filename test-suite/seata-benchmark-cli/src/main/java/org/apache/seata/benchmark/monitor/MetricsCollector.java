@@ -25,6 +25,8 @@ import org.slf4j.LoggerFactory;
 import java.io.FileWriter;
 import java.io.IOException;
 import java.io.PrintWriter;
+import java.io.StringWriter;
+import java.io.UncheckedIOException;
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.Locale;
@@ -45,7 +47,9 @@ public class MetricsCollector {
     }
 
     public void exportToCsv(String filename) {
-        try (PrintWriter writer = new PrintWriter(new FileWriter(filename))) {
+        // PrintWriter suppresses I/O errors, so use it only to format the in-memory report.
+        StringWriter csv = new StringWriter();
+        try (PrintWriter writer = new PrintWriter(csv)) {
             writer.println("Metric,Value");
             writer.println("Mode," + config.getMode());
             if (config.getMode() == BranchType.SAGA
@@ -81,11 +85,16 @@ public class MetricsCollector {
 
             SimpleDateFormat sdf = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss");
             writer.println("Export Time," + sdf.format(new Date()));
-
-            LOGGER.info("Metrics exported to: {}", filename);
-        } catch (IOException e) {
-            LOGGER.error("Failed to export metrics to CSV", e);
         }
+
+        try (FileWriter file = new FileWriter(filename)) {
+            file.write(csv.toString());
+        } catch (IOException e) {
+            String message = "Failed to export metrics to CSV: " + filename;
+            LOGGER.error(message, e);
+            throw new UncheckedIOException(message, e);
+        }
+        LOGGER.info("Metrics exported to: {}", filename);
     }
 
     public String generateFinalReport() {
