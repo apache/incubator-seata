@@ -22,13 +22,20 @@ import com.alibaba.druid.sql.ast.statement.SQLUpdateSetItem;
 import com.alibaba.druid.sql.ast.statement.SQLUpdateStatement;
 import com.alibaba.druid.sql.dialect.mysql.ast.expr.MySqlCharExpr;
 import com.alibaba.druid.sql.dialect.mysql.ast.expr.MySqlOrderingExpr;
+import org.apache.seata.common.exception.NotSupportYetException;
+import org.apache.seata.sqlparser.EscapeHandler;
+import org.apache.seata.sqlparser.EscapeHandlerFactory;
+import org.apache.seata.sqlparser.EscapeSymbol;
 import org.apache.seata.sqlparser.ParametersHolder;
 import org.apache.seata.sqlparser.SQLParsingException;
 import org.apache.seata.sqlparser.SQLType;
 import org.apache.seata.sqlparser.druid.AbstractRecognizerTest;
+import org.apache.seata.sqlparser.druid.mariadb.MariadbUpdateRecognizer;
+import org.apache.seata.sqlparser.druid.polardbx.PolarDBXUpdateRecognizer;
 import org.apache.seata.sqlparser.util.JdbcConstants;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.mockito.MockedStatic;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -37,10 +44,100 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.when;
+
 /**
  * The type My sql update recognizer test.
  */
 public class MySQLUpdateRecognizerTest extends AbstractRecognizerTest {
+
+    @Test
+    void physicalImageNamesDoNotChangeTheLegacyRecognizerContract() {
+        try (MockedStatic<EscapeHandlerFactory> factory = mysqlEscapeHandler()) {
+            String sql = "UPDATE shop.sku SET shop.sku.price = 1, `shop`.`sku`.`sku.price` = 2, "
+                    + "shop.sku.`a``b` = 3, shop.sku.intersect = 4";
+            SQLStatement ast =
+                    SQLUtils.parseStatements(sql, JdbcConstants.MYSQL).get(0);
+            for (MySQLUpdateRecognizer recognizer : Arrays.asList(
+                    new MySQLUpdateRecognizer(sql, ast),
+                    new MariadbUpdateRecognizer(sql, ast),
+                    new PolarDBXUpdateRecognizer(sql, ast))) {
+                assertEquals(
+                        "shop.sku.price", recognizer.getUpdateColumnsUnEscape().get(0));
+                assertEquals(
+                        Arrays.asList("price", "sku.price", "a`b", "intersect"),
+                        recognizer.getUpdateColumnNamesForImage());
+            }
+            String extensionSql = "UPDATE shop.sku SET shop.sku.price = 1";
+            SQLStatement extensionAst =
+                    SQLUtils.parseStatements(extensionSql, JdbcConstants.MYSQL).get(0);
+            MySQLUpdateRecognizer extension = new MySQLUpdateRecognizer(extensionSql, extensionAst) {
+                @Override
+                public List<String> getUpdateColumns() {
+                    return Collections.singletonList("extension_price");
+                }
+            };
+            assertEquals(Collections.singletonList("extension_price"), extension.getUpdateColumnsUnEscape());
+            assertNull(extension.getUpdateColumnNamesForImage());
+            MySQLUpdateRecognizer unescapeExtension = new MySQLUpdateRecognizer(extensionSql, extensionAst) {
+                @Override
+                public List<String> getUpdateColumnsUnEscape() {
+                    return Collections.singletonList("extension_unescaped");
+                }
+            };
+            assertNull(unescapeExtension.getUpdateColumnNamesForImage());
+            String joinSql = "UPDATE t1 JOIN t2 ON t1.id = t2.id SET t1.price = 1";
+            MySQLUpdateRecognizer join = new MySQLUpdateRecognizer(
+                    joinSql,
+                    SQLUtils.parseStatements(joinSql, JdbcConstants.MYSQL).get(0));
+            assertEquals(Collections.singletonList("t1.price"), join.getUpdateColumnsUnEscape());
+            assertNull(join.getUpdateColumnNamesForImage());
+        }
+    }
+
+    @Test
+    void ambiguousAnsiQuotesRetainTheLegacyPathOrFailBeforeDml() {
+        try (MockedStatic<EscapeHandlerFactory> factory = mysqlEscapeHandler()) {
+            String sql = "UPDATE shop.sku SET \"price\" = 'a\\b'";
+            MySQLUpdateRecognizer legacy = new MySQLUpdateRecognizer(
+                    sql, SQLUtils.parseStatements(sql, JdbcConstants.MYSQL).get(0));
+            assertNull(legacy.getUpdateColumnNamesForImage());
+            String mixed = "UPDATE shop.sku SET \"price\" = 'a\\b', `sku.price` = 1";
+            MySQLUpdateRecognizer recognizer = new MySQLUpdateRecognizer(
+                    mixed, SQLUtils.parseStatements(mixed, JdbcConstants.MYSQL).get(0));
+            assertThrows(NotSupportYetException.class, recognizer::getUpdateColumnNamesForImage);
+        }
+    }
+
+    @Test
+    void physicalImageNamesHandleUnqualifiedAndAnsiQuotedIdentifiers() {
+        try (MockedStatic<EscapeHandlerFactory> factory = mysqlEscapeHandler()) {
+            String sql = "UPDATE sku SET price = 1, \"sku.price\" = 2, `a``b` = 3";
+            MySQLUpdateRecognizer recognizer = new MySQLUpdateRecognizer(sql, getSQLStatement(sql));
+            assertEquals(Arrays.asList("price", "sku.price", "a`b"), recognizer.getUpdateColumnNamesForImage());
+        }
+    }
+
+    private MockedStatic<EscapeHandlerFactory> mysqlEscapeHandler() {
+        // In the standalone parser module, the runtime SPI is not on the classpath.
+        // Use the actual core implementation of delColNameEscape with the MySQL quote symbol.
+        EscapeHandler handler = mock(EscapeHandler.class, CALLS_REAL_METHODS);
+        when(handler.getEscapeSymbol()).thenReturn(new EscapeSymbol('`'));
+        MockedStatic<EscapeHandlerFactory> factory = mockStatic(EscapeHandlerFactory.class);
+        factory.when(() -> EscapeHandlerFactory.getEscapeHandler(JdbcConstants.MYSQL))
+                .thenReturn(handler);
+        factory.when(() -> EscapeHandlerFactory.getEscapeHandler(JdbcConstants.MARIADB))
+                .thenReturn(handler);
+        factory.when(() -> EscapeHandlerFactory.getEscapeHandler(JdbcConstants.POLARDBX))
+                .thenReturn(handler);
+        return factory;
+    }
 
     /**
      * Update recognizer test 0.
