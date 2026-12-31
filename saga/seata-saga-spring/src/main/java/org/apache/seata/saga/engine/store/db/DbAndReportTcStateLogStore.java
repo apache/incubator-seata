@@ -423,12 +423,17 @@ public class DbAndReportTcStateLogStore extends AbstractStore implements Payment
                 }
                 connection.commit();
                 machine.setGmtUpdated(version);
-            } catch (SQLException | RuntimeException ex) {
-                connection.rollback();
+            } catch (SQLException | RuntimeException | Error ex) {
+                try {
+                    connection.rollback();
+                    // Re-enabling auto-commit after a failed rollback would commit the claim without its step.
+                    connection.setAutoCommit(autoCommit);
+                } catch (SQLException | RuntimeException cleanupFailure) {
+                    ex.addSuppressed(cleanupFailure);
+                }
                 throw ex;
-            } finally {
-                connection.setAutoCommit(autoCommit);
             }
+            connection.setAutoCommit(autoCommit);
         } catch (SQLException ex) {
             throw new StoreException(ex);
         }

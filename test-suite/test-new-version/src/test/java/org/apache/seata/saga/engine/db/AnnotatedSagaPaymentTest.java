@@ -28,8 +28,10 @@ import org.apache.seata.saga.engine.config.DbStateMachineConfig;
 import org.apache.seata.saga.engine.exception.EngineExecutionException;
 import org.apache.seata.saga.engine.exception.ForwardInvalidException;
 import org.apache.seata.saga.engine.impl.ProcessCtrlStateMachineEngine;
+import org.apache.seata.saga.engine.pcext.StateInstruction;
 import org.apache.seata.saga.engine.store.db.DbAndReportTcStateLogStore;
 import org.apache.seata.saga.proctrl.ProcessContext;
+import org.apache.seata.saga.proctrl.impl.ProcessContextImpl;
 import org.apache.seata.saga.statelang.domain.ExecutionStatus;
 import org.apache.seata.saga.statelang.domain.StateInstance;
 import org.apache.seata.saga.statelang.domain.StateMachineInstance;
@@ -48,7 +50,10 @@ import org.springframework.jdbc.datasource.embedded.EmbeddedDatabase;
 import org.springframework.jdbc.datasource.embedded.EmbeddedDatabaseBuilder;
 import org.springframework.jdbc.datasource.embedded.EmbeddedDatabaseType;
 
+import javax.sql.DataSource;
 import java.net.SocketTimeoutException;
+import java.sql.Connection;
+import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.util.Arrays;
 import java.util.List;
@@ -65,6 +70,10 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.AdditionalAnswers.delegatesTo;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 class AnnotatedSagaPaymentTest {
 
@@ -283,6 +292,48 @@ class AnnotatedSagaPaymentTest {
             assertEquals(ExecutionStatus.WA, saved.getStatus());
             assertEquals(stepId, last(saved).getId());
             assertEquals(Arrays.asList("reserve/A", "pay/A", "card/A"), calls);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void duplicateStepDoesNotCommitTheClaimEvenIfRollbackFails(boolean rollbackFails) throws SQLException {
+        StateMachineInstance waiting = checkout(ExecutionStatus.WA);
+        StateInstance step = last(waiting);
+        JdbcTemplate jdbc = new JdbcTemplate(database);
+        String versionSql = "select gmt_updated from seata_state_machine_inst";
+        Timestamp version = jdbc.queryForObject(versionSql, Timestamp.class);
+        waiting.setGmtUpdated(version);
+        ProcessContext context = new ProcessContextImpl();
+        StateInstruction instruction = new StateInstruction();
+        instruction.setTemporaryState(waiting.getStateMachine().getStates().get(step.getName()));
+        context.setInstruction(instruction);
+
+        DbAndReportTcStateLogStore logs = new DbAndReportTcStateLogStore();
+        logs.setDbType("H2");
+        logs.setTablePrefix("seata_");
+        DataSource source = mock(DataSource.class);
+        logs.setDataSource(source);
+        try (Connection physical = database.getConnection()) {
+            Connection connection = mock(Connection.class, delegatesTo(physical));
+            when(source.getConnection()).thenReturn(connection);
+            if (rollbackFails) {
+                doThrow(new SQLException("rollback failed")).when(connection).rollback();
+            }
+
+            // Reusing the existing step id makes the insert fail after the version update.
+            StoreException failure = assertThrows(StoreException.class, () -> logs.recordStateStarted(step, context));
+            assertEquals(version, jdbc.queryForObject(versionSql, Timestamp.class));
+            assertFalse(jdbc.queryForObject("select is_running from seata_state_machine_inst", Boolean.class));
+            assertEquals(
+                    waiting.getStateList().size(),
+                    jdbc.queryForObject("select count(*) from seata_state_inst", Integer.class));
+            SQLException duplicate = (SQLException) failure.getCause();
+            assertEquals("23505", duplicate.getSQLState());
+            assertEquals(rollbackFails ? 1 : 0, duplicate.getSuppressed().length);
+            if (rollbackFails) {
+                assertEquals("rollback failed", duplicate.getSuppressed()[0].getMessage());
+            }
         }
     }
 
