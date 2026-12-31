@@ -78,6 +78,10 @@ public class MySQLUpdateRecognizer extends BaseMySQLRecognizer implements SQLUpd
 
     @Override
     public List<String> getUpdateColumns() {
+        return getUpdateColumns(false);
+    }
+
+    private List<String> getUpdateColumns(boolean unqualifyFullPath) {
         List<SQLUpdateSetItem> updateSetItems = ast.getItems();
         List<String> list = new ArrayList<>(updateSetItems.size());
         for (SQLUpdateSetItem updateSetItem : updateSetItems) {
@@ -92,7 +96,13 @@ public class MySQLUpdateRecognizer extends BaseMySQLRecognizer implements SQLUpd
                     // This is table Field Full path, like update xxx_database.xxx_tbl set
                     // xxx_database.xxx_tbl.xxx_field...
                 } else if (((SQLPropertyExpr) expr).getOwnerName().split("\\.").length > 1) {
-                    list.add(((SQLPropertyExpr) expr).getOwnerName() + "." + ((SQLPropertyExpr) expr).getName());
+                    if (unqualifyFullPath && ast.getTableSource() instanceof SQLExprTableSource) {
+                        // The snapshot selects from this one table. Use the AST's leaf identifier instead of
+                        // stripping quotes from a three-part string and losing the component boundaries.
+                        list.add(((SQLPropertyExpr) expr).getName());
+                    } else {
+                        list.add(((SQLPropertyExpr) expr).getOwnerName() + "." + ((SQLPropertyExpr) expr).getName());
+                    }
                 }
             } else {
                 wrapSQLParsingException(expr);
@@ -120,7 +130,7 @@ public class MySQLUpdateRecognizer extends BaseMySQLRecognizer implements SQLUpd
 
     @Override
     public List<String> getUpdateColumnsUnEscape() {
-        List<String> updateColumns = getUpdateColumns();
+        List<String> updateColumns = getUpdateColumns(true);
         return ColumnUtils.delEscape(updateColumns, getDbType());
     }
 

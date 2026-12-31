@@ -16,20 +16,15 @@
  */
 package org.apache.seata.rm.datasource.exec;
 
-import org.apache.seata.common.DefaultValues;
 import org.apache.seata.common.exception.NotSupportYetException;
 import org.apache.seata.common.util.IOUtil;
 import org.apache.seata.common.util.StringUtils;
-import org.apache.seata.config.Configuration;
-import org.apache.seata.config.ConfigurationFactory;
-import org.apache.seata.core.constants.ConfigurationKeys;
 import org.apache.seata.rm.datasource.SqlGenerateUtils;
 import org.apache.seata.rm.datasource.StatementProxy;
 import org.apache.seata.rm.datasource.sql.struct.TableRecords;
 import org.apache.seata.sqlparser.SQLRecognizer;
 import org.apache.seata.sqlparser.SQLUpdateRecognizer;
 import org.apache.seata.sqlparser.struct.TableMeta;
-import org.apache.seata.sqlparser.util.ColumnUtils;
 
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -48,12 +43,6 @@ import java.util.StringJoiner;
  * @param <S> the type parameter
  */
 public class MultiUpdateExecutor<T, S extends Statement> extends AbstractDMLBaseExecutor<T, S> {
-
-    private static final Configuration CONFIG = ConfigurationFactory.getInstance();
-
-    private static final boolean ONLY_CARE_UPDATE_COLUMNS = CONFIG.getBoolean(
-            ConfigurationKeys.TRANSACTION_UNDO_ONLY_CARE_UPDATE_COLUMNS,
-            DefaultValues.DEFAULT_ONLY_CARE_UPDATE_COLUMNS);
 
     /**
      * Instantiates a new Multi update executor.
@@ -153,18 +142,10 @@ public class MultiUpdateExecutor<T, S extends Statement> extends AbstractDMLBase
             updateColumnsSet.addAll(sqlUpdateRecognizer.getUpdateColumnsUnEscape());
         }
         StringJoiner selectSQLJoiner = new StringJoiner(", ", "SELECT ", " FROM " + getFromTableInSQL() + " WHERE ");
-        if (ONLY_CARE_UPDATE_COLUMNS) {
-            if (!containsPK(new ArrayList<>(updateColumnsSet))) {
-                selectSQLJoiner.add(getColumnNamesInSQL(tableMeta.getEscapePkNameList(getDbType())));
-            }
-            for (String updateCol : updateColumnsSet) {
-                selectSQLJoiner.add(updateCol);
-            }
-        } else {
-            for (String columnName : tableMeta.getAllColumns().keySet()) {
-                selectSQLJoiner.add(ColumnUtils.addEscape(columnName, getDbType()));
-            }
-        }
+        // Use the same escaped projection (including automatic update columns) as the before image.
+        List<String> needColumns = getNeedColumns(
+                tableMeta.getTableName(), sqlRecognizer.getTableAlias(), new ArrayList<>(updateColumnsSet));
+        needColumns.forEach(selectSQLJoiner::add);
         return SqlGenerateUtils.buildSQLByPKs(
                 selectSQLJoiner.toString(),
                 "",

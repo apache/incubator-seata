@@ -1,0 +1,198 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.seata.rm.datasource.exec;
+
+import org.apache.seata.rm.datasource.ConnectionProxy;
+import org.apache.seata.rm.datasource.StatementProxy;
+import org.apache.seata.rm.datasource.sql.SQLVisitorFactory;
+import org.apache.seata.rm.datasource.sql.struct.Field;
+import org.apache.seata.rm.datasource.sql.struct.TableRecords;
+import org.apache.seata.rm.datasource.undo.mysql.MySQLUndoDeleteExecutor;
+import org.apache.seata.rm.datasource.undo.mysql.MySQLUndoUpdateExecutor;
+import org.apache.seata.sqlparser.SQLRecognizer;
+import org.apache.seata.sqlparser.struct.ColumnMeta;
+import org.apache.seata.sqlparser.struct.IndexMeta;
+import org.apache.seata.sqlparser.struct.IndexType;
+import org.apache.seata.sqlparser.struct.TableMeta;
+import org.apache.seata.sqlparser.util.JdbcConstants;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.sql.Types;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.when;
+
+/** Executes the MySQL RM image and undo SQL against an isolated H2 database in MySQL mode. */
+class MySQLNumericColumnImageTest {
+    private Connection connection;
+    private Statement statement;
+    private ConnectionProxy connectionProxy;
+    private StatementProxy<Statement> statementProxy;
+    private TableMeta tableMeta;
+
+    @BeforeEach
+    void setUp() throws SQLException {
+        connection = DriverManager.getConnection("jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL", "sa", "");
+        statement = connection.createStatement();
+        statement.execute("CREATE SCHEMA shop");
+        statement.execute("CREATE TABLE shop.sku (id INT PRIMARY KEY, `1E3` INT, `desc` INT)");
+        statement.executeUpdate("INSERT INTO shop.sku VALUES (1, 42, 10), (2, 84, 20), (3, 126, 30)");
+        connection.setAutoCommit(false);
+        connectionProxy = mock(ConnectionProxy.class);
+        when(connectionProxy.getDbType()).thenReturn(JdbcConstants.MYSQL);
+        when(connectionProxy.getTargetConnection()).thenReturn(connection);
+        statementProxy = new StatementProxy<>(connectionProxy, statement);
+        tableMeta = new TableMeta();
+        tableMeta.setTableName("shop.sku");
+        for (String name : new String[] {"ID", "1E3", "DESC"}) {
+            ColumnMeta column = new ColumnMeta();
+            column.setColumnName(name);
+            column.setDataType(Types.INTEGER);
+            tableMeta.getAllColumns().put(name, column);
+        }
+        IndexMeta primary = new IndexMeta();
+        primary.setIndextype(IndexType.PRIMARY);
+        primary.setValues(Collections.singletonList(tableMeta.getColumnMeta("ID")));
+        tableMeta.getAllIndexes().put("PRIMARY", primary);
+    }
+
+    @AfterEach
+    void tearDown() throws SQLException {
+        if (connection != null) {
+            connection.close();
+        }
+    }
+
+    @Test
+    void testMultiUpdateImagesAndUndo() throws SQLException {
+        String first = "UPDATE shop.sku SET `1E3` = 43, `desc` = 11 WHERE id = 1";
+        String second = "UPDATE shop.sku SET `1E3` = 85, `desc` = 21 WHERE id = 2";
+        List<SQLRecognizer> recognizers = SQLVisitorFactory.get(first + ";" + second, JdbcConstants.MYSQL);
+        assertEquals(2, recognizers.size());
+        MultiUpdateExecutor<Integer, Statement> executor =
+                spy(new MultiUpdateExecutor<>(statementProxy, null, recognizers));
+        doReturn(tableMeta).when(executor).getTableMeta(anyString());
+        TableRecords before = executor.beforeImage();
+        assertEquals(values(42, 84), imageValues(before));
+        assertEquals(values(10, 20), imageValues(before, "DESC"));
+        assertEquals(1, statement.executeUpdate(first));
+        assertEquals(1, statement.executeUpdate(second));
+        TableRecords after = executor.afterImage(before);
+        assertEquals(values(43, 85), imageValues(after));
+        assertEquals(values(11, 21), imageValues(after, "DESC"));
+        connection.commit();
+        new MySQLUndoUpdateExecutor(executor.buildUndoItem(before, after)).executeOn(connectionProxy);
+        connection.commit();
+        assertRows(42, 84, 126);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"`shop`.`sku`.`1E3`", "shop.sku.`1E3`", "`shop`.sku.`1E3`", "shop.`sku`.`1E3`"})
+    void testQualifiedUpdateImagesAndUndo(String column) throws SQLException {
+        String sql = "UPDATE shop.sku SET " + column + " = 43 WHERE id = 1";
+        SQLRecognizer recognizer =
+                SQLVisitorFactory.get(sql, JdbcConstants.MYSQL).get(0);
+        UpdateExecutor<Integer, Statement> executor = spy(new UpdateExecutor<>(statementProxy, null, recognizer));
+        doReturn(tableMeta).when(executor).getTableMeta(anyString());
+        TableRecords before = executor.beforeImage();
+        assertEquals(Collections.singletonMap(1, 42), imageValues(before));
+        assertEquals(1, statement.executeUpdate(sql));
+        TableRecords after = executor.afterImage(before);
+        assertEquals(Collections.singletonMap(1, 43), imageValues(after));
+        connection.commit();
+        new MySQLUndoUpdateExecutor(executor.buildUndoItem(before, after)).executeOn(connectionProxy);
+        connection.commit();
+        assertRows(42, 84, 126);
+    }
+
+    @Test
+    void testDeleteImageAndUndo() throws SQLException {
+        String sql = "DELETE FROM shop.sku WHERE id = 1";
+        SQLRecognizer recognizer =
+                SQLVisitorFactory.get(sql, JdbcConstants.MYSQL).get(0);
+        DeleteExecutor<Integer, Statement> executor = spy(new DeleteExecutor<>(statementProxy, null, recognizer));
+        doReturn(tableMeta).when(executor).getTableMeta(anyString());
+        TableRecords before = executor.beforeImage();
+        assertEquals(Collections.singletonMap(1, 42), imageValues(before));
+        assertEquals(1, statement.executeUpdate(sql));
+        connection.commit();
+        try (ResultSet rows = statement.executeQuery("SELECT COUNT(*) FROM shop.sku WHERE id = 1")) {
+            assertTrue(rows.next());
+            assertEquals(0, rows.getInt(1));
+        }
+        new MySQLUndoDeleteExecutor(executor.buildUndoItem(before, executor.afterImage(before)))
+                .executeOn(connectionProxy);
+        connection.commit();
+        assertRows(42, 84, 126);
+    }
+
+    private static Map<Integer, Integer> imageValues(TableRecords image) {
+        return imageValues(image, "1E3");
+    }
+
+    private static Map<Integer, Integer> imageValues(TableRecords image, String columnName) {
+        Map<Integer, Integer> values = new HashMap<>();
+        image.getRows().forEach(row -> {
+            Map<String, Object> fields = new HashMap<>();
+            for (Field field : row.getFields()) {
+                fields.put(field.getName(), field.getValue());
+            }
+            values.put((Integer) fields.get("ID"), (Integer) fields.get(columnName));
+        });
+        return values;
+    }
+
+    private static Map<Integer, Integer> values(int first, int second) {
+        Map<Integer, Integer> values = new HashMap<>();
+        values.put(1, first);
+        values.put(2, second);
+        return values;
+    }
+
+    private void assertRows(int first, int second, int third) throws SQLException {
+        try (ResultSet rows = statement.executeQuery("SELECT id, `1E3`, `desc` FROM shop.sku ORDER BY id")) {
+            int id = 0;
+            for (int expected : new int[] {first, second, third}) {
+                assertTrue(rows.next());
+                assertEquals(++id, rows.getInt(1));
+                assertEquals(expected, rows.getInt(2));
+                assertEquals(id * 10, rows.getInt(3));
+            }
+            assertFalse(rows.next());
+        }
+    }
+}
