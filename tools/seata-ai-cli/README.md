@@ -18,9 +18,11 @@ limitations under the License.
 # Seata AI CLI
 
 The Seata AI CLI development package provides command discovery, validated JSON
-invocation, structured output, and local connection profiles for scripts and agents.
+invocation, structured output, local connection profiles and browser login for scripts and agents.
 
 Use Node.js 22.13 or later in the 22 series, or 24.19 or later in the 24 series.
+On macOS the build requires Xcode Command Line Tools for the Keychain and file
+lock helper. Build the npm package on the platform where it will run.
 
 ```sh
 npm ci --ignore-scripts
@@ -84,6 +86,40 @@ HTTP management endpoints require a development profile, a loopback host
 and explicit target acceptance. For that exception, a new profile defaults
 to `require_https: false`. An explicit or retained `require_https: true`
 rejects HTTP even with target acceptance. Production requires HTTPS.
+
+### Browser login
+
+Review the Console, Naming endpoint, proxy, CA and storage settings before
+passing `--accept-target true` to `profile create` or `profile update`.
+The login adapter supports `compatibility_id` set to `seata-src-41694e14`.
+The default `keyring_required` policy uses macOS Keychain or Linux Secret
+Service via `/usr/bin/secret-tool`. Linux also requires `/usr/bin/flock`.
+Set `policy.storage_policy` to `protected_file` to explicitly allow a
+plaintext token in a private file with mode 0600.
+
+```sh
+node dist/cli.js auth login --profile prod
+node dist/cli.js auth login status --profile prod --flow-id "$FLOW_ID"
+node dist/cli.js auth login cancel --profile prod --flow-id "$FLOW_ID"
+node dist/cli.js auth status --profile prod
+node dist/cli.js auth logout --profile prod
+```
+
+Open the returned `verification_url` in a browser on the same host. Keep the
+link private and use `data.flow_id` for `FLOW_ID` in the examples. The link
+expires after five minutes. Repeating the command during a pending login
+returns the existing flow ID. Cancel that flow to obtain a fresh link.
+For a noninteractive CLI, set `SEATA_AI_LOCAL_AUTH=shared_loopback` only
+when the browser can reach the same loopback interface.
+
+`auth status` checks local state. Adding `--verify true` sends a namespace
+read to the accepted Naming endpoint. HTTP 401 invalidates the credential
+used for the request. A successful read alone cannot prove token validity.
+Logout, deleting the profile and changing the accepted target invalidate
+the local binding and cancel pending logins. When cleanup is pending,
+run `auth status` again to retry it.
+
+### Verification
 
 Run `npm test` for the protocol tests. With Python 3.11 or newer, install the
 dependencies in `test/requirements.txt` and run `npm run check` to include

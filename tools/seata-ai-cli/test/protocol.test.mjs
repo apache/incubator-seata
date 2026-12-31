@@ -38,7 +38,7 @@ after(() => rmSync(sandbox, { recursive: true, force: true }));
 const run = (args, input, state = "default") =>
   spawnSync(process.execPath, [resolve(root, "dist/cli.js"), ...args], {
     input,
-    env: { ...process.env, SEATA_AI_STATE_DIR: resolve(sandbox, state) },
+    env: { ...process.env, SEATA_AI_LOCAL_AUTH: "shared_loopback", SEATA_AI_STATE_DIR: resolve(sandbox, state) },
     encoding: "utf8",
     cwd: "/tmp",
     timeout: 10000,
@@ -55,14 +55,21 @@ test("public invoke schema accepts every registered target and rejects delegatio
   for (const spec of targets) {
     const example = json("test/contract/r11/examples/invocations/" + spec.id + ".json");
     assert.equal(accepts(example), true, spec.id);
-    if (["profile.get", "profile.update", "profile.use", "profile.delete"].includes(spec.id)) {
+    if (spec.id.startsWith("auth.") || ["profile.get", "profile.update", "profile.use", "profile.delete"].includes(spec.id)) {
       const create = json("test/contract/r11/examples/invocations/profile.create.json");
       const prepared = run(["invoke"], JSON.stringify(create), spec.id);
       assert.equal(prepared.status, 0, prepared.stderr);
     }
     const child = run(["invoke"], JSON.stringify(example), spec.id);
-    assert.equal(child.status, 0, child.stderr);
-    const envelope = JSON.parse(child.stdout);
+    // The fixture profile is unverified and the example flow is fictional.
+    const expected = {
+      "auth.login": [6, "trust_required"],
+      "auth.login.status": [7, "auth_flow_not_found"],
+      "auth.login.cancel": [7, "auth_flow_not_found"],
+    }[spec.id];
+    assert.equal(child.status, expected?.[0] ?? 0, child.stderr);
+    const envelope = JSON.parse(expected ? child.stderr : child.stdout);
+    if (expected) assert.equal(envelope.error.subtype, expected[1]);
     assert.equal(envelope.command, spec.id);
     assert.equal(envelope.meta.invoked_via, "system.invoke");
   }
@@ -105,16 +112,17 @@ test("registered command IDs, flags and independent invocation fixtures agree", 
     ajv.compile(outputSchemas[spec.id]);
   }
 });
-test("capabilities lists framework and profile commands without creating a store", () => {
+test("capabilities lists framework, profile and auth commands without creating a store", () => {
   const result = run(["capabilities"]);
   assert.equal(result.status, 0, result.stderr);
   const data = JSON.parse(result.stdout).data;
   assert.deepEqual(data.commands.map(command => command.command_id).sort(), [
+    "auth.login", "auth.login.cancel", "auth.login.status", "auth.logout", "auth.status",
     "profile.create", "profile.delete", "profile.get", "profile.list", "profile.update", "profile.use",
     "system.capabilities", "system.help", "system.invoke", "system.schema", "system.version",
   ]);
   assert.ok(data.commands.every(command => command.status === "available"));
-  assert.ok(data.commands.every(command => command.backends ===
+  assert.ok(data.commands.filter(command => !command.command_id.startsWith("auth.")).every(command => command.backends ===
     (command.command_id.startsWith("profile.") ? "filesystem" : "local")));
   assert.equal(data.runtime.management_reachable, "not_evaluated");
   assert.equal(data.runtime.storage_safe, "not_evaluated");

@@ -21,6 +21,7 @@ import {
   lstatSync,
   statfsSync,
 } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import { resolve, parse, sep } from "node:path";
 import { CliError } from "../protocol/error.js";
@@ -288,6 +289,27 @@ export class PrivateDirectory {
       found = true;
     }
     return found;
+  }
+  lock(name: string): number {
+    const fd = this.file(name);
+    // flock(2) locks the inherited open file description; parent retains it until close.
+    const darwin = process.platform === "darwin";
+    const helper = fileURLToPath(new URL("../native/seata-darwin-helper", import.meta.url));
+    const result = spawnSync(darwin ? helper : "/usr/bin/flock", darwin
+      ? ["lock"] : ["-xn", "3"], {
+      stdio: ["ignore", "ignore", "ignore", fd],
+      timeout: 5000,
+      env: { PATH: "/usr/bin:/bin", LANG: "C" },
+    });
+    if (result.status !== 0) {
+      closeSync(fd);
+      throw new CliError(
+        "conflict",
+        "store_busy",
+        "OS lifetime lock unavailable or held by another process.",
+      );
+    }
+    return fd;
   }
   close(): void {
     closeSync(this.fd);

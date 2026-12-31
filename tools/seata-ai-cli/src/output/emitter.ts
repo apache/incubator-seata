@@ -33,6 +33,8 @@ export function envelope(
   error?: unknown,
   invoked = false,
   clientRequestId?: string,
+  warnings: Obj[] = [],
+  timeoutMs = 30000,
 ): Result {
   const failure = error === undefined ? undefined : safeError(error);
   const state =
@@ -52,9 +54,20 @@ export function envelope(
       ...(invoked ? { invoked_via: "system.invoke" } : {}),
       ...(clientRequestId !== undefined ? { client_request_id: clientRequestId } : {}),
     },
-    warnings: [],
+    warnings,
   };
   if (data) result.data = data;
+  if (!failure && data?.flow_state === "pending" && ["auth.login", "auth.login.status"].includes(command)) {
+    result.state = "pending";
+    result.continuation = {
+      reason: "authentication_pending",
+      not_before_ms: 1000,
+      invocation: {
+        protocol_version: "0.1", contract_revision: "R9", command: "auth.login.status",
+        context, input: { flow_id: data.flow_id ?? null }, options: { timeout_ms: timeoutMs },
+      },
+    };
+  }
   if (failure)
     result.error = {
       type: failure.type,
@@ -73,7 +86,7 @@ export function wireResult(value: Obj): Result {
       "Invalid output envelope.",
     );
   const state = str(value.state);
-  if (state === "completed")
+  if (state === "completed" || state === "pending")
     return { envelope: value, exit: 0, stream: "stdout" };
   const error = object(value.error),
     type = str(error.type);

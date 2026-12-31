@@ -103,6 +103,13 @@ export function renderHelp(path: string[], field?: string): string {
         "  --" + key.replaceAll("_", "-") + " <" + String(def.type ?? "JSON") + "> (" + group + ")",
       );
     }
+  if (exact.id === "auth.status")
+    lines.push("With --verify true, read the Naming namespace endpoint. HTTP 401 invalidates the tested credential.");
+  if (exact.id === "auth.login")
+    lines.push(
+      "Open verification_url in a browser on this host. Keep the URL private.",
+      "Check or cancel the pending login with auth login status or auth login cancel.",
+    );
   lines.push(
     "Output: " + exact.output_contract,
     "Objects and arrays are passed as a single JSON argument.",

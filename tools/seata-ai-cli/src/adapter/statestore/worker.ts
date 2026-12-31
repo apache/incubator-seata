@@ -323,6 +323,65 @@ function profileList(): Obj {
   }
   return { profiles, current_profile: current };
 }
+function invalidateAuthentication(p: Obj): void {
+  const time = now();
+  const id = str(p.profile_id);
+  run(
+    "UPDATE credential_metadata SET status='cleanup_pending',updated_at=? WHERE profile_id=? AND status IN ('active','staged')",
+    time,
+    id,
+  );
+  run(
+    "UPDATE profiles SET auth_generation=auth_generation+1,active_credential_ref=NULL,updated_at=? WHERE profile_id=?",
+    time,
+    id,
+  );
+  run(
+    "UPDATE auth_flows SET state='cancelled',terminal_at=? WHERE profile_id=? AND state IN ('pending','submitting')",
+    time,
+    id,
+  );
+}
+function expireFlows(): void {
+  const time = now();
+  run("UPDATE auth_flows SET state='expired',terminal_at=expires_at,reason_json=? WHERE state IN ('pending','submitting') AND expires_at<=?",
+    canonical({ subtype: "auth_flow_expired" }), time);
+  run("UPDATE auth_flows SET state='failed',terminal_at=strftime('%Y-%m-%dT%H:%M:%fZ',heartbeat_at,'+10 seconds'),reason_json=? WHERE state IN ('pending','submitting') AND heartbeat_at<?",
+    canonical({ subtype: "helper_unavailable" }), new Date(Date.now() - 10000).toISOString());
+  run("UPDATE credential_metadata SET status='cleanup_pending',updated_at=? WHERE status='staged' AND flow_id IN (SELECT flow_id FROM auth_flows WHERE state IN ('expired','failed','cancelled'))", time);
+  // Once terminal history and all credential metadata have gone, the flow
+  // cannot stage another write or be selected by a future cleanup.
+  const expired = database().prepare(
+    `DELETE FROM auth_flows WHERE flow_id IN (
+       SELECT flow_id FROM auth_flows WHERE terminal_at<?
+       AND NOT EXISTS (SELECT 1 FROM credential_metadata WHERE flow_id=auth_flows.flow_id)
+       LIMIT 128
+     ) RETURNING flow_id`,
+  ).all(new Date(Date.now() - 86400000).toISOString());
+  if (directory && expired.length) {
+    directory.assertCurrent();
+    for (const { flow_id } of expired) {
+      if (typeof flow_id !== "string" || !/^[0-9a-f-]{36}$/.test(flow_id)) continue;
+      try { unlinkSync(directory.path + "/auth-flow-" + flow_id + ".lock"); }
+      catch { /* A helper may never have started. Lock cleanup is best effort. */ }
+    }
+  }
+}
+function visibleFlow(args: Obj): Obj | undefined {
+  return row(
+    `SELECT * FROM auth_flows WHERE flow_id=?
+     AND (profile_label=? OR profile_id IN (SELECT profile_id FROM profiles WHERE name=? AND deleted_at IS NULL))
+     AND (terminal_at IS NULL OR terminal_at>=?)`,
+    str(args.flow_id), str(args.name), str(args.name), new Date(Date.now() - 86400000).toISOString(),
+  );
+}
+function publicFlow(args: Obj): Obj | null {
+  const flow = visibleFlow(args);
+  if (!flow) return null;
+  return { flow_id: flow.flow_id ?? null, flow_state: flow.state === "submitting" ? "pending" : flow.state ?? null,
+    phase: flow.state ?? null, reason: flow.reason_json === null ? null : decode(flow.reason_json),
+    expires_at: flow.expires_at ?? null, terminal_at: flow.terminal_at ?? null };
+}
 function op(name: string, args: Obj): Obj {
   if (name === "close") {
     db?.close();
@@ -390,6 +449,8 @@ function op(name: string, args: Obj): Obj {
         const config = object(args.config);
         if (config.name !== p.name && row("SELECT 1 FROM profiles WHERE name=? AND deleted_at IS NULL", str(config.name)))
           throw new CliError("conflict", "profile_exists", "A live profile already uses this name.");
+        const authInvalidated = p.target_digest !== args.target_digest || p.trust_digest !== args.trust_digest;
+        if (authInvalidated) invalidateAuthentication(p);
         run(
           "UPDATE profiles SET name=?,revision=?,config_json=?,target_digest=?,trust_digest=?,updated_at=? WHERE profile_id=?",
           str(config.name),
@@ -402,6 +463,7 @@ function op(name: string, args: Obj): Obj {
         );
         return {
           profile: publicProfile(profile(str(config.name))),
+          auth_invalidated: authInvalidated,
         };
       });
     case "profile.use":
@@ -422,6 +484,7 @@ function op(name: string, args: Obj): Obj {
             "state_changed",
             "Profile revision changed.",
           );
+        invalidateAuthentication(p);
         run(
           "UPDATE profiles SET deleted_at=? WHERE profile_id=?",
           now(),
@@ -435,6 +498,278 @@ function op(name: string, args: Obj): Obj {
           deleted_profile_id: p.profile_id ?? null,
         };
       });
+    case "auth.logout":
+      return tx(() => {
+        const p = profile(str(args.name));
+        invalidateAuthentication(p);
+        return {
+          authenticated: false,
+          auth_generation: Number(p.auth_generation) + 1,
+          credential_cleanup: "pending",
+        };
+      });
+    case "auth.status": {
+      const p = profile(str(args.name));
+      return {
+        authenticated: p.active_credential_ref !== null,
+        generation: p.auth_generation ?? null,
+        storage:
+          object(decode(p.config_json).policy).storage_policy ??
+          "keyring_required",
+        verification: "not_evaluated",
+        expiry_hint: null,
+      };
+    }
+    case "auth.binding": {
+      const p = row(
+        `SELECT p.*, c.provider FROM profiles p LEFT JOIN credential_metadata c
+           ON c.credential_ref=p.active_credential_ref AND c.profile_id=p.profile_id
+           AND c.auth_generation=p.auth_generation AND c.status='active'
+         WHERE ${args.profile_id ? "p.profile_id" : "p.name"}=? AND p.deleted_at IS NULL`,
+        str(args.profile_id ?? args.name));
+      if (!p) throw new CliError("config", "profile_not_found", "Profile does not exist.");
+      if (p.active_credential_ref !== null && p.provider === null)
+        throw new CliError("policy", "store_unsafe", "Active credential binding is inconsistent.");
+      const credential = p.active_credential_ref === null ? null : {
+        credential_ref: p.active_credential_ref ?? null, provider: p.provider ?? null, auth_generation: p.auth_generation ?? null,
+      };
+      return { profile: { ...storedProfile(p), auth_generation: p.auth_generation ?? null }, credential,
+        target_digest: p.target_digest ?? null, trust_digest: p.trust_digest ?? null,
+        state_store_id: row("SELECT state_store_id FROM store_meta")?.state_store_id ?? null };
+    }
+    case "credential.cleanup.list":
+      return tx(() => {
+        if (args.reap_flows === true) expireFlows();
+        const credentials = database().prepare(
+          `SELECT credential_ref,provider,flow_id FROM credential_metadata c
+           WHERE status IN ('retired','cleanup_pending')
+           AND NOT EXISTS (SELECT 1 FROM profiles p WHERE p.active_credential_ref=c.credential_ref)
+           ORDER BY c.updated_at, c.credential_ref LIMIT 128`,
+        ).all().map(r => object(r));
+        return { credentials,
+          state_store_id: row("SELECT state_store_id FROM store_meta")?.state_store_id ?? null };
+      });
+    case "credential.invalidate":
+      return tx(() => {
+        // A rejected read concerns only its original binding. A newer login
+        // may already be in progress, even if the profile has been renamed.
+        const id = str(args.profile_id), ref = str(args.credential_ref);
+        if (!row("SELECT 1 FROM profiles WHERE profile_id=? AND active_credential_ref=? AND deleted_at IS NULL", id, ref))
+          return { changed: false };
+        run("UPDATE profiles SET active_credential_ref=NULL,updated_at=? WHERE profile_id=?", now(), id);
+        run("UPDATE credential_metadata SET status='cleanup_pending',updated_at=? WHERE credential_ref=?", now(), ref);
+        return { changed: true };
+      });
+    case "credential.cleanup.attempt":
+      return tx(() => {
+        run("UPDATE credential_metadata SET updated_at=? WHERE credential_ref=? AND status IN ('retired','cleanup_pending')",
+          now(), str(args.credential_ref));
+        return {};
+      });
+    case "credential.cleanup.done":
+      return tx(() => {
+        run("DELETE FROM credential_metadata WHERE credential_ref=? AND status IN ('retired','cleanup_pending') AND NOT EXISTS (SELECT 1 FROM profiles WHERE active_credential_ref=credential_metadata.credential_ref)", str(args.credential_ref));
+        return {};
+      });
+    case "flow.create":
+      return tx(() => {
+        expireFlows();
+        const p = profile(str(args.name));
+        if (args.expected_revision !== undefined && args.expected_revision !== p.revision)
+          throw new CliError("conflict", "state_changed", "Profile changed before login started.");
+        const existing = row(
+          "SELECT * FROM auth_flows WHERE profile_id=? AND state IN ('pending','submitting')",
+          str(p.profile_id),
+        );
+        if (existing) return { flow: existing, created: false };
+        const id = randomUUID(),
+          time = now();
+        run(
+          "INSERT INTO auth_flows(flow_id,profile_id,profile_label,auth_generation,target_digest,trust_digest,helper_instance_id,state,created_at,expires_at,heartbeat_at) VALUES(?,?,?,?,?,?,?,'pending',?,?,?)",
+          id,
+          str(p.profile_id),
+          str(p.name),
+          Number(p.auth_generation),
+          str(p.target_digest),
+          str(p.trust_digest),
+          randomUUID(),
+          time,
+          new Date(Date.now() + 300000).toISOString(),
+          time,
+        );
+        return {
+          flow: row("SELECT * FROM auth_flows WHERE flow_id=?", id) ?? {},
+          created: true,
+        };
+      });
+    case "flow.submit":
+      return tx(() => {
+        expireFlows();
+        const f = row(
+          "SELECT * FROM auth_flows WHERE flow_id=?",
+          str(args.flow_id),
+        );
+        if (!f || f.state !== "pending" || str(f.expires_at) <= now())
+          throw new CliError(
+            "conflict",
+            "state_changed",
+            "Flow cannot accept another submission.",
+          );
+        run(
+          "UPDATE auth_flows SET state='submitting' WHERE flow_id=?",
+          str(f.flow_id),
+        );
+        return {};
+      });
+    case "flow.stage":
+      return tx(() => {
+        expireFlows();
+        const f = row(
+          "SELECT * FROM auth_flows WHERE flow_id=?",
+          str(args.flow_id),
+        );
+        if (!f || f.state !== "submitting")
+          throw new CliError(
+            "conflict",
+            "state_changed",
+            "Flow is not submitting.",
+          );
+        const reference = randomUUID();
+        run(
+          "INSERT INTO credential_metadata(credential_ref,flow_id,profile_id,auth_generation,provider,status,created_at,updated_at) VALUES(?,?,?,?,?,'staged',?,?)",
+          reference,
+          str(f.flow_id),
+          str(f.profile_id),
+          Number(f.auth_generation),
+          str(args.provider),
+          now(),
+          now(),
+        );
+        return { credential_ref: reference };
+      });
+    case "flow.activate":
+      return tx(() => {
+        expireFlows();
+        const f = row(
+          "SELECT * FROM auth_flows WHERE flow_id=?",
+          str(args.flow_id),
+        );
+        const p = f
+          ? row(
+              "SELECT * FROM profiles WHERE profile_id=? AND deleted_at IS NULL",
+              str(f.profile_id),
+            )
+          : undefined;
+        const c = row(
+          "SELECT * FROM credential_metadata WHERE credential_ref=? AND status='staged'",
+          str(args.credential_ref),
+        );
+        if (
+          !f ||
+          !p ||
+          !c ||
+          f.state !== "submitting" ||
+          str(f.expires_at) <= now() ||
+          f.auth_generation !== p.auth_generation ||
+          f.target_digest !== p.target_digest ||
+          f.trust_digest !== p.trust_digest ||
+          c.profile_id !== p.profile_id ||
+          c.auth_generation !== p.auth_generation ||
+          c.flow_id !== f.flow_id
+        )
+          throw new CliError(
+            "conflict",
+            "state_changed",
+            "Flow was cancelled, expired, or fenced.",
+          );
+        run(
+          "UPDATE credential_metadata SET status='retired',updated_at=? WHERE profile_id=? AND status='active'",
+          now(),
+          str(p.profile_id),
+        );
+        run(
+          "UPDATE credential_metadata SET status='active',updated_at=? WHERE credential_ref=?",
+          now(),
+          str(c.credential_ref),
+        );
+        run(
+          "UPDATE profiles SET active_credential_ref=? WHERE profile_id=?",
+          str(c.credential_ref),
+          str(p.profile_id),
+        );
+        run(
+          "UPDATE auth_flows SET state='authenticated',terminal_at=? WHERE flow_id=?",
+          now(),
+          str(f.flow_id),
+        );
+        return { authenticated: true };
+      });
+    case "flow.status": {
+      const result = tx(() => { expireFlows(); return publicFlow(args); });
+      if (result === null)
+        throw new CliError("not_found", "auth_flow_not_found", "Authentication flow does not exist or its retention period has ended.");
+      return result;
+    }
+    case "flow.helper":
+      return tx(() => {
+        expireFlows();
+        const flow = row("SELECT * FROM auth_flows WHERE flow_id=? AND helper_instance_id=? AND state IN ('pending','submitting')",
+          str(args.flow_id), str(args.helper_instance_id));
+        const p = flow ? row("SELECT * FROM profiles WHERE profile_id=? AND deleted_at IS NULL", str(flow.profile_id)) : undefined;
+        if (!flow || !p || flow.auth_generation !== p.auth_generation || flow.target_digest !== p.target_digest || flow.trust_digest !== p.trust_digest)
+          throw new CliError("authentication", "auth_flow_unavailable", "Login flow is no longer active for this target.");
+        return { profile: { ...storedProfile(p), auth_generation: p.auth_generation ?? null }, flow, state_store_id: row("SELECT state_store_id FROM store_meta")?.state_store_id ?? null };
+      });
+    case "flow.heartbeat":
+      return tx(() => {
+        expireFlows();
+        const flow = row("SELECT * FROM auth_flows WHERE flow_id=? AND helper_instance_id=?",
+          str(args.flow_id), str(args.helper_instance_id));
+        if (!flow) throw new CliError("not_found", "auth_flow_not_found", "Authentication helper binding does not exist.");
+        const active = ["pending", "submitting"].includes(str(flow.state));
+        if (active) run("UPDATE auth_flows SET heartbeat_at=? WHERE flow_id=?", now(), str(flow.flow_id));
+        return { active, flow_state: flow.state ?? null };
+      });
+    case "flow.fail":
+      return tx(() => {
+        const reasons = ["helper_unavailable", "login_rejected", "login_transport_failed", "credential_store_unavailable", "invalid_credential", "ca_changed", "unsafe_ca_file"];
+        const reason = str(args.reason);
+        if (!reasons.includes(reason)) throw new CliError("internal", "contract_violation", "Invalid flow failure reason.");
+        expireFlows();
+        run("UPDATE auth_flows SET state='failed',terminal_at=?,reason_json=? WHERE flow_id=? AND helper_instance_id=? AND state IN ('pending','submitting')",
+          now(), canonical({ subtype: reason }), str(args.flow_id), str(args.helper_instance_id));
+        run("UPDATE credential_metadata SET status='cleanup_pending',updated_at=? WHERE status='staged' AND flow_id IN (SELECT flow_id FROM auth_flows WHERE flow_id=? AND helper_instance_id=? AND state='failed')",
+          now(), str(args.flow_id), str(args.helper_instance_id));
+        return {};
+      });
+    case "flow.cancel": {
+      const result = tx(() => {
+        expireFlows();
+        const f = visibleFlow(args);
+        if (!f) return null;
+        const changed = ["pending", "submitting"].includes(str(f.state));
+        if (changed) {
+          run(
+            "UPDATE auth_flows SET state='cancelled',terminal_at=? WHERE flow_id=?",
+            now(),
+            str(f.flow_id),
+          );
+          run(
+            "UPDATE credential_metadata SET status='cleanup_pending',updated_at=? WHERE flow_id=? AND status='staged'",
+            now(),
+            str(f.flow_id),
+          );
+        }
+        return {
+          flow_id: f.flow_id ?? null,
+          flow_state: changed ? "cancelled" : (f.state ?? null),
+          changed,
+        };
+      });
+      if (result === null)
+        throw new CliError("not_found", "auth_flow_not_found", "Authentication flow does not exist or its retention period has ended.");
+      return result;
+    }
     default:
       throw new CliError(
         "internal",

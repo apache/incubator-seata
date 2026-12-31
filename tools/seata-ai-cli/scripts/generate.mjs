@@ -42,7 +42,7 @@ for (const c of contracts) {
     Object.fromEntries(
       ["profile", "namespace", "cluster", "vgroup"].map((k) => [k, string]),
     ),
-    c.remote ? ["profile"] : [],
+    c.remote || c.id.startsWith("auth.") ? ["profile"] : [],
   );
   context.not = {
     required: ["cluster", "vgroup"],
@@ -110,6 +110,8 @@ await copyFile(resolve(root, "src/adapter/statestore/schema.sql"), resolve(root,
 
 const envelope = await read("src/protocol/envelope.schema.json");
 envelope.properties.command = { enum: registry.map(spec => spec.id) };
+envelope.properties.continuation.properties.invocation =
+  registry.find(spec => spec.id === "auth.login.status").invocation;
 await write("schemas/envelope.schema.json", envelope);
 const files = [
   "api/store/schema.sql",

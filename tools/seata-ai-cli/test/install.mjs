@@ -12,6 +12,7 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+import { constants } from "node:fs";
 import { mkdtemp, mkdir, readFile, access, rename } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -42,6 +43,7 @@ const pack = JSON.parse(
 const packed = new Set(pack.files.map((f) => f.path));
 for (const name of [
   "dist/cli.js",
+  "dist/adapter/auth/helper.js",
   "api/protocol/registry.json",
   "api/protocol/outputs.json",
   "api/store/schema.sql",
@@ -115,6 +117,8 @@ const expectedComponents = Object.entries(lock.packages).filter(([path, entry]) 
 assert.deepEqual(sbom.components.map(component => `${component.name}@${component.version}`).sort(), expectedComponents);
 const shim = join(prefix, "node_modules/.bin/seata-ai");
 await access(shim);
+if (process.platform === "darwin")
+  await access(join(installed, "dist/native/seata-darwin-helper"), constants.X_OK);
 
 const version = JSON.parse(run(shim, ["version"], { cwd: temp }).stdout);
 assert.equal(version.ok, true);
@@ -123,6 +127,10 @@ assert.equal(version.data.state_store_id, null);
 const listing = run(shim, ["profile", "list"], { cwd: temp });
 assert.deepEqual(JSON.parse(listing.stdout).data, { profiles: [], current_profile: null });
 assert.match(JSON.parse(run(shim, ["version"]).stdout).data.state_store_id, /^[0-9a-f-]{36}$/);
+const fixture = join(root, "test/contract/r11/examples/invocations/profile.create.json");
+run(shim, ["invoke", "--file", fixture], { cwd: temp });
+const status = run(shim, ["auth", "status", "--profile", "prod"], { cwd: temp });
+assert.equal(JSON.parse(status.stdout).data.authenticated, false);
 const schema = JSON.parse(run(shim, ["schema", "system.invoke"], { cwd: temp }).stdout);
 assert.equal(schema.data.command_id, "system.invoke");
 assert.ok(schema.data.invocation_schema.oneOf.length > 0);
