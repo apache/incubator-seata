@@ -57,6 +57,10 @@ The executable JAR will be created at `target/seata-benchmark-cli.jar`
 
 ## Usage
 
+The CLI exits with code `1` if every measured transaction attempt fails to begin.
+Mixed results still exit with code `0` by default. The final report and any requested
+CSV are produced before the exit code is returned.
+
 ### Basic Usage
 
 ```bash

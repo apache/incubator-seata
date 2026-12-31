@@ -64,5 +64,6 @@ public final class BenchmarkConstants {
     public static final String STATUS_COMPENSATED = "Compensated";
     public static final String STATUS_COMPENSATION_FAILED = "CompensationFailed";
     public static final String STATUS_FAILED = "Failed";
+    public static final String STATUS_BEGIN_FAILED = "BeginFailed";
     public static final String STATUS_UNKNOWN = "Unknown";
 }

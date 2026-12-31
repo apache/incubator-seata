@@ -27,6 +27,7 @@ import org.apache.seata.benchmark.saga.PaymentDbSagaService;
 import org.apache.seata.benchmark.saga.PaymentSagaService;
 import org.apache.seata.benchmark.saga.SagaDbEnvironment;
 import org.apache.seata.benchmark.saga.SimpleSpelExpressionFactory;
+import org.apache.seata.common.exception.FrameworkException;
 import org.apache.seata.core.exception.TransactionException;
 import org.apache.seata.core.model.GlobalStatus;
 import org.apache.seata.saga.engine.StateMachineEngine;
@@ -51,6 +52,7 @@ import java.util.Map;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicLong;
 
+import static org.apache.seata.benchmark.constant.BenchmarkConstants.STATUS_BEGIN_FAILED;
 import static org.apache.seata.benchmark.constant.BenchmarkConstants.STATUS_COMMITTED;
 import static org.apache.seata.benchmark.constant.BenchmarkConstants.STATUS_COMPENSATED;
 import static org.apache.seata.benchmark.constant.BenchmarkConstants.STATUS_COMPENSATION_FAILED;
@@ -141,15 +143,20 @@ public class SagaModeExecutor implements TransactionExecutor {
     private TransactionRecord executeMockMode() {
         GlobalTransaction tx = GlobalTransactionContext.getCurrentOrCreate();
         long startTime = System.currentTimeMillis();
-        String xid = null;
         String status = STATUS_UNKNOWN;
         int branchCount = config.getBranches();
         boolean success = false;
 
         try {
             tx.begin(30000, "benchmark-saga-tx");
-            xid = tx.getXid();
+        } catch (TransactionException | FrameworkException e) {
+            LOGGER.debug("Transaction start failed: {}", e.getMessage());
+            long duration = System.currentTimeMillis() - startTime;
+            return new TransactionRecord(null, STATUS_BEGIN_FAILED, duration, branchCount, false);
+        }
 
+        String xid = tx.getXid();
+        try {
             // Simulate Saga actions (forward phase)
             for (int i = 0; i < branchCount; i++) {
                 simulateSagaAction(i);

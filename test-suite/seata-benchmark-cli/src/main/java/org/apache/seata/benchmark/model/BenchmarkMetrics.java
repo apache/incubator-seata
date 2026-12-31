@@ -32,6 +32,8 @@ public class BenchmarkMetrics {
     private final AtomicLong totalCount = new AtomicLong(0);
     private final AtomicLong successCount = new AtomicLong(0);
     private final AtomicLong failedCount = new AtomicLong(0);
+    // Update this counter and totalCount under the same lock as the warmup reset.
+    private long beginFailedCount;
     private final AtomicLong committedCount = new AtomicLong(0);
     private final AtomicLong compensatedCount = new AtomicLong(0);
     private final AtomicLong compensationFailedCount = new AtomicLong(0);
@@ -47,19 +49,19 @@ public class BenchmarkMetrics {
     private volatile LatencyStats cachedStats = null;
     private volatile long lastStatsUpdateTime = 0;
 
-    public void recordSuccess(long latencyMs) {
+    public synchronized void recordSuccess(long latencyMs) {
         totalCount.incrementAndGet();
         successCount.incrementAndGet();
         addLatencySample(latencyMs);
     }
 
-    public void recordFailure(long latencyMs) {
+    public synchronized void recordFailure(long latencyMs) {
         totalCount.incrementAndGet();
         failedCount.incrementAndGet();
         addLatencySample(latencyMs);
     }
 
-    public void recordTransaction(String status, long latencyMs) {
+    public synchronized void recordTransaction(String status, long latencyMs) {
         totalCount.incrementAndGet();
 
         if (BenchmarkConstants.STATUS_COMMITTED.equals(status)) {
@@ -71,6 +73,9 @@ public class BenchmarkMetrics {
         } else if (BenchmarkConstants.STATUS_COMPENSATION_FAILED.equals(status)) {
             compensationFailedCount.incrementAndGet();
             failedCount.incrementAndGet();
+        } else if (BenchmarkConstants.STATUS_BEGIN_FAILED.equals(status)) {
+            beginFailedCount++;
+            failedCount.incrementAndGet();
         } else if (BenchmarkConstants.STATUS_FAILED.equals(status)
                 || BenchmarkConstants.STATUS_ROLLBACKED.equals(status)) {
             failedCount.incrementAndGet();
@@ -80,6 +85,10 @@ public class BenchmarkMetrics {
         }
 
         addLatencySample(latencyMs);
+    }
+
+    public synchronized boolean allTransactionStartsFailed() {
+        return beginFailedCount > 0 && beginFailedCount == totalCount.get();
     }
 
     private void addLatencySample(long latencyMs) {
@@ -219,11 +228,12 @@ public class BenchmarkMetrics {
         }
     }
 
-    public void reset() {
+    public synchronized void reset() {
         startTime = System.currentTimeMillis();
         totalCount.set(0);
         successCount.set(0);
         failedCount.set(0);
+        beginFailedCount = 0;
         committedCount.set(0);
         compensatedCount.set(0);
         compensationFailedCount.set(0);
