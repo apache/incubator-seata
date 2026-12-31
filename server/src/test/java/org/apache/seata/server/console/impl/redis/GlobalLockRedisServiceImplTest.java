@@ -62,9 +62,12 @@ class GlobalLockRedisServiceImplTest extends BaseSpringBootTest {
 
     @AfterEach
     void tearDown() {
-        cleanupRedisLockData();
         if (jedis != null) {
-            jedis.close();
+            try {
+                cleanupRedisLockData();
+            } finally {
+                jedis.close();
+            }
         }
     }
 

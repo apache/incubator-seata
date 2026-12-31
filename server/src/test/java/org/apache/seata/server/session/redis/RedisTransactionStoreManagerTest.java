@@ -64,11 +64,18 @@ public class RedisTransactionStoreManagerTest extends BaseSpringBootTest {
     @BeforeAll
     public static void start(ApplicationContext context) throws IOException {
         EnhancedServiceLoader.unloadAll();
-        JedisPooledFactory.getJedisInstance().flushAll();
+        clearRedisDatabase();
         redisTransactionStoreManager = RedisTransactionStoreManager.getInstance();
         RedisSessionManager redisSessionManager = new RedisSessionManager();
         redisSessionManager.setTransactionStoreManager(redisTransactionStoreManager);
         sessionManager = redisSessionManager;
+    }
+
+    private static void clearRedisDatabase() {
+        // Reset only the selected test database and always return the borrowed connection.
+        try (Jedis jedis = JedisPooledFactory.getJedisInstance()) {
+            jedis.flushDB();
+        }
     }
 
     @AfterAll
@@ -93,7 +100,7 @@ public class RedisTransactionStoreManagerTest extends BaseSpringBootTest {
         session2.setApplicationData("abc1=878s2");
         session2.setStatus(GlobalStatus.Begin);
         SessionCondition sessionCondition = new SessionCondition(GlobalStatus.Begin);
-        JedisPooledFactory.getJedisInstance().flushAll();
+        clearRedisDatabase();
         sessionManager.addGlobalSession(session1);
         sessionManager.addGlobalSession(session2);
         List<GlobalSession> list = sessionManager.findGlobalSessions(sessionCondition);
