@@ -29,9 +29,12 @@ import org.apache.seata.server.storage.redis.LuaParser;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import redis.clients.jedis.Jedis;
+import redis.clients.jedis.Pipeline;
+import redis.clients.jedis.exceptions.JedisNoScriptException;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
@@ -58,6 +61,9 @@ public class RedisLuaTransactionStoreManager extends RedisTransactionStoreManage
 
     private static final String DELETE_TRANSACTION_DO_LUA_FILE_NAME = LUA_PREFIX + "deleteTransactionDO.lua";
 
+    private static final String BATCH_DELETE_GLOBAL_TRANSACTION_DO_LUA_FILE_NAME =
+            LUA_PREFIX + "batchDeleteGlobalTransactionDO.lua";
+
     private static final String UPDATE_BRANCH_TRANSACTION_DO_LUA_FILE_NAME =
             LUA_PREFIX + "updateBranchTransactionDO.lua";
 
@@ -79,6 +85,7 @@ public class RedisLuaTransactionStoreManager extends RedisTransactionStoreManage
     private void initRedisMode() {
         loadLuaFile(INSERT_TRANSACTION_DO_LUA_FILE_NAME, "insertTransactionDO");
         loadLuaFile(DELETE_TRANSACTION_DO_LUA_FILE_NAME, "deleteTransactionDO");
+        loadLuaFile(BATCH_DELETE_GLOBAL_TRANSACTION_DO_LUA_FILE_NAME, "batchDeleteGlobalTransactionDO");
         loadLuaFile(UPDATE_BRANCH_TRANSACTION_DO_LUA_FILE_NAME, "updateBranchTransactionDO");
         loadLuaFile(UPDATE_GLOBAL_TRANSACTION_DO_LUA_FILE_NAME, "updateGlobalTransactionDO");
         loadLuaFile(ROLLBACK_GLOBAL_TRANSACTION_DO_LUA_FILE_NAME, "rollbackGlobalTransactionDO");
@@ -298,6 +305,108 @@ public class RedisLuaTransactionStoreManager extends RedisTransactionStoreManage
         } catch (Exception ex) {
             throw new RedisException(ex);
         }
+    }
+
+    @Override
+    protected boolean deleteGlobalTransactionDOs(List<GlobalTransactionDO> globalTransactionDOs) {
+        if (CollectionUtils.isEmpty(globalTransactionDOs)) {
+            return true;
+        }
+        List<GlobalTransactionDO> validDOs = new ArrayList<>(globalTransactionDOs.size());
+        for (GlobalTransactionDO globalTransactionDO : globalTransactionDOs) {
+            if (globalTransactionDO != null) {
+                validDOs.add(globalTransactionDO);
+            }
+        }
+        if (validDOs.isEmpty()) {
+            return true;
+        }
+        String luaSHA = LOCK_SHA_MAP.get(BATCH_DELETE_GLOBAL_TRANSACTION_DO_LUA_FILE_NAME);
+        if (luaSHA == null) {
+            return super.deleteGlobalTransactionDOs(validDOs);
+        }
+        for (int start = 0; start < validDOs.size(); start += MAX_BATCH_DELETE_SIZE) {
+            int end = Math.min(start + MAX_BATCH_DELETE_SIZE, validDOs.size());
+            deleteGlobalTransactionDOsLuaChunk(validDOs.subList(start, end), luaSHA);
+        }
+        return true;
+    }
+
+    private void deleteGlobalTransactionDOsLuaChunk(List<GlobalTransactionDO> chunk, String luaSHA) {
+        try (Jedis jedis = JedisPooledFactory.getJedisInstance()) {
+            List<Object> results;
+            try (Pipeline pipeline = jedis.pipelined()) {
+                for (GlobalTransactionDO globalTransactionDO : chunk) {
+                    pipeline.evalsha(
+                            luaSHA,
+                            buildBatchDeleteGlobalLuaKeys(globalTransactionDO),
+                            buildBatchDeleteGlobalLuaArgs(globalTransactionDO));
+                }
+                results = pipeline.syncAndReturnAll();
+            }
+            List<GlobalTransactionDO> noScriptRetries = new ArrayList<>();
+            if (results != null) {
+                for (int i = 0; i < results.size() && i < chunk.size(); i++) {
+                    Object result = results.get(i);
+                    if (result instanceof JedisNoScriptException) {
+                        noScriptRetries.add(chunk.get(i));
+                    } else if (result instanceof Throwable) {
+                        throw new RedisException((Throwable) result);
+                    }
+                }
+            }
+            if (!noScriptRetries.isEmpty()) {
+                GlobalTransactionDO first = noScriptRetries.get(0);
+                LuaParser.jedisEvalSha(
+                        jedis,
+                        luaSHA,
+                        BATCH_DELETE_GLOBAL_TRANSACTION_DO_LUA_FILE_NAME,
+                        buildBatchDeleteGlobalLuaKeys(first),
+                        buildBatchDeleteGlobalLuaArgs(first));
+                if (noScriptRetries.size() > 1) {
+                    List<Object> retryResults;
+                    try (Pipeline retryPipeline = jedis.pipelined()) {
+                        for (int i = 1; i < noScriptRetries.size(); i++) {
+                            GlobalTransactionDO globalTransactionDO = noScriptRetries.get(i);
+                            retryPipeline.evalsha(
+                                    luaSHA,
+                                    buildBatchDeleteGlobalLuaKeys(globalTransactionDO),
+                                    buildBatchDeleteGlobalLuaArgs(globalTransactionDO));
+                        }
+                        retryResults = retryPipeline.syncAndReturnAll();
+                    }
+                    if (retryResults != null) {
+                        for (Object result : retryResults) {
+                            if (result instanceof Throwable) {
+                                throw new RedisException((Throwable) result);
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (RedisException ex) {
+            throw ex;
+        } catch (Exception ex) {
+            throw new RedisException(ex);
+        }
+    }
+
+    private List<String> buildBatchDeleteGlobalLuaKeys(GlobalTransactionDO globalTransactionDO) {
+        String globalKey = buildGlobalKeyByTransactionId(globalTransactionDO.getTransactionId());
+        String globalStatus =
+                globalTransactionDO.getStatus() != null ? buildGlobalStatus(globalTransactionDO.getStatus()) : "";
+        return Arrays.asList(
+                globalKey,
+                globalStatus,
+                REDIS_KEY_GLOBAL_XID,
+                REDIS_SEATA_BEGIN_TRANSACTIONS_KEY,
+                REDIS_KEY_GLOBAL_STATUS);
+    }
+
+    private List<String> buildBatchDeleteGlobalLuaArgs(GlobalTransactionDO globalTransactionDO) {
+        String xid = globalTransactionDO.getXid() != null ? globalTransactionDO.getXid() : "";
+        String status = globalTransactionDO.getStatus() != null ? String.valueOf(globalTransactionDO.getStatus()) : "";
+        return Arrays.asList(xid, status);
     }
 
     @Override
