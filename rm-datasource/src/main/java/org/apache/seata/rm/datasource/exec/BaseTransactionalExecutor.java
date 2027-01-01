@@ -26,6 +26,7 @@ import org.apache.seata.config.ConfigurationFactory;
 import org.apache.seata.core.constants.ConfigurationKeys;
 import org.apache.seata.core.context.RootContext;
 import org.apache.seata.rm.datasource.ConnectionProxy;
+import org.apache.seata.rm.datasource.PreparedStatementProxy;
 import org.apache.seata.rm.datasource.SqlGenerateUtils;
 import org.apache.seata.rm.datasource.StatementProxy;
 import org.apache.seata.rm.datasource.sql.struct.Field;
@@ -40,12 +41,14 @@ import org.apache.seata.sqlparser.SQLType;
 import org.apache.seata.sqlparser.WhereRecognizer;
 import org.apache.seata.sqlparser.struct.TableMeta;
 import org.apache.seata.sqlparser.util.ColumnUtils;
+import org.apache.seata.sqlparser.util.JdbcConstants;
 
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -150,7 +153,12 @@ public abstract class BaseTransactionalExecutor<T, S extends Statement> implemen
      */
     protected String buildWhereCondition(WhereRecognizer recognizer, ArrayList<List<Object>> paramAppenderList) {
         String whereCondition = null;
-        if (statementProxy instanceof ParametersHolder) {
+        if (statementProxy instanceof PreparedStatementProxy
+                && ((PreparedStatementProxy) statementProxy).hasTargetSqlTypes()
+                && JdbcConstants.MYSQL.equalsIgnoreCase(getDbType())) {
+            whereCondition = recognizer.getWhereCondition(
+                    typedWhereParameters((PreparedStatementProxy) statementProxy), paramAppenderList);
+        } else if (statementProxy instanceof ParametersHolder) {
             whereCondition = recognizer.getWhereCondition((ParametersHolder) statementProxy, paramAppenderList);
         } else {
             whereCondition = recognizer.getWhereCondition();
@@ -167,6 +175,45 @@ public abstract class BaseTransactionalExecutor<T, S extends Statement> implemen
             whereCondition = whereConditionSb.toString();
         }
         return whereCondition;
+    }
+
+    private static ParametersHolder typedWhereParameters(PreparedStatementProxy statement) {
+        // Preserve the original JDBC indexes until the SQL visitor selects the WHERE parameters.
+        // The before-image SELECT omits SET parameters and may combine multiple batches.
+        Map<Integer, ArrayList<Object>> bindings = new HashMap<>();
+        statement.getParameters().forEach((index, values) -> {
+            ArrayList<Object> rowValues = new ArrayList<>(values.size());
+            for (int batch = 0; batch < values.size(); batch++) {
+                Object value = values.get(batch);
+                Integer type = statement.getTargetSqlType(index, batch);
+                rowValues.add(
+                        type == null
+                                ? value
+                                : new TypedParameter(value, type, statement.getScaleOrLength(index, batch)));
+            }
+            bindings.put(index, rowValues);
+        });
+        return () -> bindings;
+    }
+
+    private static final class TypedParameter {
+        private final Object value;
+        private final int type;
+        private final Integer scaleOrLength;
+
+        private TypedParameter(Object value, int type, Integer scaleOrLength) {
+            this.value = value;
+            this.type = type;
+            this.scaleOrLength = scaleOrLength;
+        }
+
+        private void bind(PreparedStatement statement, int index) throws SQLException {
+            if (scaleOrLength == null) {
+                statement.setObject(index, value, type);
+            } else {
+                statement.setObject(index, value, type, scaleOrLength);
+            }
+        }
     }
 
     /**
@@ -513,7 +560,13 @@ public abstract class BaseTransactionalExecutor<T, S extends Statement> implemen
                 for (int i = 0, ts = paramAppenderList.size(); i < ts; i++) {
                     List<Object> paramAppender = paramAppenderList.get(i);
                     for (int j = 0, ds = paramAppender.size(); j < ds; j++) {
-                        ps.setObject(i * ds + j + 1, paramAppender.get(j));
+                        int parameterIndex = i * ds + j + 1;
+                        Object value = paramAppender.get(j);
+                        if (value instanceof TypedParameter) {
+                            ((TypedParameter) value).bind(ps, parameterIndex);
+                        } else {
+                            ps.setObject(parameterIndex, value);
+                        }
                     }
                 }
             }
@@ -532,6 +585,12 @@ public abstract class BaseTransactionalExecutor<T, S extends Statement> implemen
      * @throws SQLException the sql exception
      */
     protected TableRecords buildTableRecords(Map<String, List<Object>> pkValuesMap) throws SQLException {
+        return buildTableRecords(pkValuesMap, false);
+    }
+
+    /** Lock full rows when comparing the keys present before and after a MySQL write. */
+    protected TableRecords buildTableRecords(Map<String, List<Object>> pkValuesMap, boolean forUpdate)
+            throws SQLException {
         SQLInsertRecognizer recognizer = (SQLInsertRecognizer) sqlRecognizer;
         List<String> pkColumnNameList = getTableMeta().getPrimaryKeyOnlyName();
         String prefix = "SELECT ";
@@ -541,13 +600,24 @@ public abstract class BaseTransactionalExecutor<T, S extends Statement> implemen
         int rowSize = pkValuesMap.get(firstKey).size();
         suffix.append(WHERE);
         StringJoiner selectSQLJoin = new StringJoiner(", ", prefix, suffix.toString());
-        List<String> insertColumnsUnEscape = recognizer.getInsertColumnsUnEscape();
-        List<String> needColumns =
-                getNeedColumns(tableMeta.getTableName(), sqlRecognizer.getTableAlias(), insertColumnsUnEscape);
-        needColumns.forEach(selectSQLJoin::add);
+        String sqlStr;
+        if (forUpdate) {
+            // A locking clause on each unparenthesized SELECT of a UNION is invalid in MySQL.
+            sqlStr = selectSQLJoin.add("*").toString()
+                    + SqlGenerateUtils.buildWhereConditionListByPKs(pkColumnNameList, rowSize, getDbType(), rowSize)
+                            .get(0)
+                            .getSql()
+                    + " FOR UPDATE";
+        } else {
+            getNeedColumns(
+                            tableMeta.getTableName(),
+                            sqlRecognizer.getTableAlias(),
+                            recognizer.getInsertColumnsUnEscape())
+                    .forEach(selectSQLJoin::add);
+            sqlStr = SqlGenerateUtils.buildSQLByPKs(
+                    selectSQLJoin.toString(), "", pkColumnNameList, rowSize, getDbType());
+        }
         PreparedStatement ps = null;
-        String sqlStr =
-                SqlGenerateUtils.buildSQLByPKs(selectSQLJoin.toString(), "", pkColumnNameList, rowSize, getDbType());
         ResultSet rs = null;
         try {
             ps = statementProxy.getConnection().prepareStatement(sqlStr);

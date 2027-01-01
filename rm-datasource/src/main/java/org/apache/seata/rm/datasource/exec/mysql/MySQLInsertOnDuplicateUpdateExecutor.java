@@ -60,8 +60,6 @@ import java.util.stream.Collectors;
 @LoadLevel(name = JdbcConstants.MYSQL, scope = Scope.PROTOTYPE)
 public class MySQLInsertOnDuplicateUpdateExecutor extends MySQLInsertExecutor implements Defaultable {
 
-    private static final String COLUMN_SEPARATOR = "|";
-
     /**
      * is updated or not
      */
@@ -108,6 +106,23 @@ public class MySQLInsertOnDuplicateUpdateExecutor extends MySQLInsertExecutor im
                 && getTableMeta().getPrimaryKeyOnlyName().size() > 1) {
             throw new NotSupportYetException("multi pk only support mysql!");
         }
+        Map<String, List<Object>> keys = getYearKeys();
+        if (keys != null) {
+            // A secondary unique index can redirect an upsert to a different primary key.
+            for (Map.Entry<String, IndexMeta> index :
+                    getTableMeta().getAllIndexes().entrySet()) {
+                if (!"PRIMARY".equalsIgnoreCase(index.getKey())
+                        && !index.getValue().isNonUnique()) {
+                    throw new NotSupportYetException("Cannot identify a YEAR upsert by a secondary unique index");
+                }
+            }
+            for (String column : ((SQLInsertRecognizer) sqlRecognizer).getDuplicateKeyUpdate()) {
+                if (containPK(column)) {
+                    throw new NotSupportYetException("Updating a YEAR primary key is not supported");
+                }
+            }
+            return executeYearInsert(args, keys);
+        }
         TableRecords beforeImage = beforeImage();
         if (CollectionUtils.isNotEmpty(beforeImage.getRows())) {
             isUpdateFlag = true;
@@ -121,6 +136,28 @@ public class MySQLInsertOnDuplicateUpdateExecutor extends MySQLInsertExecutor im
             prepareUndoLogAll(beforeImage, afterImage);
         }
         return result;
+    }
+
+    @Override
+    protected void recordYearUndo(long affected, int expected, TableRecords before, TableRecords after)
+            throws SQLException {
+        if (after.size() != expected) {
+            throw new SQLException("Incomplete or ambiguous after-image for a YEAR upsert");
+        }
+        // A trigger can redirect the write while the expected key still matches an unchanged row.
+        // Count a verified insert once and a changed duplicate twice. A driver reporting a no-op
+        // as one affected row cannot distinguish it from an insert under a different key.
+        Set<List<Object>> changedBeforeRows = new HashSet<>();
+        for (Row row : before.getRows()) {
+            changedBeforeRows.add(fieldValues(row.getFields()));
+        }
+        after.getRows().removeIf(row -> changedBeforeRows.remove(fieldValues(row.getFields())));
+        before.getRows().removeIf(row -> !changedBeforeRows.contains(fieldValues(row.getFields())));
+        if (affected != (long) after.size() + before.size()) {
+            throw new SQLException("Ambiguous affected row count for a YEAR upsert");
+        }
+        isUpdateFlag = !before.getRows().isEmpty();
+        prepareUndoLogAll(before, after);
     }
 
     /**
@@ -152,24 +189,14 @@ public class MySQLInsertOnDuplicateUpdateExecutor extends MySQLInsertExecutor im
             connectionProxy.appendUndoLog(sqlUndoLog);
             return;
         }
-        List<Row> beforeImageRows = beforeImage.getRows();
-        List<String> beforePrimaryValues = new ArrayList<>();
-        for (Row r : beforeImageRows) {
-            String primaryValue = "";
-            for (Field f : r.primaryKeys()) {
-                primaryValue = primaryValue + f.getValue() + COLUMN_SEPARATOR;
-            }
-            beforePrimaryValues.add(primaryValue);
+        Set<List<Object>> beforePrimaryValues = new HashSet<>();
+        for (Row row : beforeImage.getRows()) {
+            beforePrimaryValues.add(fieldValues(row.primaryKeys()));
         }
         List<Row> insertRows = new ArrayList<>();
         List<Row> updateRows = new ArrayList<>();
-        List<Row> afterImageRows = afterImage.getRows();
-        for (Row r : afterImageRows) {
-            String primaryValue = "";
-            for (Field f : r.primaryKeys()) {
-                primaryValue = primaryValue + f.getValue() + COLUMN_SEPARATOR;
-            }
-            if (beforePrimaryValues.contains(primaryValue)) {
+        for (Row r : afterImage.getRows()) {
+            if (beforePrimaryValues.contains(fieldValues(r.primaryKeys()))) {
                 updateRows.add(r);
             } else {
                 insertRows.add(r);

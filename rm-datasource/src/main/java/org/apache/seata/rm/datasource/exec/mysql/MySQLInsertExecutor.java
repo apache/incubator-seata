@@ -22,10 +22,15 @@ import org.apache.seata.common.loader.LoadLevel;
 import org.apache.seata.common.loader.Scope;
 import org.apache.seata.common.util.IOUtil;
 import org.apache.seata.common.util.StringUtils;
+import org.apache.seata.rm.datasource.ConnectionProxy;
 import org.apache.seata.rm.datasource.StatementProxy;
 import org.apache.seata.rm.datasource.exec.BaseInsertExecutor;
 import org.apache.seata.rm.datasource.exec.StatementCallback;
+import org.apache.seata.rm.datasource.sql.struct.Field;
+import org.apache.seata.rm.datasource.sql.struct.Row;
+import org.apache.seata.rm.datasource.sql.struct.TableRecords;
 import org.apache.seata.sqlparser.SQLRecognizer;
+import org.apache.seata.sqlparser.SQLType;
 import org.apache.seata.sqlparser.struct.ColumnMeta;
 import org.apache.seata.sqlparser.struct.Defaultable;
 import org.apache.seata.sqlparser.struct.Null;
@@ -35,8 +40,11 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.math.BigDecimal;
+import java.nio.ByteBuffer;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Savepoint;
+import java.sql.Types;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -45,6 +53,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BiFunction;
+import java.util.regex.Pattern;
 
 /**
  * The type My sql insert executor.
@@ -54,6 +64,8 @@ import java.util.concurrent.ConcurrentHashMap;
 public class MySQLInsertExecutor extends BaseInsertExecutor implements Defaultable {
 
     protected final Logger logger = LoggerFactory.getLogger(getClass());
+
+    private static final Pattern YEAR_DIGITS = Pattern.compile("[0-9]{1,4}");
 
     /**
      * the modify for test
@@ -77,6 +89,177 @@ public class MySQLInsertExecutor extends BaseInsertExecutor implements Defaultab
     public MySQLInsertExecutor(
             StatementProxy statementProxy, StatementCallback statementCallback, SQLRecognizer sqlRecognizer) {
         super(statementProxy, statementCallback, sqlRecognizer);
+    }
+
+    @Override
+    protected Object executeAutoCommitFalse(Object[] args) throws Exception {
+        Map<String, List<Object>> keys = getYearKeys();
+        return keys == null ? super.executeAutoCommitFalse(args) : executeYearInsert(args, keys);
+    }
+
+    /** Resolve YEAR values while the original parameter type is still available. */
+    protected Map<String, List<Object>> getYearKeys() {
+        if (!JdbcConstants.MYSQL.equalsIgnoreCase(getDbType())) {
+            return null;
+        }
+        Map<String, BiFunction<Object, Integer, Object>> converters = new HashMap<>();
+        for (ColumnMeta key : getTableMeta().getPrimaryKeyMap().values()) {
+            if ("YEAR".equalsIgnoreCase(key.getDataTypeName())) {
+                converters.put(key.getColumnName(), MySQLInsertExecutor::normalizeYear);
+            }
+        }
+        if (converters.isEmpty()) {
+            return null;
+        }
+        return parsePkValuesFromStatement(converters);
+    }
+
+    // An omitted AUTO_INCREMENT component or zero can generate a different key. Only rely on
+    // the driver's actual key for a single INSERT, never extrapolate a series from LAST_INSERT_ID().
+    private String generatedColumn(Map<String, List<Object>> keys, int rows) {
+        String generated = null;
+        for (ColumnMeta column : getTableMeta().getPrimaryKeyMap().values()) {
+            List<Object> values = keys.get(column.getColumnName());
+            if (column.isAutoincrement()) {
+                if (values == null || values.stream().anyMatch(MySQLInsertExecutor::mayGenerateId)) {
+                    if (rows != 1 || sqlRecognizer.getSQLType() != SQLType.INSERT) {
+                        throw new NotSupportYetException(
+                                "Cannot match generated composite keys in a YEAR batch or upsert");
+                    }
+                    generated = column.getColumnName();
+                }
+            } else if (values == null) {
+                throw new NotSupportYetException("A complete primary key is required for a YEAR lookup");
+            }
+        }
+        return generated;
+    }
+
+    private static boolean mayGenerateId(Object value) {
+        return value == null || value instanceof Null || new BigDecimal(value.toString()).signum() == 0;
+    }
+
+    protected Object executeYearInsert(Object[] args, Map<String, List<Object>> keys) throws SQLException {
+        int rows = keys.values().iterator().next().size();
+        String generated = generatedColumn(keys, rows);
+        ConnectionProxy connection = statementProxy.getConnectionProxy();
+        Savepoint savepoint = connection.setSavepoint();
+        try {
+            TableRecords before =
+                    generated == null ? buildTableRecords(keys, true) : TableRecords.empty(getTableMeta());
+            Object result = statementCallback.execute(statementProxy.getTargetStatement(), args);
+            if (generated != null) {
+                keys.put(generated, getGeneratedKeys(null));
+            }
+            TableRecords after = buildTableRecords(keys, true);
+            recordYearUndo(affectedRows(result), rows, before, after);
+            connection.releaseSavepoint(savepoint);
+            return result;
+        } catch (SQLException | RuntimeException | Error failure) {
+            // A caller may catch the failure and commit earlier work on the same connection.
+            rollbackYearInsert(connection, savepoint, failure);
+            throw failure;
+        }
+    }
+
+    private void rollbackYearInsert(ConnectionProxy connection, Savepoint savepoint, Throwable failure) {
+        try {
+            connection.rollback(savepoint);
+        } catch (SQLException rollbackFailure) {
+            failure.addSuppressed(rollbackFailure);
+            // A lost savepoint must not leave a connection free to commit an untracked write.
+            try {
+                connection.rollback();
+            } catch (SQLException transactionFailure) {
+                failure.addSuppressed(transactionFailure);
+                try {
+                    connection.close();
+                } catch (SQLException closeFailure) {
+                    failure.addSuppressed(closeFailure);
+                }
+            }
+        }
+    }
+
+    protected void recordYearUndo(long affected, int expected, TableRecords before, TableRecords after)
+            throws SQLException {
+        // INSERT IGNORE may match existing rows. Even an identical row count cannot prove ownership.
+        Set<List<Object>> existing = new HashSet<>();
+        for (Row row : before.getRows()) {
+            existing.add(fieldValues(row.primaryKeys()));
+        }
+        after.getRows().removeIf(row -> existing.contains(fieldValues(row.primaryKeys())));
+        if (after.size() != affected) {
+            throw new SQLException("INSERT count and after-image do not match for a YEAR primary key");
+        }
+        prepareUndoLog(TableRecords.empty(getTableMeta()), after);
+    }
+
+    protected static List<Object> fieldValues(List<Field> fields) {
+        List<Object> key = new ArrayList<>(fields.size());
+        for (Field field : fields) {
+            Object value = field.getValue();
+            key.add(value instanceof byte[] ? ByteBuffer.wrap((byte[]) value) : value);
+        }
+        return key;
+    }
+
+    static int normalizeYear(Object value, Integer targetSqlType) {
+        // setObject("0", INTEGER) and setString("0") have different storage semantics.
+        boolean text = value instanceof String;
+        if (targetSqlType != null) {
+            switch (targetSqlType) {
+                case Types.SMALLINT:
+                case Types.INTEGER:
+                case Types.BIGINT:
+                case Types.NUMERIC:
+                case Types.DECIMAL:
+                    text = false;
+                    break;
+                case Types.CHAR:
+                case Types.VARCHAR:
+                case Types.LONGVARCHAR:
+                    if (!text) {
+                        throw new NotSupportYetException("Ambiguous conversion to a text YEAR primary key");
+                    }
+                    break;
+                default:
+                    throw new NotSupportYetException("Unsupported JDBC type for a YEAR primary key: " + targetSqlType);
+            }
+        }
+        String digits = String.valueOf(value);
+        if ((value instanceof String || value instanceof Number)
+                && YEAR_DIGITS.matcher(digits).matches()) {
+            int year = Integer.parseInt(digits);
+            // MySQL stores numeric 0 and '0000' as 0000, but '0' and '00' as 2000.
+            if (year == 0) {
+                return text && digits.length() != 4 ? 2000 : 0;
+            }
+            // MySQL expands the two-digit ranges 01..69 and 70..99 into different centuries.
+            if (year <= 99) {
+                return year < 70 ? 2000 + year : 1900 + year;
+            }
+            if (year >= 1901 && year <= 2155) {
+                return year;
+            }
+        }
+        throw new NotSupportYetException("Cannot determine the stored YEAR primary key");
+    }
+
+    private long affectedRows(Object result) throws SQLException {
+        long affected;
+        if (result instanceof int[]) {
+            affected = 0;
+            for (int count : (int[]) result) {
+                if (count < 0) {
+                    throw new SQLException("Unknown affected row count for a YEAR primary key");
+                }
+                affected += count;
+            }
+        } else {
+            affected = result instanceof Integer ? (Integer) result : statementProxy.getUpdateCount();
+        }
+        return affected;
     }
 
     @Override
@@ -182,7 +365,10 @@ public class MySQLInsertExecutor extends BaseInsertExecutor implements Defaultab
 
     @Override
     public Map<String, List<Object>> getPkValuesByColumn() throws SQLException {
-        Map<String, List<Object>> pkValuesMap = parsePkValuesFromStatement();
+        Map<String, List<Object>> pkValuesMap = getYearKeys();
+        if (pkValuesMap == null) {
+            pkValuesMap = parsePkValuesFromStatement();
+        }
         Set<String> keySet = new HashSet<>(pkValuesMap.keySet());
         // auto increment
         for (String pkKey : keySet) {

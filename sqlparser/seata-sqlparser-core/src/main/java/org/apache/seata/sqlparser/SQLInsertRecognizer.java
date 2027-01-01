@@ -47,6 +47,17 @@ public interface SQLInsertRecognizer extends SQLRecognizer {
     List<List<Object>> getInsertRows(Collection<Integer> primaryKeyIndex);
 
     /**
+     * Locate the JDBC parameter for a VALUES item without interpreting a quoted '?' as a parameter.
+     *
+     * @param row zero-based VALUES row
+     * @param column zero-based position within the row
+     * @return one-based JDBC index, -1 for a non-parameter, or 0 if the parser does not expose indexes
+     */
+    default int getInsertParameterIndex(int row, int column) {
+        return 0;
+    }
+
+    /**
      * Gets insert
      *
      * @return  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)

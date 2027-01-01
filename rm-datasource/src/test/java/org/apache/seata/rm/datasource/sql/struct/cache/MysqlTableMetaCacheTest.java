@@ -22,7 +22,9 @@ import org.apache.seata.common.exception.ShouldNeverHappenException;
 import org.apache.seata.rm.datasource.DataSourceProxy;
 import org.apache.seata.rm.datasource.DataSourceProxyTest;
 import org.apache.seata.rm.datasource.mock.MockDriver;
+import org.apache.seata.rm.datasource.sql.struct.Field;
 import org.apache.seata.rm.datasource.sql.struct.TableMetaCacheFactory;
+import org.apache.seata.rm.datasource.sql.struct.TableRecords;
 import org.apache.seata.sqlparser.struct.ColumnMeta;
 import org.apache.seata.sqlparser.struct.IndexMeta;
 import org.apache.seata.sqlparser.struct.IndexType;
@@ -31,9 +33,12 @@ import org.apache.seata.sqlparser.struct.TableMetaCache;
 import org.apache.seata.sqlparser.util.JdbcConstants;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.sql.Connection;
 import java.sql.DatabaseMetaData;
+import java.sql.Date;
 import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
@@ -212,6 +217,50 @@ public class MysqlTableMetaCacheTest {
 
         Assertions.assertThrows(
                 NotSupportYetException.class, () -> resultSetMetaToSchema("bill_storage", true, columns));
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {Types.DATE, Types.SMALLINT})
+    void yearSnapshotsKeepNumericValuesAndNullsWithoutChangingDates(int jdbcType) throws SQLException {
+        Object[] year = columnMeta("events", "event_year", 2);
+        year[4] = jdbcType;
+        year[5] = "YEAR";
+        Object[] date = columnMeta("events", "event_date", 3);
+        date[4] = Types.DATE;
+        date[5] = "DATE";
+        TableMeta meta =
+                resultSetMetaToSchema("events", true, new Object[][] {columnMeta("events", "id", 1), year, date});
+
+        ResultSet rs = mock(ResultSet.class);
+        ResultSetMetaData columns = mock(ResultSetMetaData.class);
+        when(rs.getMetaData()).thenReturn(columns);
+        when(columns.getColumnCount()).thenReturn(3);
+        when(columns.getColumnName(1)).thenReturn("id");
+        when(columns.getColumnName(2)).thenReturn("event_year");
+        when(columns.getColumnName(3)).thenReturn("event_date");
+        when(rs.next()).thenReturn(true, true, true, false);
+        when(rs.getObject(1)).thenReturn(1, 2, 3);
+        if (jdbcType == Types.DATE) {
+            when(rs.getObject(2)).thenReturn(Date.valueOf("2020-01-01"), Date.valueOf("2000-01-01"), null);
+        } else {
+            when(rs.getObject(2)).thenReturn((short) 2020, (short) 0, null);
+        }
+        when(rs.getShort(2)).thenReturn((short) 2020, (short) 0, (short) 0);
+        when(rs.wasNull()).thenReturn(false, false, true);
+        Date eventDate = Date.valueOf("2020-02-29");
+        when(rs.getObject(3)).thenReturn(eventDate);
+
+        TableRecords image = TableRecords.buildRecords(meta, rs);
+        Assertions.assertEquals(Types.SMALLINT, meta.getColumnMeta("event_year").getDataType());
+        Field firstYear = image.getRows().get(0).getFields().get(1);
+        Assertions.assertEquals(Types.SMALLINT, firstYear.getType());
+        Assertions.assertEquals((short) 2020, firstYear.getValue());
+        Assertions.assertEquals(
+                (short) 0, image.getRows().get(1).getFields().get(1).getValue());
+        Assertions.assertNull(image.getRows().get(2).getFields().get(1).getValue());
+        Field calendarDate = image.getRows().get(0).getFields().get(2);
+        Assertions.assertEquals(Types.DATE, calendarDate.getType());
+        Assertions.assertEquals(eventDate, calendarDate.getValue());
     }
 
     private Object[] columnMeta(String tableName, String columnName, int ordinalPosition) {

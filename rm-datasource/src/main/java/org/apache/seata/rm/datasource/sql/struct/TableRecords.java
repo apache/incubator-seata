@@ -250,6 +250,10 @@ public class TableRecords implements java.io.Serializable {
                     field.setValue(convertOffSetTime(timeToOffsetDateTime(resultSet.getBytes(i))));
                 } else if (dataType == Types.TIMESTAMP_WITH_TIMEZONE) {
                     field.setValue(resultSet.getObject(i, OffsetDateTime.class));
+                } else if (dataType == Types.SMALLINT && "YEAR".equalsIgnoreCase(col.getDataTypeName())) {
+                    // getObject can return a Date and even map YEAR 0000 to 2000-01-01.
+                    short year = resultSet.getShort(i);
+                    field.setValue(resultSet.wasNull() ? null : year);
                 } else {
                     // JDBCType.DISTINCT, JDBCType.STRUCT etc...
                     field.setValue(holdSerialDataType(resultSet.getObject(i)));
