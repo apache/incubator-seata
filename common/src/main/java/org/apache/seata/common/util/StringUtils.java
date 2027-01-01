@@ -31,6 +31,7 @@ import java.text.SimpleDateFormat;
 import java.util.Collection;
 import java.util.Date;
 import java.util.Iterator;
+import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -339,14 +340,14 @@ public class StringUtils {
         Matcher matcher = CAMEL_PATTERN.matcher(str);
         StringBuffer sb = new StringBuffer();
         if (matcher.find()) {
-            matcher.appendReplacement(sb, "-" + matcher.group(0).toLowerCase());
+            matcher.appendReplacement(sb, "-" + matcher.group(0).toLowerCase(Locale.ROOT));
             while (matcher.find()) {
-                matcher.appendReplacement(sb, "-" + matcher.group(0).toLowerCase());
+                matcher.appendReplacement(sb, "-" + matcher.group(0).toLowerCase(Locale.ROOT));
             }
         } else {
             matcher = LINE_PATTERN.matcher(str);
             while (matcher.find()) {
-                matcher.appendReplacement(sb, matcher.group(1).toUpperCase());
+                matcher.appendReplacement(sb, matcher.group(1).toUpperCase(Locale.ROOT));
             }
         }
         matcher.appendTail(sb);
