@@ -19,8 +19,10 @@ package org.apache.seata.rm.datasource.undo.mysql;
 import org.apache.seata.common.exception.ShouldNeverHappenException;
 import org.apache.seata.common.util.CollectionUtils;
 import org.apache.seata.rm.datasource.ConnectionProxy;
+import org.apache.seata.rm.datasource.DataCompareUtils;
 import org.apache.seata.rm.datasource.SqlGenerateUtils;
 import org.apache.seata.rm.datasource.sql.struct.Field;
+import org.apache.seata.rm.datasource.sql.struct.KeyType;
 import org.apache.seata.rm.datasource.sql.struct.Row;
 import org.apache.seata.rm.datasource.sql.struct.TableRecords;
 import org.apache.seata.rm.datasource.undo.AbstractUndoExecutor;
@@ -31,6 +33,7 @@ import org.apache.seata.sqlparser.struct.TableMeta;
 import org.apache.seata.sqlparser.util.ColumnUtils;
 import org.apache.seata.sqlparser.util.JdbcConstants;
 
+import java.math.BigDecimal;
 import java.sql.SQLException;
 import java.util.Collections;
 import java.util.List;
@@ -50,10 +53,92 @@ public class MySQLUndoUpdateExecutor extends AbstractUndoExecutor {
     @Override
     public void executeOn(ConnectionProxy connectionProxy) throws SQLException {
         if (sqlUndoLog.getSqlType() == SQLType.UPDATE) {
-            normalizeQuotedFields(sqlUndoLog.getBeforeImage(), sqlUndoLog.getAfterImage());
-            normalizeQuotedFields(sqlUndoLog.getAfterImage(), null);
+            TableRecords before = sqlUndoLog.getBeforeImage();
+            TableRecords after = sqlUndoLog.getAfterImage();
+            normalizeQuotedFields(before, after);
+            normalizeQuotedFields(after, null);
+            checkNumericLiterals(connectionProxy, before, after);
         }
         super.executeOn(connectionProxy);
+    }
+
+    // Older RMs could select 1E3 rather than `1E3`. Both images then contain 1000
+    // for every row, even if the physical column changed. The original value is lost.
+    // Check only these ambiguous projections, including when dirty detection is off.
+    private void checkNumericLiterals(ConnectionProxy connection, TableRecords before, TableRecords after)
+            throws SQLException {
+        if (before == null || CollectionUtils.isEmpty(before.getRows()) || after == null) {
+            return;
+        }
+        TableRecords current = null;
+        List<Field> fields = before.getRows().get(0).getFields();
+        for (int i = 0; i < fields.size(); i++) {
+            Field field = fields.get(i);
+            String name = field.getName();
+            if (name.isEmpty()
+                    || name.charAt(0) < '0'
+                    || name.charAt(0) > '9'
+                    || field.getKeyType() == KeyType.PRIMARY_KEY
+                    || !isNumericLiteral(name, field.getValue())
+                    || !hasOnlyLiteralValues(before, field, i)
+                    || !hasOnlyLiteralValues(after, field, i)) {
+                continue;
+            }
+            if (current == null) {
+                // Normal validation already locks and compares changed images. It skips
+                // the query entirely when the two images look identical.
+                if (IS_UNDO_DATA_VALIDATION_ENABLE
+                        && !DataCompareUtils.isRecordsEquals(before, after).getResult()) {
+                    return;
+                }
+                current = queryCurrentRecords(connection);
+            }
+            if (current.size() != before.size() || !hasOnlyLiteralValues(current, field, i)) {
+                throw new SQLException(
+                        "Ambiguous MySQL UPDATE undo value for " + name + " in " + before.getTableName());
+            }
+        }
+    }
+
+    private static boolean isNumericLiteral(String name, Object value) {
+        if (!(value instanceof Number)) {
+            return false;
+        }
+        try {
+            return new BigDecimal(name).compareTo(new BigDecimal(value.toString())) == 0;
+        } catch (NumberFormatException ignored) {
+            // A digit-leading identifier such as 1st is not a numeric literal.
+            return false;
+        }
+    }
+
+    private static boolean hasOnlyLiteralValues(TableRecords image, Field reference, int index) {
+        if (CollectionUtils.isEmpty(image.getRows())) {
+            return false;
+        }
+        // Batch projections can be in different orders across images.
+        String name = reference.getName();
+        List<Field> fields = image.getRows().get(0).getFields();
+        if (index >= fields.size() || !name.equals(fields.get(index).getName())) {
+            index = 0;
+            while (index < fields.size() && !name.equals(fields.get(index).getName())) {
+                index++;
+            }
+            if (index == fields.size()) {
+                return false;
+            }
+        }
+        Object expected = reference.getValue();
+        for (Row row : image.getRows()) {
+            Object value = row.getFields().get(index).getValue();
+            if (!expected.equals(value)) {
+                if (!isNumericLiteral(name, value)) {
+                    return false;
+                }
+                expected = value;
+            }
+        }
+        return true;
     }
 
     // PK binding and dirty-data validation compare physical names before SQL is rendered.

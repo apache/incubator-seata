@@ -24,10 +24,12 @@ import org.apache.seata.rm.datasource.StatementProxy;
 import org.apache.seata.rm.datasource.sql.SQLVisitorFactory;
 import org.apache.seata.rm.datasource.sql.struct.Field;
 import org.apache.seata.rm.datasource.sql.struct.TableRecords;
+import org.apache.seata.rm.datasource.undo.SQLUndoLog;
 import org.apache.seata.rm.datasource.undo.UndoLogConstants;
 import org.apache.seata.rm.datasource.undo.mysql.MySQLUndoDeleteExecutor;
 import org.apache.seata.rm.datasource.undo.mysql.MySQLUndoUpdateExecutor;
 import org.apache.seata.sqlparser.SQLRecognizer;
+import org.apache.seata.sqlparser.SQLType;
 import org.apache.seata.sqlparser.struct.ColumnMeta;
 import org.apache.seata.sqlparser.struct.IndexMeta;
 import org.apache.seata.sqlparser.struct.IndexType;
@@ -100,6 +102,52 @@ class MySQLNumericColumnImageTest {
         if (connection != null) {
             connection.close();
         }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"1E3 AS `1E3`, id", "id, 1E3 AS `1E3`"})
+    void legacyNumericProjectionCannotWriteTheLiteralBack(String afterColumns) throws SQLException {
+        // The old RM selected 1E3 without quotes. Give H2 the same JDBC label as MySQL.
+        statement.executeUpdate("UPDATE shop.sku SET `1E3` = 1000 WHERE id = 1");
+        TableRecords before = projection("1E3 AS `1E3`, id");
+        statement.executeUpdate("UPDATE shop.sku SET `1E3` = 85 WHERE id = 2");
+        TableRecords after = projection(afterColumns);
+        connection.commit();
+        SQLException error = assertThrows(SQLException.class, () -> undoUpdate(before, after));
+        assertTrue(error.getMessage().contains("1E3"));
+        assertRows(1000, 85, 126);
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {1000, 84})
+    void unchangedNumericLiteralCanAccompanyARealUpdate(int second) throws SQLException {
+        statement.executeUpdate("UPDATE shop.sku SET `1E3` = 1000 WHERE id = 1");
+        statement.executeUpdate("UPDATE shop.sku SET `1E3` = " + second + " WHERE id = 2");
+        TableRecords before = projection("`1E3`, id, `desc`");
+        statement.executeUpdate("UPDATE shop.sku SET `desc` = 11 WHERE id = 1");
+        if (second == 84) {
+            statement.executeUpdate("UPDATE shop.sku SET `1E3` = 85 WHERE id = 2");
+        }
+        TableRecords after = projection("id, `desc`, `1E3`");
+        connection.commit();
+        undoUpdate(before, after);
+        assertRows(1000, second, 126);
+    }
+
+    private TableRecords projection(String columns) throws SQLException {
+        try (ResultSet rows =
+                statement.executeQuery("SELECT " + columns + " FROM shop.sku WHERE id <= 2 ORDER BY id")) {
+            return TableRecords.buildRecords(tableMeta, rows);
+        }
+    }
+
+    private void undoUpdate(TableRecords before, TableRecords after) throws SQLException {
+        SQLUndoLog log = new SQLUndoLog();
+        log.setSqlType(SQLType.UPDATE);
+        log.setTableName("shop.sku");
+        log.setBeforeImage(before);
+        log.setAfterImage(after);
+        new MySQLUndoUpdateExecutor(log).executeOn(connectionProxy);
     }
 
     @Test
