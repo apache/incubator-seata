@@ -379,7 +379,9 @@ public abstract class AbstractUndoLogManager implements UndoLogManager {
                     } catch (SQLIntegrityConstraintViolationException ex) {
                         throw new BranchTransactionException(
                                 BranchRollbackFailed_Unretriable,
-                                String.format("Branch session rollback failed. xid = %s branchId = %s", xid, branchId),
+                                String.format(
+                                        "Branch session rollback failed. xid = %s branchId = %s %s",
+                                        xid, branchId, ex.getMessage()),
                                 ex);
                     } finally {
                         // remove serializer name

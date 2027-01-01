@@ -323,6 +323,7 @@ class UndoLogManagerBehaviorTest {
         BranchTransactionException error = assertUndoExecutionFailure(failure);
         assertEquals(TransactionExceptionCode.BranchRollbackFailed_Unretriable, error.getCode());
         assertSame(failure, error.getCause());
+        assertTrue(error.getMessage().contains(failure.getMessage()), error.getMessage());
     }
 
     @Test
