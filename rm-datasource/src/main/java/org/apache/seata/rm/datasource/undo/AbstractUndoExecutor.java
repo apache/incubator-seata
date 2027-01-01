@@ -377,22 +377,27 @@ public abstract class AbstractUndoExecutor {
     }
 
     protected List<Field> getOrderedPkList(TableRecords image, Row row, String dbType) {
-        List<Field> pkFields = new ArrayList<>();
         // To ensure the order of the pk, the order should based on getPrimaryKeyOnlyName.
         List<String> pkColumnNameListByOrder = image.getTableMeta().getPrimaryKeyOnlyName();
-        List<String> physicalPkNames =
-                row.primaryKeys().stream().map(Field::getName).collect(Collectors.toList());
-        List<String> pkColumnNameListNoOrder = physicalPkNames.stream()
-                .map(name -> ColumnUtils.delEscape(name, dbType))
+        List<Field> primaryKeys = row.primaryKeys();
+        boolean mysql = ColumnUtils.isMySQLFamily(dbType);
+        if (mysql
+                && primaryKeys.size() == 1
+                && pkColumnNameListByOrder.size() == 1
+                && pkColumnNameListByOrder.get(0).equals(primaryKeys.get(0).getName())) {
+            return primaryKeys;
+        }
+        List<Field> pkFields = new ArrayList<>();
+        List<String> pkColumnNameListNoOrder = primaryKeys.stream()
+                .map(Field::getName)
+                .map(name ->
+                        mysql && pkColumnNameListByOrder.contains(name) ? name : ColumnUtils.delEscape(name, dbType))
                 .collect(Collectors.toList());
         pkColumnNameListByOrder.forEach(pkName -> {
-            int pkIndex = ColumnUtils.isMySQLFamily(dbType) ? physicalPkNames.indexOf(pkName) : -1;
-            if (pkIndex == -1) {
-                pkIndex = pkColumnNameListNoOrder.indexOf(pkName);
-            }
+            int pkIndex = pkColumnNameListNoOrder.indexOf(pkName);
             if (pkIndex != -1) {
                 // add PK to the last of the list.
-                pkFields.add(row.primaryKeys().get(pkIndex));
+                pkFields.add(primaryKeys.get(pkIndex));
             }
         });
         return pkFields;

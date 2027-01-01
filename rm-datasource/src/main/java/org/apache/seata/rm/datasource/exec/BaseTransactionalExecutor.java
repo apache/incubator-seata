@@ -571,37 +571,51 @@ public abstract class BaseTransactionalExecutor<T, S extends Statement> implemen
     }
 
     /**
-     * Use physical names only when every recognizer explicitly provides them. Single-table
-     * projections do not need a qualifier; quote each physical name before constructing SQL.
+     * Keep physical names separate from legacy SQL expressions, even in a mixed batch.
+     * Passing a physical name containing a dot through getNeedColumns can select a different column.
      */
     protected List<String> getUpdateImageColumns(TableMeta tableMeta, List<SQLRecognizer> recognizers) {
         Set<String> names = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+        Set<String> legacy = null;
         for (SQLRecognizer recognizer : recognizers) {
-            List<String> physical = ((SQLUpdateRecognizer) recognizer).getUpdateColumnNamesForImage();
-            if (physical == null) {
-                if (recognizers.size() == 1) {
-                    return getNeedColumns(
-                            tableMeta.getTableName(),
-                            sqlRecognizer.getTableAlias(),
-                            ((SQLUpdateRecognizer) recognizer).getUpdateColumnsUnEscape());
+            SQLUpdateRecognizer update = (SQLUpdateRecognizer) recognizer;
+            List<String> physical = update.getUpdateColumnNamesForImage();
+            if (physical != null) {
+                names.addAll(physical);
+            } else if (recognizers.size() == 1) {
+                return getNeedColumns(
+                        tableMeta.getTableName(), recognizer.getTableAlias(), update.getUpdateColumnsUnEscape());
+            } else {
+                if (legacy == null) {
+                    legacy = new HashSet<>();
                 }
-                Set<String> legacy = new HashSet<>();
-                for (SQLRecognizer item : recognizers) {
-                    legacy.addAll(((SQLUpdateRecognizer) item).getUpdateColumnsUnEscape());
-                }
-                return getNeedColumns(tableMeta.getTableName(), sqlRecognizer.getTableAlias(), new ArrayList<>(legacy));
+                legacy.addAll(update.getUpdateColumnsUnEscape());
             }
-            names.addAll(physical);
+        }
+        if (legacy != null && names.isEmpty()) {
+            return getNeedColumns(tableMeta.getTableName(), sqlRecognizer.getTableAlias(), new ArrayList<>(legacy));
         }
         if (ONLY_CARE_UPDATE_COLUMNS && !names.isEmpty()) {
             names.addAll(tableMeta.getPrimaryKeyOnlyName());
             names.addAll(tableMeta.getOnUpdateColumnsOnlyName());
         } else {
+            names.clear();
             names.addAll(tableMeta.getAllColumns().keySet());
         }
-        return names.stream()
-                .map(name -> ColumnUtils.escapePhysicalColumnName(name, getDbType()))
-                .collect(Collectors.toList());
+        String dbType = getDbType();
+        List<String> columns = new ArrayList<>(names.size());
+        for (String name : names) {
+            columns.add(ColumnUtils.escapePhysicalColumnName(name, dbType));
+        }
+        if (ONLY_CARE_UPDATE_COLUMNS && legacy != null) {
+            for (String expression : legacy) {
+                // A qualified expression and a dotted physical name can have identical text.
+                if (expression.indexOf('.') >= 0 || !names.contains(expression)) {
+                    columns.add(ColumnUtils.addEscape(expression, dbType, tableMeta));
+                }
+            }
+        }
+        return columns;
     }
 
     protected List<String> getUpdateImagePkColumns(TableMeta tableMeta) {

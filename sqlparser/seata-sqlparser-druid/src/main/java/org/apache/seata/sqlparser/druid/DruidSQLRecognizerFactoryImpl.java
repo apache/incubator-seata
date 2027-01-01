@@ -28,6 +28,7 @@ import org.apache.seata.common.exception.NotSupportYetException;
 import org.apache.seata.common.util.CollectionUtils;
 import org.apache.seata.sqlparser.SQLRecognizer;
 import org.apache.seata.sqlparser.SQLRecognizerFactory;
+import org.apache.seata.sqlparser.druid.mysql.MySQLUpdateRecognizer;
 import org.apache.seata.sqlparser.druid.oracle.OracleOperateRecognizerHolder;
 
 import java.util.ArrayList;
@@ -99,6 +100,9 @@ class DruidSQLRecognizerFactoryImpl implements SQLRecognizerFactory {
                 }
                 recognizers.add(recognizer);
             }
+        }
+        if (recognizers != null && recognizers.size() > 1 && recognizers.get(0) instanceof MySQLUpdateRecognizer) {
+            MySQLUpdateRecognizer.prepareBatchIdentifiers(sql, recognizers);
         }
         return recognizers;
     }

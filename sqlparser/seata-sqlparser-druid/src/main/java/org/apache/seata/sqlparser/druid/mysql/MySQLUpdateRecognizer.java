@@ -29,19 +29,25 @@ import com.alibaba.druid.sql.ast.statement.SQLJoinTableSource;
 import com.alibaba.druid.sql.ast.statement.SQLTableSource;
 import com.alibaba.druid.sql.ast.statement.SQLUpdateSetItem;
 import com.alibaba.druid.sql.dialect.mysql.ast.statement.MySqlUpdateStatement;
+import com.alibaba.druid.sql.dialect.mysql.parser.MySqlLexer;
 import com.alibaba.druid.sql.dialect.mysql.visitor.MySqlOutputVisitor;
+import com.alibaba.druid.sql.parser.Token;
 import org.apache.seata.common.exception.NotSupportYetException;
 import org.apache.seata.common.exception.ShouldNeverHappenException;
 import org.apache.seata.sqlparser.JoinRecognizer;
 import org.apache.seata.sqlparser.ParametersHolder;
+import org.apache.seata.sqlparser.SQLRecognizer;
 import org.apache.seata.sqlparser.SQLType;
 import org.apache.seata.sqlparser.SQLUpdateRecognizer;
 import org.apache.seata.sqlparser.util.ColumnUtils;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * The type My sql update recognizer.
@@ -50,6 +56,9 @@ import java.util.Map;
 public class MySQLUpdateRecognizer extends BaseMySQLRecognizer implements SQLUpdateRecognizer, JoinRecognizer {
 
     private final MySqlUpdateStatement ast;
+
+    private List<String> imageColumnNames;
+    private Set<String> escapedAnsiNames;
 
     private final Map<String, String> tableName2AliasMap = new HashMap<>(4);
 
@@ -133,15 +142,18 @@ public class MySQLUpdateRecognizer extends BaseMySQLRecognizer implements SQLUpd
         if (!(ast.getTableSource() instanceof SQLExprTableSource)) {
             return null;
         }
-        // Keep the legacy public methods and their extension hooks intact. A recognizer which
-        // supplies different columns through those hooks must retain its existing image path.
-        List<String> astColumns = getAstUpdateColumns();
-        if (!astColumns.equals(getUpdateColumns())
-                || !ColumnUtils.delEscape(astColumns, getDbType()).equals(getUpdateColumnsUnEscape())) {
-            return null;
+        if (imageColumnNames != null) {
+            return imageColumnNames;
+        }
+        // Only subclasses can override the legacy column hooks.
+        if (getClass() != MySQLUpdateRecognizer.class) {
+            List<String> astColumns = getAstUpdateColumns();
+            if (!astColumns.equals(getUpdateColumns())
+                    || !ColumnUtils.delEscape(astColumns, getDbType()).equals(getUpdateColumnsUnEscape())) {
+                return null;
+            }
         }
         List<String> names = new ArrayList<>(ast.getItems().size());
-        boolean ambiguousAnsiQuote = false;
         for (SQLUpdateSetItem item : ast.getItems()) {
             SQLExpr column = item.getColumn();
             String name;
@@ -157,20 +169,55 @@ public class MySQLUpdateRecognizer extends BaseMySQLRecognizer implements SQLUpd
             if (name.length() >= 2 && name.charAt(0) == '`' && name.charAt(name.length() - 1) == '`') {
                 name = name.substring(1, name.length() - 1).replace("``", "`");
             } else if (name.length() >= 2 && name.charAt(0) == '"' && name.charAt(name.length() - 1) == '"') {
-                // ANSI_QUOTES: Druid normalizes doubled double quotes and interprets backslash
-                // escapes. Without the original token boundaries, do not reinterpret such input.
-                ambiguousAnsiQuote |= getOriginalSQL().indexOf('\\') >= 0;
+                if (escapedAnsiNames == null) {
+                    escapedAnsiNames = findEscapedAnsiNames(getOriginalSQL());
+                }
+                if (escapedAnsiNames.contains(name)) {
+                    throw new NotSupportYetException("Cannot safely resolve backslash in quoted UPDATE column");
+                }
                 name = name.substring(1, name.length() - 1).replace("\\\"", "\"");
             }
             names.add(name);
         }
-        if (ambiguousAnsiQuote) {
-            if (names.stream().anyMatch(name -> name.indexOf('.') >= 0 || name.indexOf('`') >= 0)) {
-                throw new NotSupportYetException("Cannot safely resolve mixed quoted UPDATE columns");
-            }
-            return null;
+        imageColumnNames = Collections.unmodifiableList(names);
+        return imageColumnNames;
+    }
+
+    /** Each recognizer in a batch receives the same original SQL. Inspect its tokens only once. */
+    public static void prepareBatchIdentifiers(String sql, List<SQLRecognizer> recognizers) {
+        if (sql.indexOf('"') < 0) {
+            return;
         }
-        return names;
+        Set<String> escaped = findEscapedAnsiNames(sql);
+        for (SQLRecognizer recognizer : recognizers) {
+            if (recognizer instanceof MySQLUpdateRecognizer) {
+                ((MySQLUpdateRecognizer) recognizer).escapedAnsiNames = escaped;
+            }
+        }
+    }
+
+    private static Set<String> findEscapedAnsiNames(String sql) {
+        int slash = sql.indexOf('\\');
+        if (slash < 0) {
+            return Collections.emptySet();
+        }
+        // Druid can remove a backslash even for an unknown escape. Match its normalized
+        // alias token to the AST leaf, ignoring backslashes in values and comments.
+        Set<String> escaped = new HashSet<>();
+        MySqlLexer lexer = new MySqlLexer(sql, false, false);
+        while (slash >= 0) {
+            lexer.nextToken();
+            if (lexer.token() == Token.EOF || lexer.token() == Token.ERROR) {
+                throw new NotSupportYetException("Cannot resolve quoted UPDATE columns");
+            }
+            if (slash < lexer.pos()) {
+                if (lexer.token() == Token.LITERAL_ALIAS) {
+                    escaped.add(lexer.stringVal());
+                }
+                slash = sql.indexOf('\\', lexer.pos());
+            }
+        }
+        return escaped;
     }
 
     @Override

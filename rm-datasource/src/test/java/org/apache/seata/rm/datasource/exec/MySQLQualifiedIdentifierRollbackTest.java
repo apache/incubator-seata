@@ -30,6 +30,7 @@ import org.apache.seata.rm.datasource.undo.SQLUndoLog;
 import org.apache.seata.rm.datasource.undo.UndoExecutorFactory;
 import org.apache.seata.rm.datasource.undo.UndoLogParser;
 import org.apache.seata.rm.datasource.undo.UndoLogParserFactory;
+import org.apache.seata.sqlparser.SQLRecognizer;
 import org.apache.seata.sqlparser.druid.mariadb.MariadbUpdateRecognizer;
 import org.apache.seata.sqlparser.druid.mysql.MySQLUpdateRecognizer;
 import org.apache.seata.sqlparser.druid.polardbx.PolarDBXUpdateRecognizer;
@@ -123,14 +124,37 @@ class MySQLQualifiedIdentifierRollbackTest {
 
     @Test
     void ambiguousAnsiQuotesRetainTheLegacyPathOrFailBeforeDml() {
-        String sql = "UPDATE shop.sku SET \"price\" = 'a\\b'";
-        MySQLUpdateRecognizer legacy = new MySQLUpdateRecognizer(
-                sql, SQLUtils.parseStatements(sql, JdbcConstants.MYSQL).get(0));
-        assertNull(legacy.getUpdateColumnNamesForImage());
-        String mixed = "UPDATE shop.sku SET \"price\" = 'a\\b', `sku.price` = 1";
+        String mixed = "UPDATE shop.sku SET \"a\\b\" = 1, `sku.price` = 2";
         MySQLUpdateRecognizer recognizer = new MySQLUpdateRecognizer(
                 mixed, SQLUtils.parseStatements(mixed, JdbcConstants.MYSQL).get(0));
         assertThrows(NotSupportYetException.class, recognizer::getUpdateColumnNamesForImage);
+    }
+
+    @Test
+    void legacyExtensionDoesNotReinterpretAnotherStatementsPhysicalName() {
+        String sql = "UPDATE sku SET `sku.price` = 43";
+        SQLStatement ast = SQLUtils.parseStatements(sql, JdbcConstants.MYSQL).get(0);
+        SQLRecognizer physical = new MySQLUpdateRecognizer(sql, ast);
+        SQLRecognizer legacy = new MySQLUpdateRecognizer(sql, ast) {
+            @Override
+            public List<String> getUpdateColumnsUnEscape() {
+                return Collections.singletonList("price");
+            }
+        };
+        TableMeta meta = metadata("id", "sku.price");
+        for (List<SQLRecognizer> batch :
+                Arrays.asList(Arrays.asList(legacy, physical), Arrays.asList(physical, legacy))) {
+            MultiUpdateExecutor<Integer, Statement> executor =
+                    new MultiUpdateExecutor<Integer, Statement>(null, null, batch) {
+                        @Override
+                        protected String getDbType() {
+                            return JdbcConstants.MYSQL;
+                        }
+                    };
+            List<String> columns = executor.getUpdateImageColumns(meta, batch);
+            assertTrue(columns.stream().anyMatch("`sku.price`"::equalsIgnoreCase));
+            assertTrue(columns.contains("price") || columns.contains("`PRICE`"));
+        }
     }
 
     @ParameterizedTest(name = "{0} via {1}")
@@ -147,7 +171,9 @@ class MySQLQualifiedIdentifierRollbackTest {
         "sku.price, unqualified",
         "sku.price, alias",
         "sku.price, dottedPk",
-        "sku.price, ansi"
+        "sku.price, ansi",
+        "sku.price, ansiBatch",
+        "sku.price, quotedUndo"
     })
     void undoMustRestoreTheQuotedLeaf(String leaf, String mode) throws Exception {
         String pk = "dottedPk".equals(mode) ? "id.part" : "id";
@@ -173,6 +199,16 @@ class MySQLQualifiedIdentifierRollbackTest {
             update(proxy, pk, leaf, mode);
             List<SQLUndoLog> logs = proxy.getContext().getUndoItems();
             assertEquals(1, logs.size());
+            if ("quotedUndo".equals(mode)) {
+                SQLUndoLog undo = logs.get(0);
+                for (TableRecords image : Arrays.asList(undo.getBeforeImage(), undo.getAfterImage())) {
+                    image.getRows().forEach(row -> row.getFields().forEach(field -> {
+                        if (!"PRICE".equals(field.getName())) {
+                            field.setName("`" + field.getName().toLowerCase(Locale.ROOT) + "`");
+                        }
+                    }));
+                }
+            }
             BranchUndoLog branch = new BranchUndoLog();
             branch.setXid(XID);
             branch.setBranchId(1L);
@@ -180,13 +216,13 @@ class MySQLQualifiedIdentifierRollbackTest {
             UndoLogParser parser = UndoLogParserFactory.getInstance();
             byte[] bytes = parser.encode(branch);
             raw.commit();
-            assertRows(sql, pk, leaf, 43, "multi".equals(mode) ? 85 : 84);
+            assertRows(sql, pk, leaf, 43, "multi".equals(mode) || "quotedUndo".equals(mode) ? 85 : 84);
 
             SQLUndoLog log = parser.decode(bytes).getSqlUndoLogs().get(0);
             log.setTableMeta(meta);
             String onlyCare = System.getProperty("client.undo.onlyCareUpdateColumns");
             if (onlyCare != null) {
-                boolean includeUnchanged = !Boolean.parseBoolean(onlyCare);
+                boolean includeUnchanged = !Boolean.parseBoolean(onlyCare) || "ansiBatch".equals(mode);
                 assertEquals(
                         includeUnchanged,
                         log.getBeforeImage().getRows().get(0).getFields().stream()
@@ -207,7 +243,7 @@ class MySQLQualifiedIdentifierRollbackTest {
 
     private void update(ConnectionProxy proxy, String pk, String leaf, String mode) throws Exception {
         String prefix = "UPDATE shop.sku SET `shop`.`sku`.`" + leaf + "` = ";
-        if ("unqualified".equals(mode)) {
+        if ("unqualified".equals(mode) || "ansiBatch".equals(mode)) {
             prefix = "UPDATE shop.sku SET `" + leaf + "` = ";
         } else if ("alias".equals(mode)) {
             prefix = "UPDATE shop.sku s SET s.`" + leaf + "` = ";
@@ -227,7 +263,13 @@ class MySQLQualifiedIdentifierRollbackTest {
                 }
             } else {
                 try (Statement statement = proxy.createStatement()) {
-                    String second = "multi".equals(mode) ? ";" + prefix + "85 WHERE `" + pk + "` = 2" : "";
+                    String second = "multi".equals(mode) || "quotedUndo".equals(mode)
+                            ? ";" + prefix + "85 WHERE `" + pk + "` = 2"
+                            : "";
+                    if ("ansiBatch".equals(mode)) {
+                        // No matching row. A lost literal leaf would make both images identical.
+                        second = ";UPDATE shop.sku SET \"PRICE\" = LENGTH('a\\b') WHERE id = 99";
+                    }
                     statement.executeUpdate(prefix + "43 WHERE `" + pk + "` = 1" + second);
                 }
             }

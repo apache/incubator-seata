@@ -104,15 +104,19 @@ public class MySQLUpdateRecognizerTest extends AbstractRecognizerTest {
     @Test
     void ambiguousAnsiQuotesRetainTheLegacyPathOrFailBeforeDml() {
         try (MockedStatic<EscapeHandlerFactory> factory = mysqlEscapeHandler()) {
-            String sql = "UPDATE shop.sku SET \"price\" = 'a\\b'";
-            MySQLUpdateRecognizer legacy = new MySQLUpdateRecognizer(
-                    sql, SQLUtils.parseStatements(sql, JdbcConstants.MYSQL).get(0));
-            assertNull(legacy.getUpdateColumnNamesForImage());
-            String mixed = "UPDATE shop.sku SET \"price\" = 'a\\b', `sku.price` = 1";
-            MySQLUpdateRecognizer recognizer = new MySQLUpdateRecognizer(
-                    mixed, SQLUtils.parseStatements(mixed, JdbcConstants.MYSQL).get(0));
-            assertThrows(NotSupportYetException.class, recognizer::getUpdateColumnNamesForImage);
+            for (String sql :
+                    Arrays.asList("UPDATE sku SET \"a\\b\" = 1", "UPDATE sku s SET s.\"a\\z\" = 1, `sku.price` = 2")) {
+                MySQLUpdateRecognizer recognizer = new MySQLUpdateRecognizer(sql, getSQLStatement(sql));
+                assertThrows(NotSupportYetException.class, recognizer::getUpdateColumnNamesForImage);
+            }
         }
+    }
+
+    @Test
+    void backslashesOutsideTheIdentifierDoNotChangeTheProjection() {
+        String sql = "UPDATE sku SET \"sku.price\" = 1, \"a\"\"b\" = 'a\\b', `c\\d` = 2 /* path\\file */";
+        MySQLUpdateRecognizer recognizer = new MySQLUpdateRecognizer(sql, getSQLStatement(sql));
+        assertEquals(Arrays.asList("sku.price", "a\"b", "c\\d"), recognizer.getUpdateColumnNamesForImage());
     }
 
     @Test

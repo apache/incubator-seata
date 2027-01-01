@@ -16,17 +16,20 @@
  */
 package org.apache.seata.rm.datasource.undo.mysql;
 
+import org.apache.seata.rm.datasource.sql.struct.KeyType;
 import org.apache.seata.rm.datasource.sql.struct.Row;
 import org.apache.seata.rm.datasource.sql.struct.TableRecords;
 import org.apache.seata.rm.datasource.undo.BaseExecutorTest;
 import org.apache.seata.rm.datasource.undo.SQLUndoLog;
 import org.apache.seata.sqlparser.SQLType;
+import org.apache.seata.sqlparser.struct.ColumnMeta;
 import org.apache.seata.sqlparser.struct.TableMeta;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 
+import java.sql.Types;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -77,6 +80,26 @@ public class MySQLUndoUpdateExecutorTest extends BaseExecutorTest {
         sqlUndoLog.setAfterImage(afterImage);
 
         executor = new MySQLUndoUpdateExecutor(sqlUndoLog);
+    }
+
+    @Test
+    public void literalBacktickPrimaryKeyIsNotUnescaped() {
+        TableMeta meta = Mockito.spy(new TableMeta());
+        Mockito.doReturn(Arrays.asList("`", "id")).when(meta).getPrimaryKeyOnlyName();
+        meta.getAllColumns().put("`", new ColumnMeta());
+        TableRecords before = new TableRecords(meta);
+        Row row = new Row();
+        addField(row, "id", Types.INTEGER, 2);
+        addField(row, "`", Types.INTEGER, 1).setKeyType(KeyType.PRIMARY_KEY);
+        addField(row, "amount", Types.INTEGER, 3);
+        before.add(row);
+        SQLUndoLog log = new SQLUndoLog();
+        log.setTableName("sku");
+        log.setSqlType(SQLType.UPDATE);
+        log.setBeforeImage(before);
+        Assertions.assertEquals(
+                "UPDATE sku SET `amount` = ? WHERE ```` = ? and `id` = ?",
+                new MySQLUndoUpdateExecutor(log).buildUndoSQL().trim().replaceAll("\\s+", " "));
     }
 
     @Test

@@ -55,16 +55,21 @@ public final class ColumnUtils {
                 || tableMeta.getAllColumns().isEmpty()) {
             return addEscape(name, dbType);
         }
+        return escapePhysicalColumnName(resolveUndoColumnName(name, tableMeta), dbType);
+    }
+
+    /** Prefer a physical MySQL column, even when its name itself contains surrounding backticks. */
+    public static String resolveUndoColumnName(String name, TableMeta tableMeta) {
         if (name.length() >= 2
                 && name.charAt(0) == '`'
                 && name.charAt(name.length() - 1) == '`'
-                && tableMeta.getAllColumns().keySet().stream().noneMatch(name::equalsIgnoreCase)) {
+                && !tableMeta.getAllColumns().containsKey(name)) {
             String unquoted = name.substring(1, name.length() - 1).replace("``", "`");
-            if (tableMeta.getAllColumns().keySet().stream().anyMatch(unquoted::equalsIgnoreCase)) {
-                return escapePhysicalColumnName(unquoted, dbType);
+            if (tableMeta.getAllColumns().containsKey(unquoted)) {
+                return unquoted;
             }
         }
-        return escapePhysicalColumnName(name, dbType);
+        return name;
     }
 
     public static boolean isMySQLFamily(String dbType) {

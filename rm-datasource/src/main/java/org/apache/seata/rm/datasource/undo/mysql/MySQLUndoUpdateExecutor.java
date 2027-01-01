@@ -18,15 +18,19 @@ package org.apache.seata.rm.datasource.undo.mysql;
 
 import org.apache.seata.common.exception.ShouldNeverHappenException;
 import org.apache.seata.common.util.CollectionUtils;
+import org.apache.seata.rm.datasource.ConnectionProxy;
 import org.apache.seata.rm.datasource.SqlGenerateUtils;
 import org.apache.seata.rm.datasource.sql.struct.Field;
 import org.apache.seata.rm.datasource.sql.struct.Row;
 import org.apache.seata.rm.datasource.sql.struct.TableRecords;
 import org.apache.seata.rm.datasource.undo.AbstractUndoExecutor;
 import org.apache.seata.rm.datasource.undo.SQLUndoLog;
+import org.apache.seata.sqlparser.SQLType;
+import org.apache.seata.sqlparser.struct.TableMeta;
 import org.apache.seata.sqlparser.util.ColumnUtils;
 import org.apache.seata.sqlparser.util.JdbcConstants;
 
+import java.sql.SQLException;
 import java.util.List;
 import java.util.stream.Collectors;
 
@@ -40,6 +44,41 @@ public class MySQLUndoUpdateExecutor extends AbstractUndoExecutor {
      * UPDATE a SET x = ?, y = ?, z = ? WHERE pk1 = ? and pk2 = ?
      */
     private static final String UPDATE_SQL_TEMPLATE = "UPDATE %s SET %s WHERE %s ";
+
+    @Override
+    public void executeOn(ConnectionProxy connectionProxy) throws SQLException {
+        if (sqlUndoLog.getSqlType() == SQLType.UPDATE) {
+            normalizeQuotedFields(sqlUndoLog.getBeforeImage());
+            normalizeQuotedFields(sqlUndoLog.getAfterImage());
+        }
+        super.executeOn(connectionProxy);
+    }
+
+    // PK binding and dirty-data validation compare physical names before SQL is rendered.
+    // Rows in an image share one projection. Only visit other rows for a legacy quoted field.
+    private void normalizeQuotedFields(TableRecords image) {
+        if (image == null || CollectionUtils.isEmpty(image.getRows())) {
+            return;
+        }
+        TableMeta meta = image.getTableMeta();
+        if (meta == null || meta.getAllColumns().isEmpty()) {
+            return;
+        }
+        List<Field> fields = image.getRows().get(0).getFields();
+        for (int i = 0; i < fields.size(); i++) {
+            String name = fields.get(i).getName();
+            String resolved = ColumnUtils.resolveUndoColumnName(name, meta);
+            if (!name.equals(resolved)) {
+                String physical = meta.getColumnMeta(resolved).getColumnName();
+                for (Row row : image.getRows()) {
+                    Field field = row.getFields().get(i);
+                    if (name.equals(field.getName())) {
+                        field.setName(physical);
+                    }
+                }
+            }
+        }
+    }
 
     /**
      * Undo Update.
