@@ -158,9 +158,12 @@ public abstract class BaseInsertExecutor<T, S extends Statement> extends Abstrac
             List<List<Object>> insertRows = recognizer.getInsertRows(pkIndexMap.values());
             if (insertRows != null && !insertRows.isEmpty()) {
                 Map<Integer, ArrayList<Object>> parameters = preparedStatementProxy.getParameters();
+                List<Object> firstParameter = parameters.get(1);
+                int batchSize = firstParameter == null ? 1 : firstParameter.size();
                 final int rowSize = insertRows.size();
                 int totalPlaceholderNum = 0;
-                for (List<Object> row : insertRows) {
+                for (int rowIndex = 0; rowIndex < rowSize; rowIndex++) {
+                    List<Object> row = insertRows.get(rowIndex);
                     // oracle insert sql statement specify RETURN_GENERATED_KEYS will append :rowid on sql end
                     // insert parameter count will than the actual +1
                     if (row.isEmpty()) {
@@ -178,26 +181,35 @@ public abstract class BaseInsertExecutor<T, S extends Statement> extends Abstrac
                         pkIndex = entry.getValue();
                         Object pkValue = row.get(pkIndex);
                         BiFunction<Object, Integer, Object> converter = converters.get(pkKey);
-                        if (PLACEHOLDER.equals(pkValue)) {
-                            int idx = getIdx(row, pkIndex, totalPlaceholderNum);
-                            ArrayList<Object> parameter = parameters.get(idx + 1);
+                        int jdbcIndex = PLACEHOLDER.equals(pkValue)
+                                ? recognizer.getInsertParameterIndex(rowIndex, pkIndex)
+                                : -1;
+                        if (jdbcIndex == 0) {
+                            jdbcIndex = getIdx(row, pkIndex, totalPlaceholderNum) + 1;
+                        }
+                        if (jdbcIndex > 0) {
+                            ArrayList<Object> parameter = parameters.get(jdbcIndex);
                             if (parameter == null) {
                                 throw new SQLParsingException(String.format(
                                         "Failed to find PreparedStatement parameter mapping for primary key. "
                                                 + "Calculated JDBC index: %d. Total mapped parameters: %d. "
                                                 + "Please verify your SQL placeholders match your query parameters.",
-                                        (idx + 1), parameters.size()));
+                                        jdbcIndex, parameters.size()));
                             }
                             if (converter == null) {
                                 pkValues.addAll(parameter);
                             } else {
                                 for (int i = 0; i < parameter.size(); i++) {
                                     pkValues.add(converter.apply(
-                                            parameter.get(i), preparedStatementProxy.getTargetSqlType(idx + 1, i)));
+                                            parameter.get(i), preparedStatementProxy.getTargetSqlType(jdbcIndex, i)));
                                 }
                             }
                         } else {
-                            pkValues.add(converter == null ? pkValue : converter.apply(pkValue, null));
+                            // A literal in a composite key applies to every execution of this VALUES row.
+                            Object value = converter == null ? pkValue : converter.apply(pkValue, null);
+                            for (int i = 0; i < batchSize; i++) {
+                                pkValues.add(value);
+                            }
                         }
                         if (!pkValuesMap.containsKey(ColumnUtils.delEscape(pkKey, getDbType()))) {
                             pkValuesMap.put(ColumnUtils.delEscape(pkKey, getDbType()), pkValues);

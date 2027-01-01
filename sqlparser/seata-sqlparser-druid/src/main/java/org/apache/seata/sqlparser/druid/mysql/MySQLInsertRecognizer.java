@@ -31,6 +31,7 @@ import com.alibaba.druid.sql.dialect.mysql.visitor.MySqlOutputVisitor;
 import com.alibaba.druid.sql.visitor.SQLASTVisitorAdapter;
 import org.apache.seata.common.util.CollectionUtils;
 import org.apache.seata.sqlparser.SQLInsertRecognizer;
+import org.apache.seata.sqlparser.SQLParsingException;
 import org.apache.seata.sqlparser.SQLType;
 import org.apache.seata.sqlparser.struct.NotPlaceholderExpr;
 import org.apache.seata.sqlparser.struct.Null;
@@ -147,6 +148,20 @@ public class MySQLInsertRecognizer extends BaseMySQLRecognizer implements SQLIns
             }
         }
         return rows;
+    }
+
+    @Override
+    public int getInsertParameterIndex(int row, int column) {
+        SQLExpr expr = ast.getValuesList().get(row).getValues().get(column);
+        if (!(expr instanceof SQLVariantRefExpr) || !"?".equals(((SQLVariantRefExpr) expr).getName())) {
+            return -1;
+        }
+        // The AST index includes parameters in preceding expressions and VALUES rows.
+        int index = ((SQLVariantRefExpr) expr).getIndex();
+        if (index < 0) {
+            throw new SQLParsingException("Missing JDBC parameter index for INSERT");
+        }
+        return index + 1;
     }
 
     @Override

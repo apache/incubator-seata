@@ -18,6 +18,7 @@ package org.apache.seata.sqlparser.druid.mysql;
 
 import com.alibaba.druid.sql.SQLUtils;
 import com.alibaba.druid.sql.ast.SQLStatement;
+import com.alibaba.druid.sql.ast.expr.SQLVariantRefExpr;
 import com.alibaba.druid.sql.ast.statement.SQLInsertStatement;
 import com.alibaba.druid.sql.dialect.mysql.ast.expr.MySqlOrderingExpr;
 import com.alibaba.druid.sql.dialect.mysql.parser.MySqlStatementParser;
@@ -221,6 +222,26 @@ public class MySQLInsertRecognizerTest extends AbstractRecognizerTest {
         for (String insertColumn : insertColumns) {
             Assertions.assertTrue(insertColumn.contains("`"));
         }
+    }
+
+    @Test
+    void resolvesJdbcIndexesAcrossExpressionsAndLiteralQuestionMarks() {
+        String sql = "INSERT INTO t (v, id, note) VALUES (? + 0, ?, '?'), (COALESCE(?, ?), ?, @note)";
+        MySQLInsertRecognizer recognizer = new MySQLInsertRecognizer(sql, getSQLStatement(sql));
+        assertEquals(-1, recognizer.getInsertParameterIndex(0, 0));
+        assertEquals(2, recognizer.getInsertParameterIndex(0, 1));
+        assertEquals(-1, recognizer.getInsertParameterIndex(0, 2));
+        assertEquals(5, recognizer.getInsertParameterIndex(1, 1));
+        assertEquals(-1, recognizer.getInsertParameterIndex(1, 2));
+    }
+
+    @Test
+    void rejectsAnUnindexedJdbcParameter() {
+        String sql = "INSERT INTO t (id) VALUES (?)";
+        SQLInsertStatement ast = (SQLInsertStatement) getSQLStatement(sql);
+        ast.getValuesList().get(0).getValues().set(0, new SQLVariantRefExpr("?"));
+        MySQLInsertRecognizer recognizer = new MySQLInsertRecognizer(sql, ast);
+        Assertions.assertThrows(SQLParsingException.class, () -> recognizer.getInsertParameterIndex(0, 0));
     }
 
     @Test

@@ -34,7 +34,7 @@ public class PreparedStatementProxy extends AbstractPreparedStatementProxy
 
     @Override
     public Map<Integer, ArrayList<Object>> getParameters() {
-        return parameters;
+        return currentParameters();
     }
 
     /**

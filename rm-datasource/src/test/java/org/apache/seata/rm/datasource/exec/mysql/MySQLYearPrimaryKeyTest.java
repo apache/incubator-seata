@@ -22,6 +22,7 @@ import org.apache.seata.rm.datasource.DataSourceProxy;
 import org.apache.seata.rm.datasource.PreparedStatementProxy;
 import org.apache.seata.rm.datasource.StatementProxy;
 import org.apache.seata.rm.datasource.sql.SQLVisitorFactory;
+import org.apache.seata.rm.datasource.sql.struct.Field;
 import org.apache.seata.rm.datasource.sql.struct.TableMetaCacheFactory;
 import org.apache.seata.sqlparser.struct.ColumnMeta;
 import org.apache.seata.sqlparser.struct.IndexMeta;
@@ -35,14 +36,19 @@ import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
+import java.sql.Savepoint;
 import java.sql.Statement;
 import java.sql.Types;
 import java.util.Collections;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class MySQLYearPrimaryKeyTest {
@@ -73,7 +79,6 @@ class MySQLYearPrimaryKeyTest {
                 Statement statement = db.createStatement();
                 MockedStatic<TableMetaCacheFactory> caches = mockStatic(TableMetaCacheFactory.class)) {
             statement.execute("CREATE TABLE yy (yr SMALLINT PRIMARY KEY)");
-            statement.execute("INSERT INTO yy VALUES (0),(2000),(2024),(2025)");
             db.setAutoCommit(false);
             DataSourceProxy source = mock(DataSourceProxy.class);
             when(source.getDbType()).thenReturn("mysql");
@@ -90,7 +95,9 @@ class MySQLYearPrimaryKeyTest {
                 ps.setString(1, "0");
                 ps.setObject(2, "0", Types.SMALLINT, 0);
                 MySQLInsertExecutor executor = new MySQLInsertExecutor(
-                        ps, (s, args) -> 4, SQLVisitorFactory.get(sql, "mysql").get(0));
+                        ps,
+                        (s, args) -> statement.executeUpdate("INSERT INTO yy VALUES (0),(2000),(2024),(2025)"),
+                        SQLVisitorFactory.get(sql, "mysql").get(0));
                 executor.doExecute();
                 String locks = proxy.getContext().buildLockKeys();
                 assertThat(locks).startsWith("yy:");
@@ -120,7 +127,61 @@ class MySQLYearPrimaryKeyTest {
         }
     }
 
-    private TableMeta yearTable() {
+    @Test
+    void rollsBackTransactionIfSavepointIsLost() throws SQLException {
+        ConnectionProxy connection = mock(ConnectionProxy.class);
+        StatementProxy<?> statement = mock(StatementProxy.class);
+        when(statement.getConnectionProxy()).thenReturn(connection);
+        Savepoint savepoint = mock(Savepoint.class);
+        when(connection.setSavepoint()).thenReturn(savepoint);
+        SQLException lost = new SQLException("savepoint lost");
+        doThrow(lost).when(connection).rollback(savepoint);
+        MySQLInsertExecutor executor =
+                new MySQLInsertExecutor(
+                        statement,
+                        (s, args) -> null,
+                        SQLVisitorFactory.get("INSERT INTO yy VALUES (24)", "mysql")
+                                .get(0)) {
+                    @Override
+                    protected TableMeta getTableMeta() {
+                        return yearTable();
+                    }
+                };
+        when(statement.getConnection()).thenThrow(new SQLException("image failure"));
+        assertThat(executor.getYearKeys()).isNull();
+        when(connection.getDbType()).thenReturn("mysql");
+        SQLException failure = assertThrows(SQLException.class, executor::doExecute);
+        assertThat(failure.getSuppressed()).containsExactly(lost);
+        verify(connection).rollback();
+
+        SQLException disconnected = new SQLException("transaction rollback failed");
+        SQLException closeFailure = new SQLException("connection close failed");
+        doThrow(disconnected).when(connection).rollback();
+        doNothing().doThrow(closeFailure).when(connection).close();
+        doThrow(new SQLException("second image failure"), new SQLException("third image failure"))
+                .when(statement)
+                .getConnection();
+        SQLException secondFailure = assertThrows(SQLException.class, executor::doExecute);
+        assertThat(secondFailure.getSuppressed()).containsExactly(lost, disconnected);
+        SQLException thirdFailure = assertThrows(SQLException.class, executor::doExecute);
+        assertThat(thirdFailure.getSuppressed()).containsExactly(lost, disconnected, closeFailure);
+        verify(connection, times(2)).close();
+    }
+
+    @Test
+    void comparesBinaryKeyComponentsByContent() {
+        Field field = new Field();
+        field.setValue(new byte[] {1, 2});
+        Object first = MySQLInsertExecutor.fieldValues(Collections.singletonList(field));
+        field.setValue(new byte[] {1, 2});
+        assertThat(MySQLInsertExecutor.fieldValues(Collections.singletonList(field)))
+                .isEqualTo(first);
+        field.setValue(new byte[] {2, 1});
+        assertThat(MySQLInsertExecutor.fieldValues(Collections.singletonList(field)))
+                .isNotEqualTo(first);
+    }
+
+    static TableMeta yearTable() {
         ColumnMeta year = new ColumnMeta();
         year.setColumnName("yr");
         year.setDataType(Types.SMALLINT);

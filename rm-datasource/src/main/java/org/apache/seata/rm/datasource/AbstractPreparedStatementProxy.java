@@ -16,7 +16,6 @@
  */
 package org.apache.seata.rm.datasource;
 
-import org.apache.seata.common.util.CollectionUtils;
 import org.apache.seata.sqlparser.struct.Null;
 
 import java.io.InputStream;
@@ -39,6 +38,7 @@ import java.sql.Time;
 import java.sql.Timestamp;
 import java.util.ArrayList;
 import java.util.Calendar;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -53,14 +53,26 @@ public abstract class AbstractPreparedStatementProxy extends StatementProxy<Prep
     /**
      * The Parameters.
      */
-    protected Map<Integer, ArrayList<Object>> parameters;
+    protected Map<Integer, ArrayList<Object>> parameters = new HashMap<>();
 
-    // Only explicit setObject conversions need extra metadata. Keep the original parameter values intact.
-    private Map<Integer, Map<Integer, Integer>> targetSqlTypes;
+    private final Map<Integer, BindingType> targetSqlTypes = new HashMap<>();
+    private Batch pendingBatch;
+    private Batch executingBatch;
 
-    private void initParameterHolder() {
-        this.targetSqlTypes = null;
-        this.parameters = new HashMap<>();
+    private static final class BindingType {
+        final int sqlType;
+        final Integer scaleOrLength;
+
+        BindingType(int sqlType, Integer scaleOrLength) {
+            this.sqlType = sqlType;
+            this.scaleOrLength = scaleOrLength;
+        }
+    }
+
+    private static final class Batch {
+        final Map<Integer, ArrayList<Object>> parameters = new HashMap<>();
+        final Map<Integer, Map<Integer, BindingType>> targetSqlTypes = new HashMap<>();
+        int size;
     }
 
     /**
@@ -75,7 +87,6 @@ public abstract class AbstractPreparedStatementProxy extends StatementProxy<Prep
             AbstractConnectionProxy connectionProxy, PreparedStatement targetStatement, String targetSQL)
             throws SQLException {
         super(connectionProxy, targetStatement, targetSQL);
-        initParameterHolder();
     }
 
     /**
@@ -88,7 +99,6 @@ public abstract class AbstractPreparedStatementProxy extends StatementProxy<Prep
     public AbstractPreparedStatementProxy(AbstractConnectionProxy connectionProxy, PreparedStatement targetStatement)
             throws SQLException {
         super(connectionProxy, targetStatement);
-        initParameterHolder();
     }
 
     /**
@@ -98,7 +108,11 @@ public abstract class AbstractPreparedStatementProxy extends StatementProxy<Prep
      * @return the params by index
      */
     public List<Object> getParamsByIndex(int index) {
-        return parameters.get(index);
+        return currentParameters().get(index);
+    }
+
+    protected Map<Integer, ArrayList<Object>> currentParameters() {
+        return executingBatch == null ? parameters : executingBatch.parameters;
     }
 
     /**
@@ -108,24 +122,38 @@ public abstract class AbstractPreparedStatementProxy extends StatementProxy<Prep
      * @param x     the x
      */
     protected void setParamByIndex(int index, Object x) {
-        CollectionUtils.computeIfAbsent(parameters, index, e -> new ArrayList<>())
-                .add(x);
-    }
-
-    private void setParamByIndex(int index, Object value, int targetSqlType) {
-        if (targetSqlTypes == null) {
-            targetSqlTypes = new HashMap<>();
-        }
-        setParamByIndex(index, value);
-        targetSqlTypes
-                .computeIfAbsent(index, k -> new HashMap<>())
-                .put(parameters.get(index).size() - 1, targetSqlType);
+        // A setter replaces the current binding. Only addBatch() starts a new row.
+        ArrayList<Object> values = parameters.computeIfAbsent(index, k -> new ArrayList<>(1));
+        values.clear();
+        values.add(x);
+        targetSqlTypes.remove(index);
     }
 
     /** Return the explicit JDBC type for a one-based parameter and zero-based batch entry, or null. */
     public Integer getTargetSqlType(int index, int batchIndex) {
-        Map<Integer, Integer> types = targetSqlTypes == null ? null : targetSqlTypes.get(index);
-        return types == null ? null : types.get(batchIndex);
+        BindingType type = getBindingType(index, batchIndex);
+        return type == null ? null : type.sqlType;
+    }
+
+    /** Return the scale or length supplied to four-argument setObject, or null if none was supplied. */
+    public Integer getScaleOrLength(int index, int batchIndex) {
+        BindingType type = getBindingType(index, batchIndex);
+        return type == null ? null : type.scaleOrLength;
+    }
+
+    private BindingType getBindingType(int index, int batchIndex) {
+        if (executingBatch == null) {
+            return batchIndex == 0 ? targetSqlTypes.get(index) : null;
+        }
+        return executingBatch
+                .targetSqlTypes
+                .getOrDefault(batchIndex, Collections.emptyMap())
+                .get(index);
+    }
+
+    /** Whether the current execution includes any explicit setObject conversions. */
+    public boolean hasTargetSqlTypes() {
+        return executingBatch == null ? !targetSqlTypes.isEmpty() : !executingBatch.targetSqlTypes.isEmpty();
     }
 
     @Override
@@ -142,26 +170,26 @@ public abstract class AbstractPreparedStatementProxy extends StatementProxy<Prep
 
     @Override
     public void setByte(int parameterIndex, byte x) throws SQLException {
-        setParamByIndex(parameterIndex, x);
         targetStatement.setByte(parameterIndex, x);
+        setParamByIndex(parameterIndex, x);
     }
 
     @Override
     public void setShort(int parameterIndex, short x) throws SQLException {
-        setParamByIndex(parameterIndex, x);
         targetStatement.setShort(parameterIndex, x);
+        setParamByIndex(parameterIndex, x);
     }
 
     @Override
     public void setInt(int parameterIndex, int x) throws SQLException {
-        setParamByIndex(parameterIndex, x);
         targetStatement.setInt(parameterIndex, x);
+        setParamByIndex(parameterIndex, x);
     }
 
     @Override
     public void setLong(int parameterIndex, long x) throws SQLException {
-        setParamByIndex(parameterIndex, x);
         targetStatement.setLong(parameterIndex, x);
+        setParamByIndex(parameterIndex, x);
     }
 
     @Override
@@ -178,14 +206,14 @@ public abstract class AbstractPreparedStatementProxy extends StatementProxy<Prep
 
     @Override
     public void setBigDecimal(int parameterIndex, BigDecimal x) throws SQLException {
-        setParamByIndex(parameterIndex, x);
         targetStatement.setBigDecimal(parameterIndex, x);
+        setParamByIndex(parameterIndex, x);
     }
 
     @Override
     public void setString(int parameterIndex, String x) throws SQLException {
-        setParamByIndex(parameterIndex, x);
         targetStatement.setString(parameterIndex, x);
+        setParamByIndex(parameterIndex, x);
     }
 
     @Override
@@ -233,25 +261,63 @@ public abstract class AbstractPreparedStatementProxy extends StatementProxy<Prep
 
     @Override
     public void clearParameters() throws SQLException {
-        initParameterHolder();
         targetStatement.clearParameters();
+        parameters.clear();
+        targetSqlTypes.clear();
     }
 
     @Override
     public void setObject(int parameterIndex, Object x, int targetSqlType) throws SQLException {
-        setParamByIndex(parameterIndex, x, targetSqlType);
         targetStatement.setObject(parameterIndex, x, targetSqlType);
+        setParamByIndex(parameterIndex, x);
+        targetSqlTypes.put(parameterIndex, new BindingType(targetSqlType, null));
     }
 
     @Override
     public void setObject(int parameterIndex, Object x) throws SQLException {
-        setParamByIndex(parameterIndex, x);
         targetStatement.setObject(parameterIndex, x);
+        setParamByIndex(parameterIndex, x);
     }
 
     @Override
     public void addBatch() throws SQLException {
         targetStatement.addBatch();
+        if (pendingBatch == null) {
+            pendingBatch = new Batch();
+        }
+        parameters.forEach((index, values) -> pendingBatch
+                .parameters
+                .computeIfAbsent(index, k -> new ArrayList<>())
+                .add(values.get(0)));
+        if (!targetSqlTypes.isEmpty()) {
+            pendingBatch.targetSqlTypes.put(pendingBatch.size, new HashMap<>(targetSqlTypes));
+        }
+        pendingBatch.size++;
+    }
+
+    @Override
+    public void clearBatch() throws SQLException {
+        targetStatement.clearBatch();
+        pendingBatch = null;
+    }
+
+    @Override
+    public int[] executeBatch() throws SQLException {
+        executingBatch = pendingBatch == null ? new Batch() : pendingBatch;
+        pendingBatch = null;
+        try {
+            return super.executeBatch();
+        } catch (SQLException failure) {
+            // Image validation can fail before the driver consumes the queued operations.
+            try {
+                targetStatement.clearBatch();
+            } catch (SQLException clearFailure) {
+                failure.addSuppressed(clearFailure);
+            }
+            throw failure;
+        } finally {
+            executingBatch = null;
+        }
     }
 
     @Override
@@ -332,8 +398,8 @@ public abstract class AbstractPreparedStatementProxy extends StatementProxy<Prep
 
     @Override
     public void setNString(int parameterIndex, String value) throws SQLException {
-        setParamByIndex(parameterIndex, value);
         targetStatement.setNString(parameterIndex, value);
+        setParamByIndex(parameterIndex, value);
     }
 
     @Override
@@ -374,8 +440,9 @@ public abstract class AbstractPreparedStatementProxy extends StatementProxy<Prep
 
     @Override
     public void setObject(int parameterIndex, Object x, int targetSqlType, int scaleOrLength) throws SQLException {
-        setParamByIndex(parameterIndex, x, targetSqlType);
         targetStatement.setObject(parameterIndex, x, targetSqlType, scaleOrLength);
+        setParamByIndex(parameterIndex, x);
+        targetSqlTypes.put(parameterIndex, new BindingType(targetSqlType, scaleOrLength));
     }
 
     @Override
