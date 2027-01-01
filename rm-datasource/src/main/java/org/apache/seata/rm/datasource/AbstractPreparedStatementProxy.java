@@ -17,6 +17,7 @@
 package org.apache.seata.rm.datasource;
 
 import org.apache.seata.common.util.CollectionUtils;
+import org.apache.seata.rm.datasource.exec.ExecuteTemplate;
 import org.apache.seata.sqlparser.struct.Null;
 
 import java.io.InputStream;
@@ -54,6 +55,9 @@ public abstract class AbstractPreparedStatementProxy extends StatementProxy<Prep
      * The Parameters.
      */
     protected Map<Integer, ArrayList<Object>> parameters;
+
+    private final Map<Integer, ArrayList<Object>> batchParameters = new HashMap<>();
+    private boolean hasBatch;
 
     private void initParameterHolder() {
         this.parameters = new HashMap<>();
@@ -104,164 +108,204 @@ public abstract class AbstractPreparedStatementProxy extends StatementProxy<Prep
      * @param x     the x
      */
     protected void setParamByIndex(int index, Object x) {
-        CollectionUtils.computeIfAbsent(parameters, index, e -> new ArrayList<>())
-                .add(x);
+        ArrayList<Object> values = CollectionUtils.computeIfAbsent(parameters, index, e -> new ArrayList<>());
+        values.clear();
+        values.add(x);
     }
 
     @Override
     public void setNull(int parameterIndex, int sqlType) throws SQLException {
-        setParamByIndex(parameterIndex, Null.get());
         targetStatement.setNull(parameterIndex, sqlType);
+        setParamByIndex(parameterIndex, Null.get());
     }
 
     @Override
     public void setBoolean(int parameterIndex, boolean x) throws SQLException {
-        setParamByIndex(parameterIndex, x);
         targetStatement.setBoolean(parameterIndex, x);
+        setParamByIndex(parameterIndex, x);
     }
 
     @Override
     public void setByte(int parameterIndex, byte x) throws SQLException {
-        setParamByIndex(parameterIndex, x);
         targetStatement.setByte(parameterIndex, x);
+        setParamByIndex(parameterIndex, x);
     }
 
     @Override
     public void setShort(int parameterIndex, short x) throws SQLException {
-        setParamByIndex(parameterIndex, x);
         targetStatement.setShort(parameterIndex, x);
+        setParamByIndex(parameterIndex, x);
     }
 
     @Override
     public void setInt(int parameterIndex, int x) throws SQLException {
-        setParamByIndex(parameterIndex, x);
         targetStatement.setInt(parameterIndex, x);
+        setParamByIndex(parameterIndex, x);
     }
 
     @Override
     public void setLong(int parameterIndex, long x) throws SQLException {
-        setParamByIndex(parameterIndex, x);
         targetStatement.setLong(parameterIndex, x);
+        setParamByIndex(parameterIndex, x);
     }
 
     @Override
     public void setFloat(int parameterIndex, float x) throws SQLException {
-        setParamByIndex(parameterIndex, x);
         targetStatement.setFloat(parameterIndex, x);
+        setParamByIndex(parameterIndex, x);
     }
 
     @Override
     public void setDouble(int parameterIndex, double x) throws SQLException {
-        setParamByIndex(parameterIndex, x);
         targetStatement.setDouble(parameterIndex, x);
+        setParamByIndex(parameterIndex, x);
     }
 
     @Override
     public void setBigDecimal(int parameterIndex, BigDecimal x) throws SQLException {
-        setParamByIndex(parameterIndex, x);
         targetStatement.setBigDecimal(parameterIndex, x);
+        setParamByIndex(parameterIndex, x);
     }
 
     @Override
     public void setString(int parameterIndex, String x) throws SQLException {
-        setParamByIndex(parameterIndex, x);
         targetStatement.setString(parameterIndex, x);
+        setParamByIndex(parameterIndex, x);
     }
 
     @Override
     public void setBytes(int parameterIndex, byte[] x) throws SQLException {
-        setParamByIndex(parameterIndex, x);
         targetStatement.setBytes(parameterIndex, x);
+        setParamByIndex(parameterIndex, x);
     }
 
     @Override
     public void setDate(int parameterIndex, Date x) throws SQLException {
-        setParamByIndex(parameterIndex, x);
         targetStatement.setDate(parameterIndex, x);
+        setParamByIndex(parameterIndex, x);
     }
 
     @Override
     public void setTime(int parameterIndex, Time x) throws SQLException {
-        setParamByIndex(parameterIndex, x);
         targetStatement.setTime(parameterIndex, x);
+        setParamByIndex(parameterIndex, x);
     }
 
     @Override
     public void setTimestamp(int parameterIndex, Timestamp x) throws SQLException {
-        setParamByIndex(parameterIndex, x);
         targetStatement.setTimestamp(parameterIndex, x);
+        setParamByIndex(parameterIndex, x);
     }
 
     @Override
     public void setAsciiStream(int parameterIndex, InputStream x, int length) throws SQLException {
-        setParamByIndex(parameterIndex, x);
         targetStatement.setAsciiStream(parameterIndex, x, length);
+        setParamByIndex(parameterIndex, x);
     }
 
     @Deprecated
     @Override
     public void setUnicodeStream(int parameterIndex, InputStream x, int length) throws SQLException {
-        setParamByIndex(parameterIndex, x);
         targetStatement.setUnicodeStream(parameterIndex, x, length);
+        setParamByIndex(parameterIndex, x);
     }
 
     @Override
     public void setBinaryStream(int parameterIndex, InputStream x, int length) throws SQLException {
-        setParamByIndex(parameterIndex, x);
         targetStatement.setBinaryStream(parameterIndex, x, length);
+        setParamByIndex(parameterIndex, x);
     }
 
     @Override
     public void clearParameters() throws SQLException {
-        initParameterHolder();
         targetStatement.clearParameters();
+        initParameterHolder();
     }
 
     @Override
     public void setObject(int parameterIndex, Object x, int targetSqlType) throws SQLException {
-        setParamByIndex(parameterIndex, x);
         targetStatement.setObject(parameterIndex, x, targetSqlType);
+        setParamByIndex(parameterIndex, x);
     }
 
     @Override
     public void setObject(int parameterIndex, Object x) throws SQLException {
-        setParamByIndex(parameterIndex, x);
         targetStatement.setObject(parameterIndex, x);
+        setParamByIndex(parameterIndex, x);
+    }
+
+    @Override
+    public void addBatch(String sql) throws SQLException {
+        throw new SQLException("addBatch(String) cannot be called on a PreparedStatement");
     }
 
     @Override
     public void addBatch() throws SQLException {
         targetStatement.addBatch();
+        parameters.forEach(
+                (index, values) -> CollectionUtils.computeIfAbsent(batchParameters, index, e -> new ArrayList<>())
+                        .addAll(values));
+        hasBatch = true;
+    }
+
+    @Override
+    public void clearBatch() throws SQLException {
+        targetStatement.clearBatch();
+        batchParameters.clear();
+        hasBatch = false;
+    }
+
+    @Override
+    public int[] executeBatch() throws SQLException {
+        if (!hasBatch) {
+            return targetStatement.executeBatch();
+        }
+        Map<Integer, ArrayList<Object>> currentParameters = parameters;
+        parameters = batchParameters;
+        boolean[] dispatched = {false};
+        try {
+            return ExecuteTemplate.execute(this, (statement, args) -> {
+                dispatched[0] = true;
+                return statement.executeBatch();
+            });
+        } finally {
+            parameters = currentParameters;
+            // The AT executor still needs the queued bindings for its after-image.
+            if (dispatched[0]) {
+                batchParameters.clear();
+                hasBatch = false;
+            }
+        }
     }
 
     @Override
     public void setCharacterStream(int parameterIndex, Reader reader, int length) throws SQLException {
-        setParamByIndex(parameterIndex, reader);
         targetStatement.setCharacterStream(parameterIndex, reader, length);
+        setParamByIndex(parameterIndex, reader);
     }
 
     @Override
     public void setRef(int parameterIndex, Ref x) throws SQLException {
-        setParamByIndex(parameterIndex, x);
         targetStatement.setRef(parameterIndex, x);
+        setParamByIndex(parameterIndex, x);
     }
 
     @Override
     public void setBlob(int parameterIndex, Blob x) throws SQLException {
-        setParamByIndex(parameterIndex, x);
         targetStatement.setBlob(parameterIndex, x);
+        setParamByIndex(parameterIndex, x);
     }
 
     @Override
     public void setClob(int parameterIndex, Clob x) throws SQLException {
-        setParamByIndex(parameterIndex, x);
         targetStatement.setClob(parameterIndex, x);
+        setParamByIndex(parameterIndex, x);
     }
 
     @Override
     public void setArray(int parameterIndex, Array x) throws SQLException {
-        setParamByIndex(parameterIndex, x);
         targetStatement.setArray(parameterIndex, x);
+        setParamByIndex(parameterIndex, x);
     }
 
     @Override
@@ -271,32 +315,32 @@ public abstract class AbstractPreparedStatementProxy extends StatementProxy<Prep
 
     @Override
     public void setDate(int parameterIndex, Date x, Calendar cal) throws SQLException {
-        setParamByIndex(parameterIndex, x);
         targetStatement.setDate(parameterIndex, x, cal);
+        setParamByIndex(parameterIndex, x);
     }
 
     @Override
     public void setTime(int parameterIndex, Time x, Calendar cal) throws SQLException {
-        setParamByIndex(parameterIndex, x);
         targetStatement.setTime(parameterIndex, x, cal);
+        setParamByIndex(parameterIndex, x);
     }
 
     @Override
     public void setTimestamp(int parameterIndex, Timestamp x, Calendar cal) throws SQLException {
-        setParamByIndex(parameterIndex, x);
         targetStatement.setTimestamp(parameterIndex, x, cal);
+        setParamByIndex(parameterIndex, x);
     }
 
     @Override
     public void setNull(int parameterIndex, int sqlType, String typeName) throws SQLException {
-        setParamByIndex(parameterIndex, Null.get());
         targetStatement.setNull(parameterIndex, sqlType, typeName);
+        setParamByIndex(parameterIndex, Null.get());
     }
 
     @Override
     public void setURL(int parameterIndex, URL x) throws SQLException {
-        setParamByIndex(parameterIndex, x);
         targetStatement.setURL(parameterIndex, x);
+        setParamByIndex(parameterIndex, x);
     }
 
     @Override
@@ -306,115 +350,115 @@ public abstract class AbstractPreparedStatementProxy extends StatementProxy<Prep
 
     @Override
     public void setRowId(int parameterIndex, RowId x) throws SQLException {
-        setParamByIndex(parameterIndex, x);
         targetStatement.setRowId(parameterIndex, x);
+        setParamByIndex(parameterIndex, x);
     }
 
     @Override
     public void setNString(int parameterIndex, String value) throws SQLException {
-        setParamByIndex(parameterIndex, value);
         targetStatement.setNString(parameterIndex, value);
+        setParamByIndex(parameterIndex, value);
     }
 
     @Override
     public void setNCharacterStream(int parameterIndex, Reader value, long length) throws SQLException {
-        setParamByIndex(parameterIndex, value);
         targetStatement.setNCharacterStream(parameterIndex, value, length);
+        setParamByIndex(parameterIndex, value);
     }
 
     @Override
     public void setNClob(int parameterIndex, NClob value) throws SQLException {
-        setParamByIndex(parameterIndex, value);
         targetStatement.setNClob(parameterIndex, value);
+        setParamByIndex(parameterIndex, value);
     }
 
     @Override
     public void setClob(int parameterIndex, Reader reader, long length) throws SQLException {
-        setParamByIndex(parameterIndex, reader);
         targetStatement.setClob(parameterIndex, reader, length);
+        setParamByIndex(parameterIndex, reader);
     }
 
     @Override
     public void setBlob(int parameterIndex, InputStream inputStream, long length) throws SQLException {
-        setParamByIndex(parameterIndex, inputStream);
         targetStatement.setBlob(parameterIndex, inputStream, length);
+        setParamByIndex(parameterIndex, inputStream);
     }
 
     @Override
     public void setNClob(int parameterIndex, Reader reader, long length) throws SQLException {
-        setParamByIndex(parameterIndex, reader);
         targetStatement.setNClob(parameterIndex, reader, length);
+        setParamByIndex(parameterIndex, reader);
     }
 
     @Override
     public void setSQLXML(int parameterIndex, SQLXML xmlObject) throws SQLException {
-        setParamByIndex(parameterIndex, xmlObject);
         targetStatement.setSQLXML(parameterIndex, xmlObject);
+        setParamByIndex(parameterIndex, xmlObject);
     }
 
     @Override
     public void setObject(int parameterIndex, Object x, int targetSqlType, int scaleOrLength) throws SQLException {
-        setParamByIndex(parameterIndex, x);
         targetStatement.setObject(parameterIndex, x, targetSqlType, scaleOrLength);
+        setParamByIndex(parameterIndex, x);
     }
 
     @Override
     public void setAsciiStream(int parameterIndex, InputStream x, long length) throws SQLException {
-        setParamByIndex(parameterIndex, x);
         targetStatement.setAsciiStream(parameterIndex, x, length);
+        setParamByIndex(parameterIndex, x);
     }
 
     @Override
     public void setBinaryStream(int parameterIndex, InputStream x, long length) throws SQLException {
-        setParamByIndex(parameterIndex, x);
         targetStatement.setBinaryStream(parameterIndex, x, length);
+        setParamByIndex(parameterIndex, x);
     }
 
     @Override
     public void setCharacterStream(int parameterIndex, Reader reader, long length) throws SQLException {
-        setParamByIndex(parameterIndex, reader);
         targetStatement.setCharacterStream(parameterIndex, reader, length);
+        setParamByIndex(parameterIndex, reader);
     }
 
     @Override
     public void setAsciiStream(int parameterIndex, InputStream x) throws SQLException {
-        setParamByIndex(parameterIndex, x);
         targetStatement.setAsciiStream(parameterIndex, x);
+        setParamByIndex(parameterIndex, x);
     }
 
     @Override
     public void setBinaryStream(int parameterIndex, InputStream x) throws SQLException {
-        setParamByIndex(parameterIndex, x);
         targetStatement.setBinaryStream(parameterIndex, x);
+        setParamByIndex(parameterIndex, x);
     }
 
     @Override
     public void setCharacterStream(int parameterIndex, Reader reader) throws SQLException {
-        setParamByIndex(parameterIndex, reader);
         targetStatement.setCharacterStream(parameterIndex, reader);
+        setParamByIndex(parameterIndex, reader);
     }
 
     @Override
     public void setNCharacterStream(int parameterIndex, Reader value) throws SQLException {
-        setParamByIndex(parameterIndex, value);
         targetStatement.setNCharacterStream(parameterIndex, value);
+        setParamByIndex(parameterIndex, value);
     }
 
     @Override
     public void setClob(int parameterIndex, Reader reader) throws SQLException {
-        setParamByIndex(parameterIndex, reader);
         targetStatement.setClob(parameterIndex, reader);
+        setParamByIndex(parameterIndex, reader);
     }
 
     @Override
     public void setBlob(int parameterIndex, InputStream inputStream) throws SQLException {
-        setParamByIndex(parameterIndex, inputStream);
         targetStatement.setBlob(parameterIndex, inputStream);
+        setParamByIndex(parameterIndex, inputStream);
     }
 
     @Override
     public void setNClob(int parameterIndex, Reader reader) throws SQLException {
-        setParamByIndex(parameterIndex, reader);
         targetStatement.setNClob(parameterIndex, reader);
+        setParamByIndex(parameterIndex, reader);
     }
 }
