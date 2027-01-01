@@ -23,6 +23,7 @@ import org.apache.seata.common.holder.ObjectHolder;
 import org.apache.seata.common.metadata.ClusterRole;
 import org.apache.seata.common.metadata.Instance;
 import org.apache.seata.common.metadata.Node;
+import org.apache.seata.common.util.ManagementTls;
 import org.apache.seata.server.cluster.listener.ClusterChangeEvent;
 import org.apache.seata.server.cluster.listener.ClusterChangeListener;
 import org.apache.seata.server.cluster.raft.RaftServerManager;
@@ -69,7 +70,7 @@ public class RaftServerInstanceStrategy extends AbstractSeataInstanceStrategy
         instance.setTerm(term);
         instance.setRole(stateMachine.isLeader() ? ClusterRole.LEADER : ClusterRole.FOLLOWER);
         // load node Endpoint
-        instance.setControl(new Node.Endpoint(XID.getIpAddress(), serverProperties.getPort(), "http"));
+        instance.setControl(new Node.Endpoint(XID.getIpAddress(), serverProperties.getPort(), ManagementTls.scheme()));
 
         PeerId peerId =
                 RaftServerManager.getRaftServer(raftProperties.getGroup()).getServerId();

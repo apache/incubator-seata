@@ -38,6 +38,7 @@ import org.apache.seata.common.thread.NamedThreadFactory;
 import org.apache.seata.common.thread.ThreadPoolExecutorFactory;
 import org.apache.seata.common.util.CollectionUtils;
 import org.apache.seata.common.util.HttpClientUtil;
+import org.apache.seata.common.util.ManagementTls;
 import org.apache.seata.common.util.NetUtil;
 import org.apache.seata.common.util.StringUtils;
 import org.apache.seata.config.Configuration;
@@ -79,7 +80,6 @@ public class NamingserverRegistryServiceImpl implements RegistryService<NamingLi
     private static final String FILE_ROOT_REGISTRY = "registry";
     private static final String FILE_CONFIG_SPLIT_CHAR = ".";
     private static final String REGISTRY_TYPE = "seata";
-    private static final String HTTP_PREFIX = "http://";
     private static final String TIME_OUT_KEY = "timeout";
     private static final String PRO_USERNAME_KEY = "username";
 
@@ -194,6 +194,23 @@ public class NamingserverRegistryServiceImpl implements RegistryService<NamingLi
         return instance;
     }
 
+    private static String namingPrefix() {
+        return ManagementTls.namingRegistrationEnabled() ? "https://" : "http://";
+    }
+
+    private static Response get(String url, Map<String, String> params, Map<String, String> headers, int timeout)
+            throws IOException {
+        return ManagementTls.namingRegistrationEnabled()
+                ? HttpClientUtil.managementRequest(url, params, headers, timeout, false)
+                : HttpClientUtil.doGet(url, params, headers, timeout);
+    }
+
+    private static Response post(String url, String body, Map<String, String> headers, int timeout) throws IOException {
+        return ManagementTls.namingRegistrationEnabled()
+                ? HttpClientUtil.managementPost(url, body, headers, timeout)
+                : HttpClientUtil.doPost(url, body, headers, timeout);
+    }
+
     @Override
     public void register(InetSocketAddress address) throws Exception {
         register(Instance.getInstance());
@@ -219,7 +236,7 @@ public class NamingserverRegistryServiceImpl implements RegistryService<NamingLi
             if (isTokenExpired()) {
                 refreshToken(urlSuffix);
             }
-            String url = HTTP_PREFIX + urlSuffix + "/naming/v1/register?";
+            String url = namingPrefix() + urlSuffix + "/naming/v1/register?";
             String namespace = instance.getNamespace();
             String clusterName = instance.getClusterName();
             String unit = instance.getUnit();
@@ -232,7 +249,7 @@ public class NamingserverRegistryServiceImpl implements RegistryService<NamingLi
             }
             header.put(HTTP.CONTENT_TYPE, ContentType.APPLICATION_JSON.getMimeType());
 
-            try (Response response = HttpClientUtil.doPost(url, jsonBody, header, 3000)) {
+            try (Response response = post(url, jsonBody, header, 3000)) {
                 int statusCode = response.code();
                 if (statusCode == 200) {
                     if (LOGGER.isDebugEnabled()) {
@@ -248,10 +265,10 @@ public class NamingserverRegistryServiceImpl implements RegistryService<NamingLi
     }
 
     public boolean doHealthCheck(String url) {
-        url = HTTP_PREFIX + url + "/naming/v1/health";
+        url = namingPrefix() + url + "/naming/v1/health";
         Map<String, String> header = new HashMap<>();
         header.put(HTTP.CONTENT_TYPE, ContentType.APPLICATION_JSON.getMimeType());
-        try (Response response = HttpClientUtil.doGet(url, null, header, 3000)) {
+        try (Response response = get(url, null, header, 3000)) {
             int statusCode = response.code();
             return statusCode == 200;
         } catch (Exception e) {
@@ -267,7 +284,7 @@ public class NamingserverRegistryServiceImpl implements RegistryService<NamingLi
     @Override
     public void unregister(Instance instance) {
         for (String urlSuffix : getNamingAddrs()) {
-            String url = HTTP_PREFIX + urlSuffix + "/naming/v1/unregister?";
+            String url = namingPrefix() + urlSuffix + "/naming/v1/unregister?";
             String unit = instance.getUnit();
             String jsonBody = instance.toJsonString(OBJECT_MAPPER);
             String params = "unit=" + unit;
@@ -276,7 +293,7 @@ public class NamingserverRegistryServiceImpl implements RegistryService<NamingLi
             url += params;
             Map<String, String> header = new HashMap<>();
             header.put(HTTP.CONTENT_TYPE, ContentType.APPLICATION_JSON.getMimeType());
-            try (Response response = HttpClientUtil.doPost(url, jsonBody, header, 3000)) {
+            try (Response response = post(url, jsonBody, header, 3000)) {
                 int statusCode = response.code();
                 if (statusCode == 200) {
                     LOGGER.info("instance has been unregistered successfully:{}", statusCode);
@@ -338,7 +355,7 @@ public class NamingserverRegistryServiceImpl implements RegistryService<NamingLi
         if (isTokenExpired()) {
             refreshToken(namingAddr);
         }
-        StringBuilder watchAddrBuilder = new StringBuilder(HTTP_PREFIX)
+        StringBuilder watchAddrBuilder = new StringBuilder(namingPrefix())
                 .append(namingAddr)
                 .append("/naming/v1/watch?")
                 .append(VGROUP_KEY)
@@ -359,7 +376,7 @@ public class NamingserverRegistryServiceImpl implements RegistryService<NamingLi
         if (StringUtils.isNotBlank(jwtToken)) {
             header.put(AUTHORIZATION_HEADER, jwtToken);
         }
-        try (Response response = HttpClientUtil.doPost(watchAddr, (String) null, header, 30000)) {
+        try (Response response = post(watchAddr, null, header, 30000)) {
             if (response != null) {
                 return response.code() == HttpStatus.SC_OK;
             }
@@ -433,13 +450,13 @@ public class NamingserverRegistryServiceImpl implements RegistryService<NamingLi
         }
         paraMap.put(VGROUP_KEY, vGroup);
         paraMap.put(NAMESPACE_KEY, getNamespace());
-        String url = HTTP_PREFIX + namingAddr + "/naming/v1/discovery";
+        String url = namingPrefix() + namingAddr + "/naming/v1/discovery";
         Map<String, String> header = new HashMap<>();
         header.put(HTTP.CONTENT_TYPE, ContentType.APPLICATION_JSON.getMimeType());
         if (StringUtils.isNotBlank(jwtToken)) {
             header.put(AUTHORIZATION_HEADER, jwtToken);
         }
-        try (Response response = HttpClientUtil.doGet(url, paraMap, header, 3000)) {
+        try (Response response = get(url, paraMap, header, 3000)) {
             if (response == null || response.code() != HttpStatus.SC_OK) {
                 throw new NamingRegistryException("cannot lookup server list in vgroup: " + vGroup + ", http code: "
                         + (response != null ? response.code() : -1));
@@ -580,8 +597,10 @@ public class NamingserverRegistryServiceImpl implements RegistryService<NamingLi
         Map<String, String> header = new HashMap<>();
         header.put(HTTP.CONTENT_TYPE, ContentType.APPLICATION_JSON.getMimeType());
         String response = null;
-        try (Response httpResponse =
-                HttpClientUtil.doPost("http://" + namingServerAddress + "/api/v1/auth/login", param, header, 1000)) {
+        String url = namingPrefix() + namingServerAddress + "/api/v1/auth/login";
+        try (Response httpResponse = ManagementTls.namingRegistrationEnabled()
+                ? HttpClientUtil.managementRequest(url, param, header, 1000, true)
+                : HttpClientUtil.doPost(url, param, header, 1000)) {
             if (httpResponse != null) {
                 if (httpResponse.code() == HttpStatus.SC_OK) {
                     if (httpResponse.body() != null) {

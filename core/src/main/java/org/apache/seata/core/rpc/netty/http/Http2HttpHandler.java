@@ -108,6 +108,10 @@ public class Http2HttpHandler extends BaseHttpChannelHandler<Http2StreamFrame> {
             Map<String, List<String>> headerParams = RequestParseUtils.copyHeaders(http2Headers);
             QueryParseResult queryParseResult = RequestParseUtils.parseQuery(path);
             String requestPath = queryParseResult.getPath();
+            if (!ManagementHttpAccess.permits(ctx, method, requestPath)) {
+                sendErrorResponse(ctx, HttpResponseStatus.FORBIDDEN);
+                return;
+            }
             Map<String, List<String>> queryParams = queryParseResult.getParameters();
             BodyParseResult bodyParseResult = RequestParseUtils.parseBody(OBJECT_MAPPER, body, http2Headers);
 

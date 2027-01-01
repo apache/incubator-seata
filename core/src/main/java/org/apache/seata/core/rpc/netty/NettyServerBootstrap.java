@@ -20,6 +20,7 @@ import io.netty.bootstrap.ServerBootstrap;
 import io.netty.buffer.PooledByteBufAllocator;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandler;
+import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInitializer;
 import io.netty.channel.ChannelOption;
 import io.netty.channel.EventLoopGroup;
@@ -28,12 +29,18 @@ import io.netty.channel.WriteBufferWaterMark;
 import io.netty.channel.epoll.EpollIoHandler;
 import io.netty.channel.nio.NioIoHandler;
 import io.netty.channel.socket.SocketChannel;
+import io.netty.handler.ssl.ClientAuth;
+import io.netty.handler.ssl.JdkSslContext;
+import io.netty.handler.ssl.OptionalSslHandler;
+import io.netty.handler.ssl.SslContext;
+import io.netty.handler.ssl.SslHandler;
 import io.netty.handler.timeout.IdleStateHandler;
 import org.apache.seata.common.ConfigurationKeys;
 import org.apache.seata.common.XID;
 import org.apache.seata.common.metadata.Instance;
 import org.apache.seata.common.metadata.Node;
 import org.apache.seata.common.thread.NamedThreadFactory;
+import org.apache.seata.common.util.ManagementTls;
 import org.apache.seata.config.ConfigurationFactory;
 import org.apache.seata.core.protocol.detector.Http2Detector;
 import org.apache.seata.core.protocol.detector.HttpDetector;
@@ -173,6 +180,9 @@ public class NettyServerBootstrap implements RemotingBootstrap {
     @Override
     public void start() {
         int port = getListenPort();
+        final SslContext managementTls = ManagementTls.enabled()
+                ? new JdkSslContext(ManagementTls.current().context(), false, ClientAuth.REQUIRE)
+                : null;
         this.serverBootstrap
                 .group(this.eventLoopGroupBoss, this.eventLoopGroupWorker)
                 .channel(NettyServerConfig.SERVER_CHANNEL_CLAZZ)
@@ -194,12 +204,8 @@ public class NettyServerBootstrap implements RemotingBootstrap {
                     @Override
                     public void initChannel(SocketChannel ch) {
                         ch.pipeline()
-                                .addLast(new IdleStateHandler(nettyServerConfig.getChannelMaxReadIdleSeconds(), 0, 0))
-                                .addLast(new ProtocolDetectHandler(new ProtocolDetector[] {
-                                    new Http2Detector(getChannelHandlers()),
-                                    new SeataDetector(getChannelHandlers()),
-                                    new HttpDetector()
-                                }));
+                                .addLast(new IdleStateHandler(nettyServerConfig.getChannelMaxReadIdleSeconds(), 0, 0));
+                        ch.pipeline().addLast(managementProtocolHandler(managementTls, getChannelHandlers()));
                     }
                 });
 
@@ -220,6 +226,33 @@ public class NettyServerBootstrap implements RemotingBootstrap {
         } catch (Exception exx) {
             throw new RuntimeException("Server start failed", exx);
         }
+    }
+
+    static ChannelHandler managementProtocolHandler(SslContext managementTls, ChannelHandler[] handlers) {
+        if (managementTls == null) {
+            return newProtocolDetector(true, handlers);
+        }
+        return new OptionalSslHandler(managementTls) {
+            @Override
+            protected SslHandler newSslHandler(ChannelHandlerContext ctx, SslContext sslContext) {
+                ctx.pipeline().addAfter(ctx.name(), null, newProtocolDetector(true, handlers));
+                return super.newSslHandler(ctx, sslContext);
+            }
+
+            @Override
+            protected ChannelHandler newNonSslHandler(ChannelHandlerContext ctx) {
+                return newProtocolDetector(false, handlers);
+            }
+        };
+    }
+
+    private static ProtocolDetectHandler newProtocolDetector(boolean allowHttp, ChannelHandler[] handlers) {
+        Http2Detector http2 = new Http2Detector(handlers, allowHttp);
+        SeataDetector rpc = new SeataDetector(handlers);
+        return new ProtocolDetectHandler(
+                allowHttp
+                        ? new ProtocolDetector[] {http2, rpc, new HttpDetector()}
+                        : new ProtocolDetector[] {http2, rpc});
     }
 
     @Override
