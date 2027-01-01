@@ -101,9 +101,7 @@ public class MultiUpdateExecutor<T, S extends Statement> extends AbstractDMLBase
                 new StringJoiner(", ", prefix, buildSuffixSql(whereCondition.toString()));
         List<String> needColumns = getUpdateImageColumns(tmeta, sqlRecognizers);
         needColumns.forEach(selectSQLAppender::add);
-        TableRecords records = buildTableRecords(tmeta, selectSQLAppender.toString(), paramAppenderList);
-        UpdateExecutor.checkRollbackCompatibility(records, statementProxy.getConnectionProxy(), true);
-        return records;
+        return buildTableRecords(tmeta, selectSQLAppender.toString(), paramAppenderList);
     }
 
     @Override
@@ -137,11 +135,7 @@ public class MultiUpdateExecutor<T, S extends Statement> extends AbstractDMLBase
         List<String> needColumns = getUpdateImageColumns(tableMeta, sqlRecognizers);
         needColumns.forEach(selectSQLJoiner::add);
         return SqlGenerateUtils.buildSQLByPKs(
-                selectSQLJoiner.toString(),
-                "",
-                getUpdateImagePkColumns(tableMeta),
-                beforeImage.pkRows().size(),
-                getDbType());
+                selectSQLJoiner.toString(), "", getUpdateImagePkColumns(tableMeta), beforeImage.size(), getDbType());
     }
 
     protected String buildSuffixSql(String whereCondition) {
