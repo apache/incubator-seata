@@ -21,13 +21,14 @@ import com.alibaba.druid.sql.ast.SQLStatement;
 import com.alibaba.druid.sql.ast.statement.SQLDeleteStatement;
 import com.alibaba.druid.sql.ast.statement.SQLInsertStatement;
 import com.alibaba.druid.sql.ast.statement.SQLReplaceStatement;
-import com.alibaba.druid.sql.ast.statement.SQLSelect;
 import com.alibaba.druid.sql.ast.statement.SQLSelectStatement;
 import com.alibaba.druid.sql.ast.statement.SQLUpdateStatement;
-import com.alibaba.druid.sql.ast.statement.SQLWithSubqueryClause;
 import com.alibaba.druid.sql.dialect.mysql.ast.statement.MySqlInsertStatement;
 import com.alibaba.druid.sql.dialect.oracle.ast.stmt.OracleMultiInsertStatement;
+import com.alibaba.druid.sql.dialect.postgresql.ast.stmt.PGDeleteStatement;
 import com.alibaba.druid.sql.dialect.postgresql.ast.stmt.PGInsertStatement;
+import com.alibaba.druid.sql.dialect.postgresql.ast.stmt.PGSelectStatement;
+import com.alibaba.druid.sql.dialect.postgresql.ast.stmt.PGUpdateStatement;
 import org.apache.seata.common.exception.NotSupportYetException;
 import org.apache.seata.common.util.CollectionUtils;
 import org.apache.seata.sqlparser.SQLRecognizer;
@@ -128,29 +129,17 @@ class DruidSQLRecognizerFactoryImpl implements SQLRecognizerFactory {
 
     /**
      * INSERT ... ON CONFLICT can leave an existing row in place instead of inserting a new one,
-     * also when the insert sits in a WITH clause. INSERT IGNORE is checked once the recognizer is known.
+     * also when the insert sits in a WITH clause of a SELECT, INSERT, UPDATE or DELETE.
+     * INSERT IGNORE is checked once the recognizer is known.
      */
     private static boolean mayKeepExistingRow(SQLStatement sqlStatement) {
-        if (sqlStatement instanceof PGInsertStatement) {
-            PGInsertStatement insert = (PGInsertStatement) sqlStatement;
-            return insert.isOnConflictDoNothing()
-                    || CollectionUtils.isNotEmpty(insert.getOnConflictTarget())
-                    || insert.getOnConflictConstraint() != null
-                    || CollectionUtils.isNotEmpty(insert.getOnConflictUpdateSetItems());
+        if (!(sqlStatement instanceof PGInsertStatement
+                || sqlStatement instanceof PGUpdateStatement
+                || sqlStatement instanceof PGDeleteStatement
+                || sqlStatement instanceof PGSelectStatement)) {
+            return false;
         }
-        if (sqlStatement instanceof SQLSelectStatement) {
-            SQLSelect select = ((SQLSelectStatement) sqlStatement).getSelect();
-            SQLWithSubqueryClause with = select == null ? null : select.getWithSubQuery();
-            if (with != null && with.getEntries() != null) {
-                for (SQLWithSubqueryClause.Entry entry : with.getEntries()) {
-                    SQLStatement inner = entry.getReturningStatement();
-                    if (inner != null && mayKeepExistingRow(inner)) {
-                        return true;
-                    }
-                }
-            }
-        }
-        return false;
+        return PostgresqlConflictInsertFinder.containsConflictInsert(sqlStatement);
     }
 
     /**

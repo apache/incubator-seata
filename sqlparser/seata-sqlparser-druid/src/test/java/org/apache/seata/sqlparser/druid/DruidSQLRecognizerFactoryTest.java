@@ -293,6 +293,18 @@ public class DruidSQLRecognizerFactoryTest {
         Assertions.assertThrows(
                 NotSupportYetException.class, () -> recognizerFactory.create(cteSql, JdbcConstants.POSTGRESQL));
 
+        // a data-modifying WITH clause can sit in front of any DML statement
+        String cteInsert = "insert into t2 (id, name) values (1, 'x')";
+        String cteUpdate = "update t2 set name = 'x' where id = 1";
+        String cteDelete = "delete from t2 where id = 1";
+        for (String outer : new String[] {cteInsert, cteUpdate, cteDelete}) {
+            String sql = "with x as (insert into t (id, name) values (?, ?) on conflict (id) do update"
+                    + " set name = excluded.name returning id) " + outer;
+            NotSupportYetException e = Assertions.assertThrows(
+                    NotSupportYetException.class, () -> recognizerFactory.create(sql, JdbcConstants.POSTGRESQL), sql);
+            assertTrue(e.getMessage().contains("INSERT IGNORE or ON CONFLICT"), sql);
+        }
+
         // OceanBase records ON DUPLICATE KEY UPDATE as a plain insert, so the IGNORE form is rejected there
         String ignoreOnDup = "insert ignore into t (id, name) values (?, ?) on duplicate key update name = ?";
         Assertions.assertThrows(
