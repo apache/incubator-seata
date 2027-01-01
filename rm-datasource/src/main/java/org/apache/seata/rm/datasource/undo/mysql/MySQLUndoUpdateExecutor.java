@@ -62,39 +62,49 @@ public class MySQLUndoUpdateExecutor extends AbstractUndoExecutor {
         if (image == null || CollectionUtils.isEmpty(image.getRows())) {
             return;
         }
-        TableMeta meta = image.getTableMeta();
-        if (meta == null || meta.getAllColumns().isEmpty()) {
-            return;
-        }
         List<Field> fields = image.getRows().get(0).getFields();
-        List<Field> pairedFields = null;
         for (int i = 0; i < fields.size(); i++) {
+            String name = fields.get(i).getName();
+            if (!name.isEmpty() && name.charAt(0) == '`') {
+                TableMeta meta = image.getTableMeta();
+                if (meta != null && !meta.getAllColumns().isEmpty()) {
+                    normalizeProjection(image, fields, matchingAfterFields(afterImage, fields), i);
+                }
+                return;
+            }
+        }
+    }
+
+    private static void normalizeProjection(TableRecords image, List<Field> fields, List<Field> pairedFields, int first)
+            throws SQLException {
+        for (int i = first; i < fields.size(); i++) {
             String name = fields.get(i).getName();
             if (!name.startsWith("`")) {
                 continue;
             }
-            if (pairedFields == null) {
-                pairedFields = matchingAfterFields(afterImage, fields);
-            }
             if (pairedFields.isEmpty() || name.equals(pairedFields.get(i).getName())) {
                 // Even a fully quoted projection can consist of literal JDBC names.
                 // Never strip backticks just because the unquoted names exist after a schema change.
-                if (!meta.getAllColumns().containsKey(name)) {
+                if (!image.getTableMeta().getAllColumns().containsKey(name)) {
                     throw new SQLException(
                             "Ambiguous MySQL UPDATE undo column " + name + " in " + image.getTableName());
                 }
                 continue;
             }
-            String paired = pairedFields.get(i).getName();
-            ColumnMeta column = meta.getColumnMeta(paired);
-            if (column == null) {
-                throw new SQLException("Missing MySQL UPDATE undo column " + paired + " in " + image.getTableName());
-            }
-            for (Row row : image.getRows()) {
-                Field field = row.getFields().get(i);
-                if (name.equals(field.getName())) {
-                    field.setName(column.getColumnName());
-                }
+            restorePhysicalName(image, i, name, pairedFields.get(i).getName());
+        }
+    }
+
+    private static void restorePhysicalName(TableRecords image, int index, String name, String paired)
+            throws SQLException {
+        ColumnMeta column = image.getTableMeta().getColumnMeta(paired);
+        if (column == null) {
+            throw new SQLException("Missing MySQL UPDATE undo column " + paired + " in " + image.getTableName());
+        }
+        for (Row row : image.getRows()) {
+            Field field = row.getFields().get(index);
+            if (name.equals(field.getName())) {
+                field.setName(column.getColumnName());
             }
         }
     }
@@ -118,12 +128,21 @@ public class MySQLUndoUpdateExecutor extends AbstractUndoExecutor {
             }
             String name = original.getName();
             String physical = field.getName();
-            if (!name.equals(physical)
-                    && !name.equals(ColumnUtils.escapePhysicalColumnName(physical, JdbcConstants.MYSQL))) {
+            if (!name.equals(physical) && !isQuotedName(name, physical)) {
                 return Collections.emptyList();
             }
         }
         return after;
+    }
+
+    private static boolean isQuotedName(String name, String physical) {
+        if (physical.indexOf('`') >= 0) {
+            return name.equals(ColumnUtils.escapePhysicalColumnName(physical, JdbcConstants.MYSQL));
+        }
+        return name.length() == physical.length() + 2
+                && name.charAt(0) == '`'
+                && name.charAt(name.length() - 1) == '`'
+                && name.startsWith(physical, 1);
     }
 
     /**

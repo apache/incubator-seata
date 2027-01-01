@@ -41,6 +41,22 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class RecognizerFactoryBehaviorTest {
+    @Test
+    void readingASingleQuotedTargetFirstStillPreservesBatchConditions() {
+        String sql = "UPDATE sku SET \"sku.price\" = ? WHERE \"id\" = ?;"
+                + "UPDATE sku SET amount = ? WHERE \"code\" = ? ORDER BY \"id\" DESC LIMIT 1";
+        List<SQLRecognizer> batch = new DruidSQLRecognizerFactoryImpl().create(sql, "mysql");
+        SQLUpdateRecognizer first = (SQLUpdateRecognizer) batch.get(0);
+        SQLUpdateRecognizer second = (SQLUpdateRecognizer) batch.get(1);
+        List<String> columns = first.getUpdateColumnNamesForImage();
+        assertEquals(Collections.singletonList("sku.price"), columns);
+        assertThrows(UnsupportedOperationException.class, () -> columns.set(0, "price"));
+        assertEquals("ORDER BY \"id\" DESC", second.getOrderByCondition());
+        assertEquals("\"id\" = ?", first.getWhereCondition());
+        assertEquals("\"code\" = ?", second.getWhereCondition());
+        assertEquals("", first.getOrderByCondition());
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {JdbcConstants.MYSQL, JdbcConstants.MARIADB, JdbcConstants.POLARDBX})
     void updateImagesKeepDoubleQuotedPredicatesInTheirOwnStatement(String dialect) {

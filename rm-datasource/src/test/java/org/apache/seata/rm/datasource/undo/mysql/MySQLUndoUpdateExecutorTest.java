@@ -30,6 +30,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 
 import java.sql.SQLException;
@@ -139,6 +140,34 @@ public class MySQLUndoUpdateExecutorTest extends BaseExecutorTest {
         Assertions.assertTrue(error.getMessage().contains("Ambiguous"));
         Assertions.assertEquals(keyName, row.getFields().get(0).getName());
         Assertions.assertEquals(valueName, row.getFields().get(1).getName());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"`priceX", "`price``", "`Price`", "`pricE`"})
+    void aPartialQuoteOrCaseMatchCannotAuthorizeRemapping(String original) {
+        TableMeta meta = new TableMeta();
+        meta.setTableName("sku");
+        ColumnMeta price = new ColumnMeta();
+        price.setColumnName("price");
+        meta.getAllColumns().put("price", price);
+        TableRecords before = new TableRecords(meta);
+        Row old = new Row();
+        addField(old, original, Types.INTEGER, 42);
+        before.add(old);
+        TableRecords after = new TableRecords(meta);
+        Row current = new Row();
+        addField(current, "price", Types.INTEGER, 43);
+        after.add(current);
+        SQLUndoLog log = new SQLUndoLog();
+        log.setSqlType(SQLType.UPDATE);
+        log.setBeforeImage(before);
+        log.setAfterImage(after);
+        ConnectionProxy connection = Mockito.mock(ConnectionProxy.class);
+        SQLException error = Assertions.assertThrows(
+                SQLException.class, () -> new MySQLUndoUpdateExecutor(log).executeOn(connection));
+        Assertions.assertTrue(error.getMessage().contains("Ambiguous"));
+        Assertions.assertEquals(original, old.getFields().get(0).getName());
+        Mockito.verifyNoInteractions(connection);
     }
 
     @Test

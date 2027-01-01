@@ -636,6 +636,23 @@ public abstract class BaseTransactionalExecutor<T, S extends Statement> implemen
      * Passing a physical name containing a dot through getNeedColumns can select a different column.
      */
     protected List<String> getUpdateImageColumns(TableMeta tableMeta, List<SQLRecognizer> recognizers) {
+        if (recognizers.size() != 1) {
+            return getBatchImageColumns(tableMeta, recognizers);
+        }
+        return getSingleImageColumns(tableMeta, (SQLUpdateRecognizer) recognizers.get(0));
+    }
+
+    private List<String> getSingleImageColumns(TableMeta tableMeta, SQLUpdateRecognizer update) {
+        List<String> physical = update.getUpdateColumnNamesForImage();
+        if (physical == null) {
+            return getNeedColumns(tableMeta.getTableName(), update.getTableAlias(), update.getUpdateColumnsUnEscape());
+        }
+        Set<String> names = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+        names.addAll(physical);
+        return renderUpdateImageColumns(tableMeta, names, null);
+    }
+
+    private List<String> getBatchImageColumns(TableMeta tableMeta, List<SQLRecognizer> recognizers) {
         Set<String> names = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
         Set<String> legacy = null;
         for (SQLRecognizer recognizer : recognizers) {
@@ -643,9 +660,6 @@ public abstract class BaseTransactionalExecutor<T, S extends Statement> implemen
             List<String> physical = update.getUpdateColumnNamesForImage();
             if (physical != null) {
                 names.addAll(physical);
-            } else if (recognizers.size() == 1) {
-                return getNeedColumns(
-                        tableMeta.getTableName(), recognizer.getTableAlias(), update.getUpdateColumnsUnEscape());
             } else {
                 if (legacy == null) {
                     legacy = new HashSet<>();
@@ -656,6 +670,10 @@ public abstract class BaseTransactionalExecutor<T, S extends Statement> implemen
         if (legacy != null && names.isEmpty()) {
             return getNeedColumns(tableMeta.getTableName(), sqlRecognizer.getTableAlias(), new ArrayList<>(legacy));
         }
+        return renderUpdateImageColumns(tableMeta, names, legacy);
+    }
+
+    private List<String> renderUpdateImageColumns(TableMeta tableMeta, Set<String> names, Set<String> legacy) {
         if (ONLY_CARE_UPDATE_COLUMNS && !names.isEmpty()) {
             names.addAll(tableMeta.getPrimaryKeyOnlyName());
             names.addAll(tableMeta.getOnUpdateColumnsOnlyName());
@@ -687,12 +705,16 @@ public abstract class BaseTransactionalExecutor<T, S extends Statement> implemen
     }
 
     protected List<String> getUpdateImagePkColumns(TableMeta tableMeta) {
-        if (!ColumnUtils.isMySQLFamily(getDbType())) {
-            return tableMeta.getPrimaryKeyOnlyName();
+        String dbType = getDbType();
+        List<String> names = tableMeta.getPrimaryKeyOnlyName();
+        if (!ColumnUtils.isMySQLFamily(dbType)) {
+            return names;
         }
-        return tableMeta.getPrimaryKeyOnlyName().stream()
-                .map(name -> ColumnUtils.escapePhysicalColumnName(name, getDbType()))
-                .collect(Collectors.toList());
+        List<String> columns = new ArrayList<>(names.size());
+        for (String name : names) {
+            columns.add(ColumnUtils.escapePhysicalColumnName(name, dbType));
+        }
+        return columns;
     }
 
     protected List<String> getNeedColumns(String table, String tableAlias, List<String> unescapeColumns) {

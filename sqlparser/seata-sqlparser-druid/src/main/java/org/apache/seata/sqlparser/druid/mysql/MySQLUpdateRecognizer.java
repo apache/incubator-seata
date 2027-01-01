@@ -59,7 +59,7 @@ public class MySQLUpdateRecognizer extends BaseMySQLRecognizer implements SQLUpd
     private AnsiTargets ansiTargets;
     private int statementIndex;
 
-    private final Map<String, String> tableName2AliasMap = new HashMap<>(4);
+    private Map<String, String> tableName2AliasMap = Collections.emptyMap();
 
     /**
      * Instantiates a new My sql update recognizer.
@@ -141,9 +141,13 @@ public class MySQLUpdateRecognizer extends BaseMySQLRecognizer implements SQLUpd
         if (!(ast.getTableSource() instanceof SQLExprTableSource)) {
             return null;
         }
-        if (imageColumnNames != null) {
-            return imageColumnNames;
+        if (imageColumnNames == null) {
+            imageColumnNames = resolveImageColumns();
         }
+        return imageColumnNames;
+    }
+
+    private List<String> resolveImageColumns() {
         // Only subclasses can override the legacy column hooks.
         if (getClass() != MySQLUpdateRecognizer.class) {
             List<String> astColumns = getAstUpdateColumns();
@@ -152,35 +156,47 @@ public class MySQLUpdateRecognizer extends BaseMySQLRecognizer implements SQLUpd
                 return null;
             }
         }
-        List<String> names = new ArrayList<>(ast.getItems().size());
-        for (SQLUpdateSetItem item : ast.getItems()) {
-            SQLExpr column = item.getColumn();
-            String name;
-            if (column instanceof SQLIdentifierExpr) {
-                name = ((SQLIdentifierExpr) column).getName();
-            } else if (column instanceof SQLPropertyExpr) {
-                name = ((SQLPropertyExpr) column).getName();
-            } else {
-                wrapSQLParsingException(column);
-                return null;
-            }
-            // This is one AST identifier, not a qualified SQL expression.
-            if (name.length() >= 2 && name.charAt(0) == '`' && name.charAt(name.length() - 1) == '`') {
-                name = name.substring(1, name.length() - 1).replace("``", "`");
-            } else if (name.length() >= 2 && name.charAt(0) == '"' && name.charAt(name.length() - 1) == '"') {
-                quotedIdentifiers();
-                name = name.substring(1, name.length() - 1).replace("\\\"", "\"");
-            }
-            names.add(name);
+        List<SQLUpdateSetItem> items = ast.getItems();
+        if (items.size() == 1) {
+            return Collections.singletonList(imageColumnName(items.get(0).getColumn()));
         }
-        imageColumnNames = Collections.unmodifiableList(names);
-        return imageColumnNames;
+        List<String> names = new ArrayList<>(items.size());
+        for (SQLUpdateSetItem item : items) {
+            names.add(imageColumnName(item.getColumn()));
+        }
+        return Collections.unmodifiableList(names);
+    }
+
+    // This is one AST identifier, not a qualified SQL expression.
+    private String imageColumnName(SQLExpr column) {
+        String name;
+        if (column instanceof SQLIdentifierExpr) {
+            name = ((SQLIdentifierExpr) column).getName();
+        } else if (column instanceof SQLPropertyExpr) {
+            name = ((SQLPropertyExpr) column).getName();
+        } else {
+            wrapSQLParsingException(column);
+            return null;
+        }
+        int last = name.length() - 1;
+        if (last > 0 && name.charAt(0) == '`' && name.charAt(last) == '`') {
+            return name.substring(1, last).replace("``", "`");
+        }
+        if (last > 0 && name.charAt(0) == '"' && name.charAt(last) == '"') {
+            // Only a backslash can make the SET target ambiguous. Quoted predicates
+            // request the same lexer pass independently when their SQL is rendered.
+            AnsiTargets identifiers = quotedIdentifiers();
+            if (identifiers.firstBackslash >= 0) {
+                identifiers.check(getOriginalSQL());
+            }
+            return name.substring(1, last).replace("\\\"", "\"");
+        }
+        return name;
     }
 
     /** All recognizers in a batch share the original SQL. Scan it at most once. */
     public static void prepareBatchIdentifiers(String sql, List<SQLRecognizer> recognizers) {
-        AnsiTargets targets = new AnsiTargets();
-        targets.checked = sql.indexOf('"') < 0;
+        AnsiTargets targets = new AnsiTargets(sql);
         for (int i = 0; i < recognizers.size(); i++) {
             SQLRecognizer recognizer = recognizers.get(i);
             if (recognizer instanceof MySQLUpdateRecognizer) {
@@ -193,33 +209,40 @@ public class MySQLUpdateRecognizer extends BaseMySQLRecognizer implements SQLUpd
 
     private AnsiTargets quotedIdentifiers() {
         if (ansiTargets == null) {
-            ansiTargets = new AnsiTargets();
+            ansiTargets = new AnsiTargets(getOriginalSQL());
         }
-        ansiTargets.check(getOriginalSQL());
         return ansiTargets;
     }
 
     // Druid renders WHERE "id" = ? as WHERE 'id' = ?. Keep the visitor for validation
     // and parameter collection, but let MySQL interpret the original quotes in its session mode.
     private String preserveConditionQuotes(String rendered, Token clause) {
-        if (!(ast.getTableSource() instanceof SQLExprTableSource)
+        if (rendered.isEmpty()
+                || !(ast.getTableSource() instanceof SQLExprTableSource)
                 || (rendered.indexOf('\'') < 0 && rendered.indexOf('"') < 0)
                 || (ansiTargets == null && getOriginalSQL().indexOf('"') < 0)) {
             return rendered;
         }
         AnsiTargets identifiers = quotedIdentifiers();
+        identifiers.check(getOriginalSQL());
         Map<Integer, String> conditions = clause == Token.WHERE ? identifiers.where : identifiers.orderBy;
         return conditions.getOrDefault(statementIndex, rendered);
     }
 
     private static final class AnsiTargets {
+        private final int firstBackslash;
         private boolean checked;
-        private final Map<Integer, String> where = new HashMap<>();
-        private final Map<Integer, String> orderBy = new HashMap<>();
+        private Map<Integer, String> where = Collections.emptyMap();
+        private Map<Integer, String> orderBy = Collections.emptyMap();
+
+        AnsiTargets(String sql) {
+            checked = sql.indexOf('"') < 0;
+            firstBackslash = checked ? -1 : sql.indexOf('\\');
+        }
 
         void check(String sql) {
             if (!checked) {
-                checkTargets(sql, sql.indexOf('\\'));
+                checkTargets(sql, firstBackslash);
                 checked = true;
             }
         }
@@ -246,8 +269,8 @@ public class MySQLUpdateRecognizer extends BaseMySQLRecognizer implements SQLUpd
                 if (token == Token.EOF || (depth == 0 && previous != Token.DOT && startsClause(token))) {
                     // Exclude trailing line comments so they cannot swallow OR or FOR UPDATE.
                     if (quoted) {
-                        Map<Integer, String> conditions = clause == Token.WHERE ? where : orderBy;
-                        conditions.put(statement, sql.substring(start, end).trim());
+                        saveCondition(
+                                clause, statement, sql.substring(start, end).trim());
                     }
                     if (token == Token.EOF) {
                         return;
@@ -292,6 +315,20 @@ public class MySQLUpdateRecognizer extends BaseMySQLRecognizer implements SQLUpd
             }
         }
 
+        private void saveCondition(Token clause, int statement, String condition) {
+            if (clause == Token.WHERE) {
+                if (where.isEmpty()) {
+                    where = new HashMap<>();
+                }
+                where.put(statement, condition);
+            } else {
+                if (orderBy.isEmpty()) {
+                    orderBy = new HashMap<>();
+                }
+                orderBy.put(statement, condition);
+            }
+        }
+
         private static boolean startsClause(Token token) {
             return token == Token.SET
                     || token == Token.WHERE
@@ -328,6 +365,9 @@ public class MySQLUpdateRecognizer extends BaseMySQLRecognizer implements SQLUpd
         } else if (tableSource instanceof SQLJoinTableSource) {
             // update join sql,like update t1 inner join t2 on t1.id = t2.id set name = ?, age = ?
             final int minTableNum = 2;
+            if (tableName2AliasMap.isEmpty()) {
+                tableName2AliasMap = new HashMap<>(4);
+            }
             StringBuilder joinTables = new StringBuilder();
             joinTables.append(tableSource.toString());
             tableName2AliasMap.put(tableSource.toString(), tableSource.getAlias());
