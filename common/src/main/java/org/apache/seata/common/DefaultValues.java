@@ -263,6 +263,9 @@ public interface DefaultValues {
      * The constant DEFAULT_ONLY_CARE_UPDATE_COLUMNS.
      */
     boolean DEFAULT_ONLY_CARE_UPDATE_COLUMNS = true;
+
+    /** Guard MySQL UPDATE images until all RMs sharing a resource have upgraded. */
+    boolean DEFAULT_MYSQL_LEGACY_COMPATIBILITY = true;
     /**
      * The constant  DEFAULT_TRANSACTION_UNDO_LOG_TABLE.
      */

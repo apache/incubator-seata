@@ -23,6 +23,8 @@ import org.apache.seata.core.context.RootContext;
 import org.apache.seata.core.model.BranchType;
 import org.apache.seata.rm.datasource.ConnectionProxy;
 import org.apache.seata.rm.datasource.DataSourceProxy;
+import org.apache.seata.rm.datasource.sql.struct.Field;
+import org.apache.seata.rm.datasource.sql.struct.Row;
 import org.apache.seata.rm.datasource.sql.struct.TableMetaCacheFactory;
 import org.apache.seata.rm.datasource.sql.struct.TableRecords;
 import org.apache.seata.rm.datasource.undo.BranchUndoLog;
@@ -31,6 +33,7 @@ import org.apache.seata.rm.datasource.undo.UndoExecutorFactory;
 import org.apache.seata.rm.datasource.undo.UndoLogParser;
 import org.apache.seata.rm.datasource.undo.UndoLogParserFactory;
 import org.apache.seata.sqlparser.SQLRecognizer;
+import org.apache.seata.sqlparser.SQLType;
 import org.apache.seata.sqlparser.druid.mariadb.MariadbUpdateRecognizer;
 import org.apache.seata.sqlparser.druid.mysql.MySQLUpdateRecognizer;
 import org.apache.seata.sqlparser.druid.polardbx.PolarDBXUpdateRecognizer;
@@ -50,8 +53,10 @@ import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.sql.Statement;
 import java.sql.Types;
+import java.time.LocalDateTime;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -66,6 +71,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.when;
@@ -142,6 +148,7 @@ class MySQLQualifiedIdentifierRollbackTest {
             }
         };
         TableMeta meta = metadata("id", "sku.price");
+        meta.getAllColumns().put("untouched", new ColumnMeta());
         for (List<SQLRecognizer> batch :
                 Arrays.asList(Arrays.asList(legacy, physical), Arrays.asList(physical, legacy))) {
             MultiUpdateExecutor<Integer, Statement> executor =
@@ -154,11 +161,103 @@ class MySQLQualifiedIdentifierRollbackTest {
             List<String> columns = executor.getUpdateImageColumns(meta, batch);
             assertTrue(columns.stream().anyMatch("`sku.price`"::equalsIgnoreCase));
             assertTrue(columns.contains("price") || columns.contains("`PRICE`"));
+            SQLRecognizer ambiguous = new MySQLUpdateRecognizer(sql, ast) {
+                @Override
+                public List<String> getUpdateColumnNamesForImage() {
+                    return null;
+                }
+            };
+            List<SQLRecognizer> mixed = Arrays.asList(ambiguous, physical);
+            if (!columns.contains("`untouched`")) {
+                assertThrows(NotSupportYetException.class, () -> executor.getUpdateImageColumns(meta, mixed));
+            } else {
+                // A full projection contains both physical names independently of the SPI.
+                assertEquals(columns, executor.getUpdateImageColumns(meta, mixed));
+            }
+        }
+    }
+
+    @Test
+    void mixedVersionsCheckOnlyTheProjectedColumns() {
+        TableRecords records = new TableRecords(metadata("id", "sku.price"));
+        Row row = new Row();
+        row.add(new Field("id", Types.INTEGER, 1));
+        Field field = new Field("price", Types.INTEGER, 10);
+        row.add(field);
+        records.add(row);
+        for (String name : Arrays.asList("price", "1day", "desc", "amount_usd", "a$b")) {
+            field.setName(name);
+            UpdateExecutor.checkLegacyColumns(records, "jackson");
+        }
+        for (String name : Arrays.asList("sku.price", "a`b", " price", "a-b", "1", "1E3", "0xff", "intersect")) {
+            field.setName(name);
+            assertThrows(
+                    NotSupportYetException.class, () -> UpdateExecutor.checkLegacyColumns(records, "jackson"), name);
+        }
+        assertFalse(UpdateExecutor.requiresLegacyRollback(JdbcConstants.POSTGRESQL));
+        DataSourceProxy ds = mock(DataSourceProxy.class);
+        when(ds.getDbType()).thenReturn(JdbcConstants.MYSQL);
+        ConnectionProxy local = new ConnectionProxy(ds, mock(Connection.class));
+        local.setGlobalLockRequire(true);
+        UpdateExecutor.checkRollbackCompatibility(records, local, false);
+    }
+
+    @Test
+    void mixedVersionsCheckFastjsonAutomaticDateTimesInMultiUpdates() {
+        TableMeta meta = metadata("id", "modified");
+        ColumnMeta modified = meta.getColumnMeta("modified");
+        modified.setDataType(Types.TIMESTAMP);
+        modified.setDataTypeName("DATETIME");
+        TableRecords records = new TableRecords(meta);
+        Row row = new Row();
+        Field field = new Field("modified", Types.TIMESTAMP, LocalDateTime.of(2026, 1, 1, 12, 0));
+        row.add(field);
+        records.add(row);
+        UpdateExecutor.checkLegacyColumns(records, "fastjson");
+        modified.setOnUpdate(true);
+        UpdateExecutor.checkLegacyColumns(records, "jackson");
+        assertThrows(NotSupportYetException.class, () -> UpdateExecutor.checkLegacyColumns(records, "fastjson"));
+        field.setValue(null);
+        assertThrows(NotSupportYetException.class, () -> UpdateExecutor.checkLegacyColumns(records, "fastjson"));
+        modified.setDataTypeName("TIMESTAMP");
+        UpdateExecutor.checkLegacyColumns(records, "fastjson");
+    }
+
+    @Test
+    void newReaderRestoresLegacyMultiUpdateWithAsymmetricImages() throws Exception {
+        String url = "jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL";
+        try (Connection raw = DriverManager.getConnection(url, "sa", "");
+                Statement sql = raw.createStatement()) {
+            sql.execute("CREATE SCHEMA shop");
+            sql.execute("CREATE TABLE shop.sku (id INT PRIMARY KEY, price INT, quantity INT)");
+            sql.executeUpdate("INSERT INTO shop.sku VALUES (1, 10, 42), (2, 20, 84), (3, 30, 126)");
+            TableMeta meta = metadata("id", "quantity");
+            meta.getColumnMeta("price").setOnUpdate(true);
+            SQLUndoLog log = new SQLUndoLog();
+            log.setTableName("shop.sku");
+            log.setSqlType(SQLType.UPDATE);
+            // 2.6/2.7 included automatic columns only in the before image of a multi-UPDATE.
+            try (ResultSet before = sql.executeQuery("SELECT id, price, quantity FROM shop.sku WHERE id <= 2")) {
+                log.setBeforeImage(TableRecords.buildRecords(meta, before));
+            }
+            sql.executeUpdate("UPDATE shop.sku SET price = price + 1, quantity = quantity + 1 WHERE id <= 2");
+            try (ResultSet after = sql.executeQuery("SELECT id, quantity FROM shop.sku WHERE id <= 2")) {
+                log.setAfterImage(TableRecords.buildRecords(meta, after));
+            }
+            ConnectionProxy proxy = mock(ConnectionProxy.class);
+            when(proxy.getTargetConnection()).thenReturn(raw);
+            when(proxy.getDbType()).thenReturn(JdbcConstants.MYSQL);
+            raw.setAutoCommit(false);
+            UndoExecutorFactory.getUndoExecutor(JdbcConstants.MYSQL, log).executeOn(proxy);
+            raw.commit();
+            assertRows(sql, "id", "quantity", 42, 84);
         }
     }
 
     @ParameterizedTest(name = "{0} via {1}")
     @CsvSource({
+        "quantity, statement",
+        "quantity, numericPk",
         "1E3, statement",
         "1E3, prepared",
         "1E3, multi",
@@ -173,10 +272,12 @@ class MySQLQualifiedIdentifierRollbackTest {
         "sku.price, dottedPk",
         "sku.price, ansi",
         "sku.price, ansiBatch",
+        "' price', ansiBatch",
+        "quantity, dottedPk",
         "sku.price, quotedUndo"
     })
     void undoMustRestoreTheQuotedLeaf(String leaf, String mode) throws Exception {
-        String pk = "dottedPk".equals(mode) ? "id.part" : "id";
+        String pk = "dottedPk".equals(mode) ? "id.part" : "numericPk".equals(mode) ? "1E3" : "id";
         String url = "jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL";
         try (Connection raw = DriverManager.getConnection(url, "sa", "");
                 Statement sql = raw.createStatement();
@@ -196,7 +297,26 @@ class MySQLQualifiedIdentifierRollbackTest {
             when(cache.getTableMeta(eq(raw), anyString(), eq("shop"))).thenReturn(meta);
             ConnectionProxy proxy = new ConnectionProxy(ds, raw);
 
-            update(proxy, pk, leaf, mode);
+            boolean ordinary = "quantity".equals(leaf) && "id".equals(pk);
+            if (!ordinary && UpdateExecutor.requiresLegacyRollback(JdbcConstants.MYSQL)) {
+                // Before an upgrade the old reader could execute SET sku.price against price.
+                // A rejected branch must leave neither business changes nor rollback work.
+                SQLException rejected = assertThrows(SQLException.class, () -> update(proxy, pk, leaf, mode));
+                assertTrue(rejected.getCause() instanceof NotSupportYetException);
+                assertTrue(rejected.getMessage().contains("mysqlLegacyCompatibility"));
+                assertRows(sql, pk, leaf, 42, 84);
+                assertFalse(proxy.getContext().hasUndoLog());
+                assertFalse(proxy.getContext().hasLockKey());
+                try (MockedStatic<UpdateExecutor> compatibility =
+                        mockStatic(UpdateExecutor.class, CALLS_REAL_METHODS)) {
+                    compatibility
+                            .when(() -> UpdateExecutor.requiresLegacyRollback(JdbcConstants.MYSQL))
+                            .thenReturn(false);
+                    update(proxy, pk, leaf, mode);
+                }
+            } else {
+                update(proxy, pk, leaf, mode);
+            }
             List<SQLUndoLog> logs = proxy.getContext().getUndoItems();
             assertEquals(1, logs.size());
             if ("quotedUndo".equals(mode)) {

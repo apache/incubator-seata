@@ -101,7 +101,9 @@ public class MultiUpdateExecutor<T, S extends Statement> extends AbstractDMLBase
                 new StringJoiner(", ", prefix, buildSuffixSql(whereCondition.toString()));
         List<String> needColumns = getUpdateImageColumns(tmeta, sqlRecognizers);
         needColumns.forEach(selectSQLAppender::add);
-        return buildTableRecords(tmeta, selectSQLAppender.toString(), paramAppenderList);
+        TableRecords records = buildTableRecords(tmeta, selectSQLAppender.toString(), paramAppenderList);
+        UpdateExecutor.checkRollbackCompatibility(records, statementProxy.getConnectionProxy(), true);
+        return records;
     }
 
     @Override

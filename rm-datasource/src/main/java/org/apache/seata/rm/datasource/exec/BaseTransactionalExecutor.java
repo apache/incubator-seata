@@ -17,6 +17,7 @@
 package org.apache.seata.rm.datasource.exec;
 
 import org.apache.seata.common.DefaultValues;
+import org.apache.seata.common.exception.NotSupportYetException;
 import org.apache.seata.common.exception.ShouldNeverHappenException;
 import org.apache.seata.common.util.ArrayUtils;
 import org.apache.seata.common.util.CollectionUtils;
@@ -609,7 +610,14 @@ public abstract class BaseTransactionalExecutor<T, S extends Statement> implemen
         }
         if (ONLY_CARE_UPDATE_COLUMNS && legacy != null) {
             for (String expression : legacy) {
-                // A qualified expression and a dotted physical name can have identical text.
+                // The legacy hook has already stripped the quoting. Never guess which
+                // of sku.price and the literal column `sku.price` the statement changed.
+                if (ColumnUtils.isMySQLFamily(dbType)
+                        && expression.indexOf('.') >= 0
+                        && tableMeta.getAllColumns().containsKey(expression)) {
+                    throw new NotSupportYetException(
+                            "Ambiguous UPDATE column from legacy SQL recognizer: " + expression);
+                }
                 if (expression.indexOf('.') >= 0 || !names.contains(expression)) {
                     columns.add(ColumnUtils.addEscape(expression, dbType, tableMeta));
                 }

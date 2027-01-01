@@ -120,6 +120,30 @@ public class MySQLUpdateRecognizerTest extends AbstractRecognizerTest {
     }
 
     @Test
+    void aNormalizedRightHandIdentifierCannotShadowTheTarget() {
+        String sql = "UPDATE sku SET \"price\" = IF(id = 1, \"pri\\ce\", 2) WHERE id = 1";
+        MySQLUpdateRecognizer recognizer = new MySQLUpdateRecognizer(sql, getSQLStatement(sql));
+        assertEquals(Collections.singletonList("price"), recognizer.getUpdateColumnNamesForImage());
+    }
+
+    @Test
+    void quotedTargetsAreCheckedAtTheirOwnPositionAcrossABatch() {
+        String prefix = "UPDATE sku SET \"price\" = 1 WHERE id = 1;";
+        String sql = prefix + "UPDATE sku SET amount = \"pri\\ce\" WHERE id = 2";
+        List<SQLStatement> statements = SQLUtils.parseStatements(sql, JdbcConstants.MYSQL);
+        MySQLUpdateRecognizer first = new MySQLUpdateRecognizer(sql, statements.get(0));
+        MySQLUpdateRecognizer second = new MySQLUpdateRecognizer(sql, statements.get(1));
+        MySQLUpdateRecognizer.prepareBatchIdentifiers(sql, Arrays.asList(first, second));
+        assertEquals(Collections.singletonList("price"), first.getUpdateColumnNamesForImage());
+        assertEquals(Collections.singletonList("amount"), second.getUpdateColumnNamesForImage());
+
+        String invalid = prefix + "UPDATE sku s SET amount = IF(id = 1, 2, 3), s.\"pri\\ce\" = 0 WHERE id = 2";
+        List<SQLStatement> invalidStatements = SQLUtils.parseStatements(invalid, JdbcConstants.MYSQL);
+        MySQLUpdateRecognizer target = new MySQLUpdateRecognizer(invalid, invalidStatements.get(1));
+        assertThrows(NotSupportYetException.class, target::getUpdateColumnNamesForImage);
+    }
+
+    @Test
     void physicalImageNamesHandleUnqualifiedAndAnsiQuotedIdentifiers() {
         try (MockedStatic<EscapeHandlerFactory> factory = mysqlEscapeHandler()) {
             String sql = "UPDATE sku SET price = 1, \"sku.price\" = 2, `a``b` = 3";

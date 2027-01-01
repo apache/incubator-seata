@@ -19,6 +19,7 @@ package org.apache.seata.spring.boot.autoconfigure.properties.client;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.stereotype.Component;
 
+import static org.apache.seata.common.DefaultValues.DEFAULT_MYSQL_LEGACY_COMPATIBILITY;
 import static org.apache.seata.common.DefaultValues.DEFAULT_ONLY_CARE_UPDATE_COLUMNS;
 import static org.apache.seata.common.DefaultValues.DEFAULT_TRANSACTION_UNDO_DATA_VALIDATION;
 import static org.apache.seata.common.DefaultValues.DEFAULT_TRANSACTION_UNDO_LOG_SERIALIZATION;
@@ -32,6 +33,9 @@ public class UndoProperties {
     private String logSerialization = DEFAULT_TRANSACTION_UNDO_LOG_SERIALIZATION;
     private String logTable = DEFAULT_TRANSACTION_UNDO_LOG_TABLE;
     private boolean onlyCareUpdateColumns = DEFAULT_ONLY_CARE_UPDATE_COLUMNS;
+
+    /** Disable only after all RMs sharing the resource have upgraded and old branches have finished. */
+    private boolean mysqlLegacyCompatibility = DEFAULT_MYSQL_LEGACY_COMPATIBILITY;
 
     public boolean isDataValidation() {
         return dataValidation;
@@ -66,6 +70,15 @@ public class UndoProperties {
 
     public UndoProperties setOnlyCareUpdateColumns(boolean onlyCareUpdateColumns) {
         this.onlyCareUpdateColumns = onlyCareUpdateColumns;
+        return this;
+    }
+
+    public boolean isMysqlLegacyCompatibility() {
+        return mysqlLegacyCompatibility;
+    }
+
+    public UndoProperties setMysqlLegacyCompatibility(boolean mysqlLegacyCompatibility) {
+        this.mysqlLegacyCompatibility = mysqlLegacyCompatibility;
         return this;
     }
 }

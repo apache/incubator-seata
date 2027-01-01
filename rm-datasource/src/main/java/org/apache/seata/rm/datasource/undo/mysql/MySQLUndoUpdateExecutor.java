@@ -21,17 +21,21 @@ import org.apache.seata.common.util.CollectionUtils;
 import org.apache.seata.rm.datasource.ConnectionProxy;
 import org.apache.seata.rm.datasource.SqlGenerateUtils;
 import org.apache.seata.rm.datasource.sql.struct.Field;
+import org.apache.seata.rm.datasource.sql.struct.KeyType;
 import org.apache.seata.rm.datasource.sql.struct.Row;
 import org.apache.seata.rm.datasource.sql.struct.TableRecords;
 import org.apache.seata.rm.datasource.undo.AbstractUndoExecutor;
 import org.apache.seata.rm.datasource.undo.SQLUndoLog;
 import org.apache.seata.sqlparser.SQLType;
+import org.apache.seata.sqlparser.struct.ColumnMeta;
 import org.apache.seata.sqlparser.struct.TableMeta;
 import org.apache.seata.sqlparser.util.ColumnUtils;
 import org.apache.seata.sqlparser.util.JdbcConstants;
 
 import java.sql.SQLException;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
@@ -56,7 +60,7 @@ public class MySQLUndoUpdateExecutor extends AbstractUndoExecutor {
 
     // PK binding and dirty-data validation compare physical names before SQL is rendered.
     // Rows in an image share one projection. Only visit other rows for a legacy quoted field.
-    private void normalizeQuotedFields(TableRecords image) {
+    private void normalizeQuotedFields(TableRecords image) throws SQLException {
         if (image == null || CollectionUtils.isEmpty(image.getRows())) {
             return;
         }
@@ -65,10 +69,20 @@ public class MySQLUndoUpdateExecutor extends AbstractUndoExecutor {
             return;
         }
         List<Field> fields = image.getRows().get(0).getFields();
+        boolean legacyProjection = false;
         for (int i = 0; i < fields.size(); i++) {
             String name = fields.get(i).getName();
             String resolved = ColumnUtils.resolveUndoColumnName(name, meta);
             if (!name.equals(resolved)) {
+                // A missing literal column can look like a quoted name after a schema change.
+                // A raw PK is evidence of a normal JDBC image, not a quoted projection.
+                if (!legacyProjection) {
+                    if (!hasQuotedProjection(fields, meta)) {
+                        throw new SQLException(
+                                "Ambiguous MySQL UPDATE undo column " + name + " in " + image.getTableName());
+                    }
+                    legacyProjection = true;
+                }
                 String physical = meta.getColumnMeta(resolved).getColumnName();
                 for (Row row : image.getRows()) {
                     Field field = row.getFields().get(i);
@@ -78,6 +92,32 @@ public class MySQLUndoUpdateExecutor extends AbstractUndoExecutor {
                 }
             }
         }
+    }
+
+    private static boolean hasQuotedProjection(List<Field> fields, TableMeta meta) {
+        Set<String> keys = new HashSet<>(meta.getPrimaryKeyOnlyName());
+        if (keys.isEmpty()) {
+            return false;
+        }
+        Set<String> physicalNames = new HashSet<>();
+        boolean quotedValue = false;
+        for (Field field : fields) {
+            String name = field.getName();
+            String resolved = ColumnUtils.resolveUndoColumnName(name, meta);
+            ColumnMeta column = meta.getColumnMeta(resolved);
+            if (column == null || !physicalNames.add(column.getColumnName())) {
+                return false;
+            }
+            if (field.getKeyType() == KeyType.PRIMARY_KEY) {
+                if (name.equals(resolved) || !keys.remove(column.getColumnName())) {
+                    return false;
+                }
+            } else if (!name.equals(resolved)) {
+                quotedValue = true;
+            }
+        }
+        // A lone missing quoted PK can itself be a renamed physical column.
+        return quotedValue && keys.isEmpty();
     }
 
     /**

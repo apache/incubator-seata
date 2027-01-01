@@ -519,6 +519,9 @@ public interface ConfigurationKeys {
      */
     String TRANSACTION_UNDO_ONLY_CARE_UPDATE_COLUMNS = CLIENT_UNDO_PREFIX + "onlyCareUpdateColumns";
 
+    /** Protect MySQL UPDATE images while older RMs can still receive rollback requests. */
+    String TRANSACTION_UNDO_MYSQL_LEGACY_COMPATIBILITY = CLIENT_UNDO_PREFIX + "mysqlLegacyCompatibility";
+
     /**
      * the constant CLIENT_UNDO_COMPRESS_PREFIX
      */

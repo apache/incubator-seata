@@ -44,10 +44,8 @@ import org.apache.seata.sqlparser.util.ColumnUtils;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 
 /**
  * The type My sql update recognizer.
@@ -58,7 +56,7 @@ public class MySQLUpdateRecognizer extends BaseMySQLRecognizer implements SQLUpd
     private final MySqlUpdateStatement ast;
 
     private List<String> imageColumnNames;
-    private Set<String> escapedAnsiNames;
+    private AnsiTargets ansiTargets;
 
     private final Map<String, String> tableName2AliasMap = new HashMap<>(4);
 
@@ -169,12 +167,10 @@ public class MySQLUpdateRecognizer extends BaseMySQLRecognizer implements SQLUpd
             if (name.length() >= 2 && name.charAt(0) == '`' && name.charAt(name.length() - 1) == '`') {
                 name = name.substring(1, name.length() - 1).replace("``", "`");
             } else if (name.length() >= 2 && name.charAt(0) == '"' && name.charAt(name.length() - 1) == '"') {
-                if (escapedAnsiNames == null) {
-                    escapedAnsiNames = findEscapedAnsiNames(getOriginalSQL());
+                if (ansiTargets == null) {
+                    ansiTargets = new AnsiTargets();
                 }
-                if (escapedAnsiNames.contains(name)) {
-                    throw new NotSupportYetException("Cannot safely resolve backslash in quoted UPDATE column");
-                }
+                ansiTargets.check(getOriginalSQL());
                 name = name.substring(1, name.length() - 1).replace("\\\"", "\"");
             }
             names.add(name);
@@ -183,41 +179,85 @@ public class MySQLUpdateRecognizer extends BaseMySQLRecognizer implements SQLUpd
         return imageColumnNames;
     }
 
-    /** Each recognizer in a batch receives the same original SQL. Inspect its tokens only once. */
+    /** Share the lazy check. Double quotes in JSON values alone never trigger a second lexer. */
     public static void prepareBatchIdentifiers(String sql, List<SQLRecognizer> recognizers) {
         if (sql.indexOf('"') < 0) {
             return;
         }
-        Set<String> escaped = findEscapedAnsiNames(sql);
+        AnsiTargets targets = new AnsiTargets();
         for (SQLRecognizer recognizer : recognizers) {
             if (recognizer instanceof MySQLUpdateRecognizer) {
-                ((MySQLUpdateRecognizer) recognizer).escapedAnsiNames = escaped;
+                ((MySQLUpdateRecognizer) recognizer).ansiTargets = targets;
             }
         }
     }
 
-    private static Set<String> findEscapedAnsiNames(String sql) {
-        int slash = sql.indexOf('\\');
-        if (slash < 0) {
-            return Collections.emptySet();
-        }
-        // Druid can remove a backslash even for an unknown escape. Match its normalized
-        // alias token to the AST leaf, ignoring backslashes in values and comments.
-        Set<String> escaped = new HashSet<>();
-        MySqlLexer lexer = new MySqlLexer(sql, false, false);
-        while (slash >= 0) {
-            lexer.nextToken();
-            if (lexer.token() == Token.EOF || lexer.token() == Token.ERROR) {
-                throw new NotSupportYetException("Cannot resolve quoted UPDATE columns");
-            }
-            if (slash < lexer.pos()) {
-                if (lexer.token() == Token.LITERAL_ALIAS) {
-                    escaped.add(lexer.stringVal());
+    private static final class AnsiTargets {
+        private boolean checked;
+
+        void check(String sql) {
+            if (!checked) {
+                int slash = sql.indexOf('\\');
+                if (slash >= 0) {
+                    checkTargets(sql, slash);
                 }
-                slash = sql.indexOf('\\', lexer.pos());
+                checked = true;
             }
         }
-        return escaped;
+
+        // Druid normalizes escapes, so two different tokens can have the same stringVal().
+        // Only the last identifier on the left of a top-level SET assignment is a target.
+        private static void checkTargets(String sql, int slash) {
+            MySqlLexer lexer = new MySqlLexer(sql, false, false);
+            int depth = 0;
+            boolean inSet = false;
+            boolean target = false;
+            Token previous = null;
+            while (slash >= 0) {
+                lexer.nextToken();
+                Token token = lexer.token();
+                if (token == Token.EOF || token == Token.ERROR) {
+                    throw new NotSupportYetException("Cannot resolve quoted UPDATE columns");
+                }
+                if (token == Token.LPAREN) {
+                    depth++;
+                } else if (token == Token.RPAREN) {
+                    depth--;
+                } else if (depth == 0) {
+                    // MySQL permits a keyword as a column name after a qualifier.
+                    if (previous != Token.DOT && token == Token.SET) {
+                        inSet = true;
+                        target = true;
+                    } else if (previous != Token.DOT
+                            && (token == Token.WHERE
+                                    || token == Token.ORDER
+                                    || token == Token.LIMIT
+                                    || token == Token.SEMI)) {
+                        inSet = false;
+                        target = false;
+                    } else if (token == Token.COMMA) {
+                        target = inSet;
+                    } else if (token == Token.EQ || token == Token.COLONEQ) {
+                        target = false;
+                    } else if (target && token == Token.LITERAL_ALIAS && slash < lexer.pos()) {
+                        do {
+                            lexer.nextToken();
+                        } while (lexer.token() == Token.LINE_COMMENT
+                                || lexer.token() == Token.MULTI_LINE_COMMENT
+                                || lexer.token() == Token.HINT);
+                        if (lexer.token() != Token.DOT) {
+                            throw new NotSupportYetException("Cannot safely resolve backslash in quoted UPDATE column");
+                        }
+                    }
+                }
+                if (slash < lexer.pos()) {
+                    slash = sql.indexOf('\\', lexer.pos());
+                }
+                if (token != Token.LINE_COMMENT && token != Token.MULTI_LINE_COMMENT && token != Token.HINT) {
+                    previous = lexer.token();
+                }
+            }
+        }
     }
 
     @Override

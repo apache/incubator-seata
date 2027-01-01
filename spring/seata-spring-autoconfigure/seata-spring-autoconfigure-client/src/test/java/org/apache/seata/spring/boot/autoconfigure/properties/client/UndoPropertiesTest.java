@@ -35,5 +35,9 @@ public class UndoPropertiesTest {
 
         undoProperties.setOnlyCareUpdateColumns(true);
         Assertions.assertTrue(undoProperties.isOnlyCareUpdateColumns());
+
+        Assertions.assertTrue(undoProperties.isMysqlLegacyCompatibility());
+        undoProperties.setMysqlLegacyCompatibility(false);
+        Assertions.assertFalse(undoProperties.isMysqlLegacyCompatibility());
     }
 }
