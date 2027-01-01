@@ -16,11 +16,15 @@
  */
 package org.apache.seata.rm.datasource.exec;
 
+import org.apache.seata.common.ConfigurationKeys;
+import org.apache.seata.common.DefaultValues;
+import org.apache.seata.config.ConfigurationFactory;
 import org.apache.seata.rm.datasource.ConnectionProxy;
 import org.apache.seata.rm.datasource.StatementProxy;
 import org.apache.seata.rm.datasource.sql.SQLVisitorFactory;
 import org.apache.seata.rm.datasource.sql.struct.Field;
 import org.apache.seata.rm.datasource.sql.struct.TableRecords;
+import org.apache.seata.rm.datasource.undo.UndoLogConstants;
 import org.apache.seata.rm.datasource.undo.mysql.MySQLUndoDeleteExecutor;
 import org.apache.seata.rm.datasource.undo.mysql.MySQLUndoUpdateExecutor;
 import org.apache.seata.sqlparser.SQLRecognizer;
@@ -157,6 +161,41 @@ class MySQLNumericColumnImageTest {
         new MySQLUndoUpdateExecutor(executor.buildUndoItem(before, after)).executeOn(connectionProxy);
         connection.commit();
         assertRows(42, 84, 126);
+    }
+
+    @Test
+    void multiUpdateAutomaticDateTimeRetainsTheJdbcNameForValidation() throws SQLException {
+        statement.execute("ALTER TABLE shop.sku ADD a DATETIME DEFAULT '2022-02-02 01:02:03'");
+        ColumnMeta date = new ColumnMeta();
+        date.setColumnName("A");
+        date.setOnUpdate(true);
+        date.setDataType(Types.TIMESTAMP);
+        date.setDataTypeName("DATETIME");
+        tableMeta.getAllColumns().put("A", date);
+        String update = "UPDATE shop.sku SET `1E3` = 43 WHERE id = 1;UPDATE shop.sku SET `1E3` = 85 WHERE id = 2";
+        List<SQLRecognizer> batch = SQLVisitorFactory.get(update, JdbcConstants.MYSQL);
+        MultiUpdateExecutor<Integer, Statement> executor = spy(new MultiUpdateExecutor<>(statementProxy, null, batch));
+        doReturn(tableMeta).when(executor).getTableMeta(anyString());
+        TableRecords before = executor.beforeImage();
+        statement.executeUpdate(update);
+        statement.executeUpdate("UPDATE shop.sku SET a = '2023-11-14 22:13:20' WHERE id <= 2");
+        TableRecords after = executor.afterImage(before);
+        executor.prepareUndoLog(before, after);
+        boolean onlyCare = ConfigurationFactory.getInstance()
+                .getBoolean(
+                        ConfigurationKeys.TRANSACTION_UNDO_ONLY_CARE_UPDATE_COLUMNS,
+                        DefaultValues.DEFAULT_ONLY_CARE_UPDATE_COLUMNS);
+        String beforeName = onlyCare && "fastjson".equalsIgnoreCase(UndoLogConstants.DEFAULT_SERIALIZER) ? "`A`" : "A";
+        for (int i = 0; i < 2; i++) {
+            assertTrue(before.getRows().get(i).getFields().stream().anyMatch(f -> beforeName.equals(f.getName())));
+            assertTrue(after.getRows().get(i).getFields().stream().anyMatch(f -> "A".equals(f.getName())));
+        }
+        new MySQLUndoUpdateExecutor(executor.buildUndoItem(before, after)).executeOn(connectionProxy);
+        assertRows(42, 84, 126);
+        try (ResultSet rows = statement.executeQuery("SELECT COUNT(*) FROM shop.sku WHERE a = '2022-02-02 01:02:03'")) {
+            assertTrue(rows.next());
+            assertEquals(3, rows.getInt(1));
+        }
     }
 
     @ParameterizedTest

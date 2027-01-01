@@ -52,15 +52,15 @@ public class MySQLUndoUpdateExecutor extends AbstractUndoExecutor {
     @Override
     public void executeOn(ConnectionProxy connectionProxy) throws SQLException {
         if (sqlUndoLog.getSqlType() == SQLType.UPDATE) {
-            normalizeQuotedFields(sqlUndoLog.getBeforeImage());
-            normalizeQuotedFields(sqlUndoLog.getAfterImage());
+            normalizeQuotedFields(sqlUndoLog.getBeforeImage(), sqlUndoLog.getAfterImage());
+            normalizeQuotedFields(sqlUndoLog.getAfterImage(), null);
         }
         super.executeOn(connectionProxy);
     }
 
     // PK binding and dirty-data validation compare physical names before SQL is rendered.
     // Rows in an image share one projection. Only visit other rows for a legacy quoted field.
-    private void normalizeQuotedFields(TableRecords image) throws SQLException {
+    private void normalizeQuotedFields(TableRecords image, TableRecords afterImage) throws SQLException {
         if (image == null || CollectionUtils.isEmpty(image.getRows())) {
             return;
         }
@@ -72,11 +72,18 @@ public class MySQLUndoUpdateExecutor extends AbstractUndoExecutor {
         boolean legacyProjection = false;
         for (int i = 0; i < fields.size(); i++) {
             String name = fields.get(i).getName();
-            String resolved = ColumnUtils.resolveUndoColumnName(name, meta);
+            if (!name.startsWith("`")) {
+                continue;
+            }
+            String paired = pairedColumnName(afterImage, fields, i);
+            String resolved = paired != null ? paired : ColumnUtils.resolveUndoColumnName(name, meta);
             if (!name.equals(resolved)) {
                 // A missing literal column can look like a quoted name after a schema change.
-                // A raw PK is evidence of a normal JDBC image, not a quoted projection.
-                if (!legacyProjection) {
+                if (paired != null && !meta.getAllColumns().containsKey(paired)) {
+                    throw new SQLException(
+                            "Missing MySQL UPDATE undo column " + paired + " in " + image.getTableName());
+                }
+                if (paired == null && !legacyProjection) {
                     if (!hasQuotedProjection(fields, meta)) {
                         throw new SQLException(
                                 "Ambiguous MySQL UPDATE undo column " + name + " in " + image.getTableName());
@@ -92,6 +99,27 @@ public class MySQLUndoUpdateExecutor extends AbstractUndoExecutor {
                 }
             }
         }
+    }
+
+    // Only a matching physical name at the same projection position disambiguates
+    // a quoted before field from a JDBC name containing literal backticks.
+    private static String pairedColumnName(TableRecords afterImage, List<Field> before, int index) {
+        if (afterImage == null || CollectionUtils.isEmpty(afterImage.getRows())) {
+            return null;
+        }
+        List<Field> after = afterImage.getRows().get(0).getFields();
+        if (after.size() != before.size()) {
+            return null;
+        }
+        Field field = after.get(index);
+        Field original = before.get(index);
+        if (original.getKeyType() != field.getKeyType() || original.getType() != field.getType()) {
+            return null;
+        }
+        String physical = field.getName();
+        return original.getName().equals(ColumnUtils.escapePhysicalColumnName(physical, JdbcConstants.MYSQL))
+                ? physical
+                : null;
     }
 
     private static boolean hasQuotedProjection(List<Field> fields, TableMeta meta) {

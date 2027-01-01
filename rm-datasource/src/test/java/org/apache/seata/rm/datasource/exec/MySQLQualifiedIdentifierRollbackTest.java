@@ -28,6 +28,9 @@ import org.apache.seata.rm.datasource.ConnectionProxy;
 import org.apache.seata.rm.datasource.DataCompareUtils;
 import org.apache.seata.rm.datasource.DataSourceProxy;
 import org.apache.seata.rm.datasource.SqlGenerateUtils;
+import org.apache.seata.rm.datasource.StatementProxy;
+import org.apache.seata.rm.datasource.sql.SQLVisitorFactory;
+import org.apache.seata.rm.datasource.sql.struct.Field;
 import org.apache.seata.rm.datasource.sql.struct.TableMetaCacheFactory;
 import org.apache.seata.rm.datasource.sql.struct.TableRecords;
 import org.apache.seata.rm.datasource.undo.BranchUndoLog;
@@ -50,6 +53,7 @@ import org.apache.seata.sqlparser.util.JdbcConstants;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.MockedStatic;
 
 import java.sql.Connection;
@@ -74,8 +78,10 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 
 /**
@@ -214,6 +220,64 @@ class MySQLQualifiedIdentifierRollbackTest {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                "UPDATE sku SET price = 11, `sku.price` = 42 WHERE id = 1",
+                "UPDATE sku SET price = 11 WHERE id = 1;UPDATE sku SET `sku.price` = 99 WHERE id = 99",
+                "UPDATE sku SET price = 11 WHERE id = 1"
+            })
+    void oldReaderMustNotAssignTheUnchangedLiteralToPrice(String update) throws Exception {
+        try (Connection raw = DriverManager.getConnection("jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL");
+                Statement sql = raw.createStatement()) {
+            sql.execute("CREATE SCHEMA shop");
+            sql.execute("SET SCHEMA shop");
+            sql.execute("CREATE TABLE sku (id INT PRIMARY KEY, price INT, `sku.price` INT)");
+            sql.executeUpdate("INSERT INTO sku VALUES (1, 10, 42), (2, 20, 84), (3, 30, 126)");
+            raw.setAutoCommit(false);
+            TableMeta meta = metadata("id", "sku.price");
+            DataSourceProxy ds = mock(DataSourceProxy.class);
+            when(ds.getDbType()).thenReturn(JdbcConstants.MYSQL);
+            ConnectionProxy proxy = new ConnectionProxy(ds, raw);
+            StatementProxy<Statement> statement = new StatementProxy<>(proxy, sql);
+            List<SQLRecognizer> batch = SQLVisitorFactory.get(update, JdbcConstants.MYSQL);
+            AbstractDMLBaseExecutor<Integer, Statement> executor = batch.size() == 1
+                    ? spy(new UpdateExecutor<>(statement, null, batch.get(0)))
+                    : spy(new MultiUpdateExecutor<>(statement, null, batch));
+            doReturn(meta).when(executor).getTableMeta(anyString());
+            TableRecords before = executor.beforeImage();
+            sql.executeUpdate(update);
+            executor.prepareUndoLog(before, executor.afterImage(before));
+            UndoLogParser parser = UndoLogParserFactory.getInstance();
+            byte[] bytes = encode(parser, proxy.getContext().getUndoItems());
+            raw.commit();
+            SQLUndoLog log = parser.decode(bytes).getSqlUndoLogs().get(0);
+            log.setTableMeta(meta);
+            assertPrePrProjection(raw, log);
+
+            // 2.6 validates SELECT * and both 2.6 and 2.7 render SET in before-image order.
+            List<Field> values = log.getBeforeImage().getRows().get(0).nonPrimaryKeys();
+            String assignments = values.stream()
+                    .map(f -> ColumnUtils.addEscape(f.getName(), JdbcConstants.MYSQL) + " = ?")
+                    .collect(Collectors.joining(", "));
+            try (PreparedStatement undo = raw.prepareStatement("UPDATE sku SET " + assignments + " WHERE id = 1")) {
+                for (int i = 0; i < values.size(); i++) {
+                    undo.setObject(i + 1, values.get(i).getValue());
+                }
+                assertEquals(1, undo.executeUpdate());
+            }
+            assertRows(sql, "id", "sku.price", 42, 84);
+            raw.rollback();
+
+            UndoExecutorFactory.getUndoExecutor(JdbcConstants.MYSQL, log).executeOn(proxy);
+            assertRows(sql, "id", "sku.price", 42, 84);
+            SQLUndoLog replay = parser.decode(bytes).getSqlUndoLogs().get(0);
+            replay.setTableMeta(meta);
+            UndoExecutorFactory.getUndoExecutor(JdbcConstants.MYSQL, replay).executeOn(proxy);
+            assertRows(sql, "id", "sku.price", 42, 84);
+        }
+    }
+
     @ParameterizedTest(name = "{0} via {1}")
     @CsvSource({
         "quantity, statement",
@@ -236,10 +300,16 @@ class MySQLQualifiedIdentifierRollbackTest {
         "sku.price, ansiBatch",
         "' price', ansiBatch",
         "quantity, dottedPk",
+        "quantity, shadowedPk",
         "sku.price, quotedUndo"
     })
     void undoMustRestoreTheQuotedLeaf(String leaf, String mode) throws Exception {
-        String pk = "dottedPk".equals(mode) ? "id.part" : "numericPk".equals(mode) ? "1E3" : "id";
+        String pk;
+        if ("shadowedPk".equals(mode)) {
+            pk = "sku.price";
+        } else {
+            pk = "dottedPk".equals(mode) ? "id.part" : "numericPk".equals(mode) ? "1E3" : "id";
+        }
         String url = "jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL";
         try (Connection raw = DriverManager.getConnection(url, "sa", "");
                 Statement sql = raw.createStatement();
@@ -267,7 +337,8 @@ class MySQLQualifiedIdentifierRollbackTest {
                 for (TableRecords image : Arrays.asList(undo.getBeforeImage(), undo.getAfterImage())) {
                     image.getRows().forEach(row -> row.getFields().forEach(field -> {
                         if (!"PRICE".equals(field.getName())) {
-                            field.setName("`" + field.getName().toLowerCase(Locale.ROOT) + "`");
+                            String physical = ColumnUtils.resolveUndoColumnName(field.getName(), meta);
+                            field.setName("`" + physical.toLowerCase(Locale.ROOT) + "`");
                         }
                     }));
                 }
@@ -281,11 +352,12 @@ class MySQLQualifiedIdentifierRollbackTest {
             log.setTableMeta(meta);
             if (!"quotedUndo".equals(mode)) {
                 // Inspect the serialized images before the new reader can normalize anything.
-                // Older readers match JDBC names when binding PKs and validating current rows.
-                assertImage(log.getBeforeImage(), pk, leaf, 42);
+                String beforeLeaf = "sku.price".equals(leaf) || " price".equals(leaf) ? "`" + leaf + "`" : leaf;
+                String beforeKey = "shadowedPk".equals(mode) ? "`sku.price`" : pk;
+                assertImage(log.getBeforeImage(), beforeKey, beforeLeaf, 42);
                 assertImage(log.getAfterImage(), pk, leaf, 43);
             }
-            if ("id".equals(pk) && ("quantity".equals(leaf) || "desc".equals(leaf) || "1E3".equals(leaf))) {
+            if ("id".equals(pk) && !"quotedUndo".equals(mode) && !"intersect".equals(leaf)) {
                 assertPrePrProjection(raw, log);
             }
             boolean onlyCare = ConfigurationFactory.getInstance()
