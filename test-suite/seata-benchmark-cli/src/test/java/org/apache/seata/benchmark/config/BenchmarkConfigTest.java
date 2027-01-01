@@ -82,6 +82,18 @@ class BenchmarkConfigTest {
     }
 
     @Test
+    void skipsSagaTargetChecksForOtherModes() {
+        BenchmarkConfig config = new BenchmarkConfig();
+        config.setMode(BranchType.AT);
+        config.setThreads(1);
+        config.setBranches(0);
+        config.setSagaFailStep("payment");
+        config.setSagaTimeoutStep("inventory");
+
+        assertDoesNotThrow(config::validate);
+    }
+
+    @Test
     void acceptsEmptyModeWithoutStepInjection() {
         assertDoesNotThrow(saga(0)::validate);
     }
