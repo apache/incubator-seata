@@ -24,6 +24,7 @@ import org.apache.seata.rm.datasource.StatementProxy;
 import org.apache.seata.rm.datasource.sql.SQLVisitorFactory;
 import org.apache.seata.rm.datasource.sql.struct.Field;
 import org.apache.seata.rm.datasource.sql.struct.TableRecords;
+import org.apache.seata.rm.datasource.undo.AbstractUndoExecutor;
 import org.apache.seata.rm.datasource.undo.SQLUndoLog;
 import org.apache.seata.rm.datasource.undo.UndoLogConstants;
 import org.apache.seata.rm.datasource.undo.mysql.MySQLUndoDeleteExecutor;
@@ -116,6 +117,66 @@ class MySQLNumericColumnImageTest {
         SQLException error = assertThrows(SQLException.class, () -> undoUpdate(before, after));
         assertTrue(error.getMessage().contains("1E3"));
         assertRows(1000, 85, 126);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"id, CAST(1E3 AS DOUBLE) AS `1E3`", "CAST(1E3 AS DOUBLE) AS `1E3`, id"})
+    void batchWithPhysicalBeforeValueAndLiteralAfterValue(String afterColumns) throws SQLException {
+        // Some older batch writers quote the before SELECT but not the after SELECT.
+        statement.executeUpdate("UPDATE shop.sku SET `1E3` = 1000 WHERE id <= 2");
+        TableRecords before = projection("`1E3`, id");
+        statement.executeUpdate("UPDATE shop.sku SET `1E3` = 11 WHERE id = 1");
+        statement.executeUpdate("UPDATE shop.sku SET `1E3` = 21 WHERE id = 2");
+        TableRecords after = projection(afterColumns);
+        connection.commit();
+        assertEquals(1000, before.getRows().get(0).getFields().get(0).getValue());
+        assertTrue(after.getRows().get(0).getFields().stream()
+                .anyMatch(field -> Double.valueOf(1000).equals(field.getValue())));
+        if (AbstractUndoExecutor.IS_UNDO_DATA_VALIDATION_ENABLE) {
+            // The after image is still wrong. Do not bypass normal validation.
+            SQLException error = assertThrows(SQLException.class, () -> undoUpdate(before, after));
+            assertEquals("SQLUndoDirtyException", error.getClass().getSimpleName());
+            assertRows(11, 21, 126);
+        } else {
+            undoUpdate(before, after);
+            assertRows(1000, 1000, 126);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"id, `1E3`", "id, CAST(1E3 AS DOUBLE) AS `1E3`"})
+    void differentNumericRepresentationsMustNotBypassLiteralProtection(String afterColumns) throws SQLException {
+        // A real value in the after image cannot recover a missing before value.
+        TableRecords before = projection("CAST(1E3 AS DOUBLE) AS `1E3`, id");
+        statement.executeUpdate("UPDATE shop.sku SET `1E3` = 1000 WHERE id <= 2");
+        TableRecords after = projection(afterColumns);
+        statement.executeUpdate("UPDATE shop.sku SET `1E3` = 77 WHERE id = 2");
+        connection.commit();
+        assertThrows(SQLException.class, () -> undoUpdate(before, after));
+        assertRows(1000, 77, 126);
+    }
+
+    @Test
+    void integerLiteralInTheAfterImageDoesNotInvalidateARealBeforeValue() throws SQLException {
+        statement.execute("ALTER TABLE shop.sku ADD `000` SMALLINT DEFAULT 0");
+        ColumnMeta column = new ColumnMeta();
+        column.setColumnName("000");
+        column.setDataType(Types.SMALLINT);
+        tableMeta.getAllColumns().put("000", column);
+        // Connector/J exposes SMALLINT as Integer, whereas H2 returns Short.
+        String columns = "CAST(`000` AS INTEGER) AS `000`, id";
+        TableRecords before = projection(columns);
+        statement.executeUpdate("UPDATE shop.sku SET `000` = 11 WHERE id <= 2");
+        TableRecords after = projection("id, CAST(0 AS BIGINT) AS `000`");
+        connection.commit();
+        if (AbstractUndoExecutor.IS_UNDO_DATA_VALIDATION_ENABLE) {
+            SQLException error = assertThrows(SQLException.class, () -> undoUpdate(before, after));
+            assertEquals("SQLUndoDirtyException", error.getClass().getSimpleName());
+        } else {
+            undoUpdate(before, after);
+        }
+        int expected = AbstractUndoExecutor.IS_UNDO_DATA_VALIDATION_ENABLE ? 11 : 0;
+        assertEquals(values(expected, expected), imageValues(projection(columns), "000"));
     }
 
     @ParameterizedTest

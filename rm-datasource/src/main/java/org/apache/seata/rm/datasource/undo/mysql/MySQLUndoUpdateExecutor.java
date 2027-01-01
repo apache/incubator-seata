@@ -34,7 +34,9 @@ import org.apache.seata.sqlparser.util.ColumnUtils;
 import org.apache.seata.sqlparser.util.JdbcConstants;
 
 import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.sql.SQLException;
+import java.sql.Types;
 import java.util.Collections;
 import java.util.List;
 import java.util.stream.Collectors;
@@ -55,11 +57,31 @@ public class MySQLUndoUpdateExecutor extends AbstractUndoExecutor {
         if (sqlUndoLog.getSqlType() == SQLType.UPDATE) {
             TableRecords before = sqlUndoLog.getBeforeImage();
             TableRecords after = sqlUndoLog.getAfterImage();
-            normalizeQuotedFields(before, after);
-            normalizeQuotedFields(after, null);
-            checkNumericLiterals(connectionProxy, before, after);
+            if (hasSpecialColumns(before) || hasSpecialColumns(after)) {
+                normalizeQuotedFields(before, after);
+                normalizeQuotedFields(after, null);
+                checkNumericLiterals(connectionProxy, before, after);
+            }
         }
         super.executeOn(connectionProxy);
+    }
+
+    // Inspect each ordinary projection once. A quoted name may occur in either image.
+    private static boolean hasSpecialColumns(TableRecords image) {
+        if (image == null || CollectionUtils.isEmpty(image.getRows())) {
+            return false;
+        }
+        List<Field> fields = image.getRows().get(0).getFields();
+        for (int i = 0; i < fields.size(); i++) {
+            String name = fields.get(i).getName();
+            if (!name.isEmpty()) {
+                char first = name.charAt(0);
+                if (first == '`' || (first >= '0' && first <= '9')) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     // Older RMs could select 1E3 rather than `1E3`. Both images then contain 1000
@@ -80,8 +102,7 @@ public class MySQLUndoUpdateExecutor extends AbstractUndoExecutor {
                     || name.charAt(0) > '9'
                     || field.getKeyType() == KeyType.PRIMARY_KEY
                     || !isNumericLiteral(name, field.getValue())
-                    || !hasOnlyLiteralValues(before, field, i)
-                    || !hasOnlyLiteralValues(after, field, i)) {
+                    || !matchesNumericProjection(before, after, field, i)) {
                 continue;
             }
             if (current == null) {
@@ -112,27 +133,75 @@ public class MySQLUndoUpdateExecutor extends AbstractUndoExecutor {
         }
     }
 
-    private static boolean hasOnlyLiteralValues(TableRecords image, Field reference, int index) {
-        if (CollectionUtils.isEmpty(image.getRows())) {
+    private static boolean matchesNumericProjection(TableRecords before, TableRecords after, Field field, int index) {
+        if (CollectionUtils.isEmpty(after.getRows())) {
             return false;
         }
         // Batch projections can be in different orders across images.
-        String name = reference.getName();
-        List<Field> fields = image.getRows().get(0).getFields();
+        String name = field.getName();
+        List<Field> fields = after.getRows().get(0).getFields();
+        int afterIndex = index;
         if (index >= fields.size() || !name.equals(fields.get(index).getName())) {
-            index = 0;
-            while (index < fields.size() && !name.equals(fields.get(index).getName())) {
-                index++;
+            afterIndex = 0;
+            while (afterIndex < fields.size()
+                    && !name.equals(fields.get(afterIndex).getName())) {
+                afterIndex++;
             }
-            if (index == fields.size()) {
+            if (afterIndex == fields.size()) {
                 return false;
             }
         }
+        return hasOnlyLiteralValues(before, field, index)
+                && hasOnlyLiteralValues(after, field, afterIndex)
+                && !isLiteralAfterPhysicalColumn(field, fields.get(afterIndex));
+    }
+
+    // Some legacy batches selected `1E3` before the update but 1E3 afterwards.
+    // Connector/J returns a Double for the exponent and a Long for a small integer
+    // literal. Require a distinct, column-compatible before value. In particular,
+    // a DOUBLE 1000 in both images is indistinguishable from two literal projections.
+    private static boolean isLiteralAfterPhysicalColumn(Field before, Field after) {
+        Object value = before.getValue();
+        Object expression = after.getValue();
+        if (before.getType() != after.getType()
+                || before.getKeyType() != after.getKeyType()
+                || expression == null
+                || value.getClass() == expression.getClass()) {
+            return false;
+        }
+        String name = before.getName();
+        boolean exponent = name.indexOf('e') >= 0 || name.indexOf('E') >= 0;
+        Class<?> literalType = exponent ? Double.class : Long.class;
+        if (expression.getClass() != literalType) {
+            return false;
+        }
+        switch (before.getType()) {
+            case Types.TINYINT:
+            case Types.SMALLINT:
+                return value instanceof Integer;
+            case Types.INTEGER:
+                return value instanceof Integer || value instanceof Long;
+            case Types.BIGINT:
+                return value instanceof Long || value instanceof BigInteger;
+            case Types.REAL:
+            case Types.FLOAT:
+                return value instanceof Float;
+            case Types.DOUBLE:
+                return value instanceof Double;
+            case Types.DECIMAL:
+            case Types.NUMERIC:
+                return value instanceof BigDecimal;
+            default:
+                return false;
+        }
+    }
+
+    private static boolean hasOnlyLiteralValues(TableRecords image, Field reference, int index) {
         Object expected = reference.getValue();
         for (Row row : image.getRows()) {
             Object value = row.getFields().get(index).getValue();
             if (!expected.equals(value)) {
-                if (!isNumericLiteral(name, value)) {
+                if (!isNumericLiteral(reference.getName(), value)) {
                     return false;
                 }
                 expected = value;
