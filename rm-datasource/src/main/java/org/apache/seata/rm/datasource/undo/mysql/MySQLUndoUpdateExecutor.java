@@ -32,6 +32,7 @@ import org.apache.seata.sqlparser.util.ColumnUtils;
 import org.apache.seata.sqlparser.util.JdbcConstants;
 
 import java.sql.SQLException;
+import java.util.Collections;
 import java.util.List;
 import java.util.stream.Collectors;
 
@@ -66,13 +67,16 @@ public class MySQLUndoUpdateExecutor extends AbstractUndoExecutor {
             return;
         }
         List<Field> fields = image.getRows().get(0).getFields();
+        List<Field> pairedFields = null;
         for (int i = 0; i < fields.size(); i++) {
             String name = fields.get(i).getName();
             if (!name.startsWith("`")) {
                 continue;
             }
-            String paired = pairedColumnName(afterImage, fields, i);
-            if (paired == null) {
+            if (pairedFields == null) {
+                pairedFields = matchingAfterFields(afterImage, fields);
+            }
+            if (pairedFields.isEmpty() || name.equals(pairedFields.get(i).getName())) {
                 // Even a fully quoted projection can consist of literal JDBC names.
                 // Never strip backticks just because the unquoted names exist after a schema change.
                 if (!meta.getAllColumns().containsKey(name)) {
@@ -81,6 +85,7 @@ public class MySQLUndoUpdateExecutor extends AbstractUndoExecutor {
                 }
                 continue;
             }
+            String paired = pairedFields.get(i).getName();
             ColumnMeta column = meta.getColumnMeta(paired);
             if (column == null) {
                 throw new SQLException("Missing MySQL UPDATE undo column " + paired + " in " + image.getTableName());
@@ -94,25 +99,31 @@ public class MySQLUndoUpdateExecutor extends AbstractUndoExecutor {
         }
     }
 
-    // Only a matching physical name at the same projection position disambiguates
-    // a quoted before field from a JDBC name containing literal backticks.
-    private static String pairedColumnName(TableRecords afterImage, List<Field> before, int index) {
+    // Legacy batch UPDATEs can reorder columns between images. A literal `a` can
+    // then line up with a different column a of the same type. Check the entire
+    // projection before interpreting any before-image name as SQL quoting.
+    private static List<Field> matchingAfterFields(TableRecords afterImage, List<Field> before) {
         if (afterImage == null || CollectionUtils.isEmpty(afterImage.getRows())) {
-            return null;
+            return Collections.emptyList();
         }
         List<Field> after = afterImage.getRows().get(0).getFields();
         if (after.size() != before.size()) {
-            return null;
+            return Collections.emptyList();
         }
-        Field field = after.get(index);
-        Field original = before.get(index);
-        if (original.getKeyType() != field.getKeyType() || original.getType() != field.getType()) {
-            return null;
+        for (int i = 0; i < before.size(); i++) {
+            Field original = before.get(i);
+            Field field = after.get(i);
+            if (original.getKeyType() != field.getKeyType() || original.getType() != field.getType()) {
+                return Collections.emptyList();
+            }
+            String name = original.getName();
+            String physical = field.getName();
+            if (!name.equals(physical)
+                    && !name.equals(ColumnUtils.escapePhysicalColumnName(physical, JdbcConstants.MYSQL))) {
+                return Collections.emptyList();
+            }
         }
-        String physical = field.getName();
-        return original.getName().equals(ColumnUtils.escapePhysicalColumnName(physical, JdbcConstants.MYSQL))
-                ? physical
-                : null;
+        return after;
     }
 
     /**

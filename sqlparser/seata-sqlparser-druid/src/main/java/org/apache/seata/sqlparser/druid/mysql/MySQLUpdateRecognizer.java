@@ -57,6 +57,7 @@ public class MySQLUpdateRecognizer extends BaseMySQLRecognizer implements SQLUpd
 
     private List<String> imageColumnNames;
     private AnsiTargets ansiTargets;
+    private int statementIndex;
 
     private final Map<String, String> tableName2AliasMap = new HashMap<>(4);
 
@@ -167,10 +168,7 @@ public class MySQLUpdateRecognizer extends BaseMySQLRecognizer implements SQLUpd
             if (name.length() >= 2 && name.charAt(0) == '`' && name.charAt(name.length() - 1) == '`') {
                 name = name.substring(1, name.length() - 1).replace("``", "`");
             } else if (name.length() >= 2 && name.charAt(0) == '"' && name.charAt(name.length() - 1) == '"') {
-                if (ansiTargets == null) {
-                    ansiTargets = new AnsiTargets();
-                }
-                ansiTargets.check(getOriginalSQL());
+                quotedIdentifiers();
                 name = name.substring(1, name.length() - 1).replace("\\\"", "\"");
             }
             names.add(name);
@@ -179,67 +177,101 @@ public class MySQLUpdateRecognizer extends BaseMySQLRecognizer implements SQLUpd
         return imageColumnNames;
     }
 
-    /** Share the lazy check. Double quotes in JSON values alone never trigger a second lexer. */
+    /** All recognizers in a batch share the original SQL. Scan it at most once. */
     public static void prepareBatchIdentifiers(String sql, List<SQLRecognizer> recognizers) {
-        if (sql.indexOf('"') < 0) {
-            return;
-        }
         AnsiTargets targets = new AnsiTargets();
-        for (SQLRecognizer recognizer : recognizers) {
+        targets.checked = sql.indexOf('"') < 0;
+        for (int i = 0; i < recognizers.size(); i++) {
+            SQLRecognizer recognizer = recognizers.get(i);
             if (recognizer instanceof MySQLUpdateRecognizer) {
-                ((MySQLUpdateRecognizer) recognizer).ansiTargets = targets;
+                MySQLUpdateRecognizer update = (MySQLUpdateRecognizer) recognizer;
+                update.ansiTargets = targets;
+                update.statementIndex = i;
             }
         }
     }
 
+    private AnsiTargets quotedIdentifiers() {
+        if (ansiTargets == null) {
+            ansiTargets = new AnsiTargets();
+        }
+        ansiTargets.check(getOriginalSQL());
+        return ansiTargets;
+    }
+
+    // Druid renders WHERE "id" = ? as WHERE 'id' = ?. Keep the visitor for validation
+    // and parameter collection, but let MySQL interpret the original quotes in its session mode.
+    private String preserveConditionQuotes(String rendered, Token clause) {
+        if (!(ast.getTableSource() instanceof SQLExprTableSource)
+                || (rendered.indexOf('\'') < 0 && rendered.indexOf('"') < 0)
+                || (ansiTargets == null && getOriginalSQL().indexOf('"') < 0)) {
+            return rendered;
+        }
+        AnsiTargets identifiers = quotedIdentifiers();
+        Map<Integer, String> conditions = clause == Token.WHERE ? identifiers.where : identifiers.orderBy;
+        return conditions.getOrDefault(statementIndex, rendered);
+    }
+
     private static final class AnsiTargets {
         private boolean checked;
+        private final Map<Integer, String> where = new HashMap<>();
+        private final Map<Integer, String> orderBy = new HashMap<>();
 
         void check(String sql) {
             if (!checked) {
-                int slash = sql.indexOf('\\');
-                if (slash >= 0) {
-                    checkTargets(sql, slash);
-                }
+                checkTargets(sql, sql.indexOf('\\'));
                 checked = true;
             }
         }
 
         // Druid normalizes escapes, so two different tokens can have the same stringVal().
         // Only the last identifier on the left of a top-level SET assignment is a target.
-        private static void checkTargets(String sql, int slash) {
+        private void checkTargets(String sql, int slash) {
             MySqlLexer lexer = new MySqlLexer(sql, false, false);
             int depth = 0;
-            boolean inSet = false;
             boolean target = false;
             Token previous = null;
-            while (slash >= 0) {
+            int statement = -1;
+            int start = 0;
+            int end = 0;
+            boolean quoted = false;
+            Token clause = null;
+            while (true) {
                 lexer.nextToken();
                 Token token = lexer.token();
-                if (token == Token.EOF || token == Token.ERROR) {
+                if (token == Token.ERROR) {
                     throw new NotSupportYetException("Cannot resolve quoted UPDATE columns");
+                }
+                // A keyword after a qualifier is a column name, e.g. s.order.
+                if (token == Token.EOF || (depth == 0 && previous != Token.DOT && startsClause(token))) {
+                    // Exclude trailing line comments so they cannot swallow OR or FOR UPDATE.
+                    if (quoted) {
+                        Map<Integer, String> conditions = clause == Token.WHERE ? where : orderBy;
+                        conditions.put(statement, sql.substring(start, end).trim());
+                    }
+                    if (token == Token.EOF) {
+                        return;
+                    }
+                    clause = token;
+                    start = token == Token.ORDER ? lexer.pos() - "ORDER".length() : lexer.pos();
+                    quoted = false;
+                    target = token == Token.SET;
+                    if (target) {
+                        statement++;
+                    }
+                } else if (token == Token.LITERAL_ALIAS && (clause == Token.WHERE || clause == Token.ORDER)) {
+                    quoted = true;
                 }
                 if (token == Token.LPAREN) {
                     depth++;
                 } else if (token == Token.RPAREN) {
                     depth--;
                 } else if (depth == 0) {
-                    // MySQL permits a keyword as a column name after a qualifier.
-                    if (previous != Token.DOT && token == Token.SET) {
-                        inSet = true;
-                        target = true;
-                    } else if (previous != Token.DOT
-                            && (token == Token.WHERE
-                                    || token == Token.ORDER
-                                    || token == Token.LIMIT
-                                    || token == Token.SEMI)) {
-                        inSet = false;
-                        target = false;
-                    } else if (token == Token.COMMA) {
-                        target = inSet;
+                    if (token == Token.COMMA) {
+                        target = clause == Token.SET;
                     } else if (token == Token.EQ || token == Token.COLONEQ) {
                         target = false;
-                    } else if (target && token == Token.LITERAL_ALIAS && slash < lexer.pos()) {
+                    } else if (target && token == Token.LITERAL_ALIAS && slash >= 0 && slash < lexer.pos()) {
                         do {
                             lexer.nextToken();
                         } while (lexer.token() == Token.LINE_COMMENT
@@ -250,13 +282,22 @@ public class MySQLUpdateRecognizer extends BaseMySQLRecognizer implements SQLUpd
                         }
                     }
                 }
-                if (slash < lexer.pos()) {
+                if (slash >= 0 && slash < lexer.pos()) {
                     slash = sql.indexOf('\\', lexer.pos());
                 }
                 if (token != Token.LINE_COMMENT && token != Token.MULTI_LINE_COMMENT && token != Token.HINT) {
                     previous = lexer.token();
+                    end = lexer.pos();
                 }
             }
+        }
+
+        private static boolean startsClause(Token token) {
+            return token == Token.SET
+                    || token == Token.WHERE
+                    || token == Token.ORDER
+                    || token == Token.LIMIT
+                    || token == Token.SEMI;
         }
     }
 
@@ -264,13 +305,14 @@ public class MySQLUpdateRecognizer extends BaseMySQLRecognizer implements SQLUpd
     public String getWhereCondition(
             final ParametersHolder parametersHolder, final ArrayList<List<Object>> paramAppenderList) {
         SQLExpr where = ast.getWhere();
-        return super.getWhereCondition(where, parametersHolder, paramAppenderList);
+        return preserveConditionQuotes(
+                super.getWhereCondition(where, parametersHolder, paramAppenderList), Token.WHERE);
     }
 
     @Override
     public String getWhereCondition() {
         SQLExpr where = ast.getWhere();
-        return super.getWhereCondition(where);
+        return preserveConditionQuotes(super.getWhereCondition(where), Token.WHERE);
     }
 
     @Override
@@ -322,13 +364,14 @@ public class MySQLUpdateRecognizer extends BaseMySQLRecognizer implements SQLUpd
     @Override
     public String getOrderByCondition() {
         SQLOrderBy sqlOrderBy = ast.getOrderBy();
-        return super.getOrderByCondition(sqlOrderBy);
+        return preserveConditionQuotes(super.getOrderByCondition(sqlOrderBy), Token.ORDER);
     }
 
     @Override
     public String getOrderByCondition(ParametersHolder parametersHolder, ArrayList<List<Object>> paramAppenderList) {
         SQLOrderBy sqlOrderBy = ast.getOrderBy();
-        return super.getOrderByCondition(sqlOrderBy, parametersHolder, paramAppenderList);
+        return preserveConditionQuotes(
+                super.getOrderByCondition(sqlOrderBy, parametersHolder, paramAppenderList), Token.ORDER);
     }
 
     @Override

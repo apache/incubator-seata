@@ -278,6 +278,56 @@ class MySQLQualifiedIdentifierRollbackTest {
         }
     }
 
+    @ParameterizedTest
+    @CsvSource({"'id, \"`PRICE`\", price', 42", "'price, \"`PRICE`\", id', 43"})
+    void legacyBatchMustNotPairDifferentPhysicalColumnsAtTheSamePosition(String beforeColumns, int value)
+            throws Exception {
+        try (Connection raw = DriverManager.getConnection("jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL");
+                Statement sql = raw.createStatement()) {
+            sql.execute("CREATE SCHEMA shop");
+            sql.execute("CREATE TABLE shop.sku (id INT PRIMARY KEY, price INT, \"`PRICE`\" INT)");
+            sql.executeUpdate("INSERT INTO shop.sku VALUES (1, 10, 42), (2, 20, 84)");
+            TableMeta meta = metadata("id", "`price`");
+            SQLUndoLog log = new SQLUndoLog();
+            log.setSqlType(SQLType.UPDATE);
+            log.setTableName("shop.sku");
+            // 2.6 and 2.7 sorted the before projection but built the after projection from a HashSet.
+            try (ResultSet rows = sql.executeQuery("SELECT " + beforeColumns + " FROM shop.sku")) {
+                log.setBeforeImage(TableRecords.buildRecords(meta, rows));
+            }
+            sql.executeUpdate("UPDATE shop.sku SET price = 11, \"`PRICE`\" = " + value + " WHERE id = 1");
+            sql.executeUpdate("UPDATE shop.sku SET price = 21 WHERE id = 2");
+            try (ResultSet rows = sql.executeQuery("SELECT id, price, \"`PRICE`\" FROM shop.sku")) {
+                log.setAfterImage(TableRecords.buildRecords(meta, rows));
+            }
+            UndoLogParser parser = UndoLogParserFactory.getInstance();
+            SQLUndoLog decoded = parser.decode(encode(parser, Collections.singletonList(log)))
+                    .getSqlUndoLogs()
+                    .get(0);
+            decoded.setTableMeta(meta);
+            // H2 1.4 interprets a doubled backtick as a double quote. Translate just this
+            // physical identifier at the JDBC boundary, after Seata has built both queries.
+            Connection jdbc = mock(Connection.class);
+            when(jdbc.prepareStatement(anyString())).thenAnswer(call -> {
+                String statement = call.getArgument(0);
+                return raw.prepareStatement(statement.replace("```PRICE```", "\"`PRICE`\""));
+            });
+            ConnectionProxy proxy = mock(ConnectionProxy.class);
+            when(proxy.getTargetConnection()).thenReturn(jdbc);
+            when(proxy.getDbType()).thenReturn(JdbcConstants.MYSQL);
+            UndoExecutorFactory.getUndoExecutor(JdbcConstants.MYSQL, decoded).executeOn(proxy);
+            try (ResultSet rows = sql.executeQuery("SELECT id, price, \"`PRICE`\" FROM shop.sku ORDER BY id")) {
+                for (int id = 1; id <= 2; id++) {
+                    assertTrue(rows.next());
+                    assertEquals(id, rows.getInt(1));
+                    assertEquals(id * 10, rows.getInt(2));
+                    assertEquals(id * 42, rows.getInt(3));
+                }
+                assertFalse(rows.next());
+            }
+        }
+    }
+
     @Test
     void missingBacktickColumnsMustNotOverwriteMatchingDataInAReplacementTable() throws Exception {
         try (Connection raw = DriverManager.getConnection("jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL");
@@ -343,6 +393,9 @@ class MySQLQualifiedIdentifierRollbackTest {
         "sku.price, dottedPk",
         "sku.price, ansi",
         "sku.price, ansiBatch",
+        "intersect, ansiWhere",
+        "intersect, ansiPrepared",
+        "intersect, ansiMulti",
         "' price', ansiBatch",
         "quantity, dottedPk",
         "quantity, shadowedPk",
@@ -386,7 +439,7 @@ class MySQLQualifiedIdentifierRollbackTest {
             UndoLogParser parser = UndoLogParserFactory.getInstance();
             byte[] bytes = encode(parser, logs);
             raw.commit();
-            assertRows(sql, pk, leaf, 43, "multi".equals(mode) || "quotedUndo".equals(mode) ? 85 : 84);
+            assertRows(sql, pk, leaf, 43, isMultiRow(mode) ? 85 : 84);
 
             SQLUndoLog log = parser.decode(bytes).getSqlUndoLogs().get(0);
             log.setTableMeta(meta);
@@ -450,9 +503,15 @@ class MySQLQualifiedIdentifierRollbackTest {
         }
     }
 
+    private boolean isMultiRow(String mode) {
+        return "multi".equals(mode) || "quotedUndo".equals(mode) || "ansiMulti".equals(mode);
+    }
+
     private void update(ConnectionProxy proxy, String pk, String leaf, String mode) throws Exception {
         String prefix = "UPDATE shop.sku SET `shop`.`sku`.`" + leaf + "` = ";
-        if ("unqualified".equals(mode) || "ansiBatch".equals(mode)) {
+        boolean ansiWhere = "ansiWhere".equals(mode) || "ansiPrepared".equals(mode) || "ansiMulti".equals(mode);
+        String predicate = ansiWhere ? " WHERE \"ID\" = " : " WHERE `" + pk + "` = ";
+        if ("unqualified".equals(mode) || "ansiBatch".equals(mode) || ansiWhere) {
             prefix = "UPDATE shop.sku SET `" + leaf + "` = ";
         } else if ("alias".equals(mode)) {
             prefix = "UPDATE shop.sku s SET s.`" + leaf + "` = ";
@@ -464,22 +523,20 @@ class MySQLQualifiedIdentifierRollbackTest {
         try {
             RootContext.bind(XID);
             RootContext.bindBranchType(BranchType.AT);
-            if ("prepared".equals(mode)) {
-                try (PreparedStatement statement = proxy.prepareStatement(prefix + "? WHERE `" + pk + "` = ?")) {
+            if ("prepared".equals(mode) || "ansiPrepared".equals(mode)) {
+                try (PreparedStatement statement = proxy.prepareStatement(prefix + "?" + predicate + "?")) {
                     statement.setInt(1, 43);
                     statement.setInt(2, 1);
                     statement.executeUpdate();
                 }
             } else {
                 try (Statement statement = proxy.createStatement()) {
-                    String second = "multi".equals(mode) || "quotedUndo".equals(mode)
-                            ? ";" + prefix + "85 WHERE `" + pk + "` = 2"
-                            : "";
+                    String second = isMultiRow(mode) ? ";" + prefix + "85" + predicate + "2" : "";
                     if ("ansiBatch".equals(mode)) {
                         // No matching row. A lost literal leaf would make both images identical.
                         second = ";UPDATE shop.sku SET \"PRICE\" = LENGTH('a\\b') WHERE id = 99";
                     }
-                    statement.executeUpdate(prefix + "43 WHERE `" + pk + "` = 1" + second);
+                    statement.executeUpdate(prefix + "43" + predicate + "1" + second);
                 }
             }
         } finally {
