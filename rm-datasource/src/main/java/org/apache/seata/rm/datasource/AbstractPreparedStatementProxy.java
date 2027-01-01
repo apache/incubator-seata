@@ -235,6 +235,11 @@ public abstract class AbstractPreparedStatementProxy extends StatementProxy<Prep
     }
 
     @Override
+    public void addBatch(String sql) throws SQLException {
+        throw new SQLException("addBatch(String) cannot be called on a PreparedStatement");
+    }
+
+    @Override
     public void addBatch() throws SQLException {
         targetStatement.addBatch();
         parameters.forEach(

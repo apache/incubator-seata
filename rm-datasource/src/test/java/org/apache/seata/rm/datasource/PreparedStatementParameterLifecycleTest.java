@@ -16,6 +16,7 @@
  */
 package org.apache.seata.rm.datasource;
 
+import org.apache.seata.core.context.RootContext;
 import org.junit.jupiter.api.Test;
 
 import java.sql.BatchUpdateException;
@@ -30,6 +31,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class PreparedStatementParameterLifecycleTest {
@@ -109,6 +112,31 @@ class PreparedStatementParameterLifecycleTest {
                 .when(raw)
                 .executeBatch();
         assertArrayEquals(new int[] {1}, proxy.executeBatch());
+    }
+
+    @Test
+    void rejectsStringBatchWithoutChangingQueuedPreparedStatements() throws SQLException {
+        PreparedStatement raw = mock(PreparedStatement.class);
+        PreparedStatementProxy proxy = new PreparedStatementProxy(null, raw, SQL);
+        String invalidSql = "UPDATE accounts SET amount = 99 WHERE id = 3";
+        RootContext.bind("batch-regression");
+        try {
+            assertThrows(SQLException.class, () -> proxy.addBatch(invalidSql));
+            verify(raw, never()).addBatch(invalidSql);
+            assertEquals(SQL, proxy.getTargetSQL());
+        } finally {
+            RootContext.unbind();
+        }
+
+        proxy.setInt(1, 10);
+        proxy.setInt(2, 1);
+        proxy.addBatch();
+        assertThrows(SQLException.class, () -> proxy.addBatch(invalidSql));
+        verify(raw, never()).addBatch(invalidSql);
+        assertEquals(SQL, proxy.getTargetSQL());
+        when(raw.executeBatch()).thenReturn(new int[] {1}, new int[0]);
+        assertArrayEquals(new int[] {1}, proxy.executeBatch());
+        assertArrayEquals(new int[0], proxy.executeBatch());
     }
 
     @Test
