@@ -99,6 +99,7 @@ public abstract class AbstractDMLBaseExecutor<T, S extends Statement> extends Ba
             TableRecords beforeImage = beforeImage();
             T result = statementCallback.execute(statementProxy.getTargetStatement(), args);
             TableRecords afterImage = afterImage(beforeImage);
+            validateAfterImage(result, afterImage);
             prepareUndoLog(beforeImage, afterImage);
             return result;
         } catch (TableMetaException e) {
@@ -110,6 +111,9 @@ public abstract class AbstractDMLBaseExecutor<T, S extends Statement> extends Ba
             throw e;
         }
     }
+
+    /** Validate the captured rows against the JDBC result before recording locks or undo data. */
+    protected void validateAfterImage(T result, TableRecords afterImage) throws SQLException {}
 
     private boolean isMultiPk() {
         if (null != sqlRecognizer) {

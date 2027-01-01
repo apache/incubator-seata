@@ -55,7 +55,11 @@ public abstract class AbstractPreparedStatementProxy extends StatementProxy<Prep
      */
     protected Map<Integer, ArrayList<Object>> parameters;
 
+    // Only explicit setObject conversions need extra metadata. Keep the original parameter values intact.
+    private Map<Integer, Map<Integer, Integer>> targetSqlTypes;
+
     private void initParameterHolder() {
+        this.targetSqlTypes = null;
         this.parameters = new HashMap<>();
     }
 
@@ -106,6 +110,22 @@ public abstract class AbstractPreparedStatementProxy extends StatementProxy<Prep
     protected void setParamByIndex(int index, Object x) {
         CollectionUtils.computeIfAbsent(parameters, index, e -> new ArrayList<>())
                 .add(x);
+    }
+
+    private void setParamByIndex(int index, Object value, int targetSqlType) {
+        if (targetSqlTypes == null) {
+            targetSqlTypes = new HashMap<>();
+        }
+        setParamByIndex(index, value);
+        targetSqlTypes
+                .computeIfAbsent(index, k -> new HashMap<>())
+                .put(parameters.get(index).size() - 1, targetSqlType);
+    }
+
+    /** Return the explicit JDBC type for a one-based parameter and zero-based batch entry, or null. */
+    public Integer getTargetSqlType(int index, int batchIndex) {
+        Map<Integer, Integer> types = targetSqlTypes == null ? null : targetSqlTypes.get(index);
+        return types == null ? null : types.get(batchIndex);
     }
 
     @Override
@@ -219,7 +239,7 @@ public abstract class AbstractPreparedStatementProxy extends StatementProxy<Prep
 
     @Override
     public void setObject(int parameterIndex, Object x, int targetSqlType) throws SQLException {
-        setParamByIndex(parameterIndex, x);
+        setParamByIndex(parameterIndex, x, targetSqlType);
         targetStatement.setObject(parameterIndex, x, targetSqlType);
     }
 
@@ -354,7 +374,7 @@ public abstract class AbstractPreparedStatementProxy extends StatementProxy<Prep
 
     @Override
     public void setObject(int parameterIndex, Object x, int targetSqlType, int scaleOrLength) throws SQLException {
-        setParamByIndex(parameterIndex, x);
+        setParamByIndex(parameterIndex, x, targetSqlType);
         targetStatement.setObject(parameterIndex, x, targetSqlType, scaleOrLength);
     }
 

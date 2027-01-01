@@ -25,6 +25,7 @@ import org.apache.seata.common.util.StringUtils;
 import org.apache.seata.rm.datasource.StatementProxy;
 import org.apache.seata.rm.datasource.exec.BaseInsertExecutor;
 import org.apache.seata.rm.datasource.exec.StatementCallback;
+import org.apache.seata.rm.datasource.sql.struct.TableRecords;
 import org.apache.seata.sqlparser.SQLRecognizer;
 import org.apache.seata.sqlparser.struct.ColumnMeta;
 import org.apache.seata.sqlparser.struct.Defaultable;
@@ -37,6 +38,7 @@ import org.slf4j.LoggerFactory;
 import java.math.BigDecimal;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Types;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -45,6 +47,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BiFunction;
+import java.util.regex.Pattern;
 
 /**
  * The type My sql insert executor.
@@ -54,6 +58,10 @@ import java.util.concurrent.ConcurrentHashMap;
 public class MySQLInsertExecutor extends BaseInsertExecutor implements Defaultable {
 
     protected final Logger logger = LoggerFactory.getLogger(getClass());
+
+    private static final Pattern YEAR_DIGITS = Pattern.compile("[0-9]{1,4}");
+
+    private Map<String, List<Object>> yearInsertKeys;
 
     /**
      * the modify for test
@@ -77,6 +85,94 @@ public class MySQLInsertExecutor extends BaseInsertExecutor implements Defaultab
     public MySQLInsertExecutor(
             StatementProxy statementProxy, StatementCallback statementCallback, SQLRecognizer sqlRecognizer) {
         super(statementProxy, statementCallback, sqlRecognizer);
+    }
+
+    @Override
+    public TableRecords beforeImage() throws SQLException {
+        Map<String, BiFunction<Object, Integer, Object>> converters = null;
+        for (ColumnMeta key : getTableMeta().getPrimaryKeyMap().values()) {
+            if ("YEAR".equalsIgnoreCase(key.getDataTypeName())) {
+                if (converters == null) {
+                    converters = new HashMap<>();
+                }
+                converters.put(key.getColumnName(), MySQLInsertExecutor::normalizeYear);
+            }
+        }
+        // Validate YEAR inputs before writing. Generated keys are filled in after the INSERT.
+        if (converters != null) {
+            yearInsertKeys = parsePkValuesFromStatement(converters);
+            if (!yearInsertKeys.keySet().containsAll(converters.keySet())) {
+                throw new NotSupportYetException("An explicit value is required for a YEAR primary key");
+            }
+        }
+        return super.beforeImage();
+    }
+
+    static int normalizeYear(Object value, Integer targetSqlType) {
+        // setObject("0", INTEGER) and setString("0") have different storage semantics.
+        boolean text = value instanceof String;
+        if (targetSqlType != null) {
+            switch (targetSqlType) {
+                case Types.SMALLINT:
+                case Types.INTEGER:
+                case Types.BIGINT:
+                case Types.NUMERIC:
+                case Types.DECIMAL:
+                    text = false;
+                    break;
+                case Types.CHAR:
+                case Types.VARCHAR:
+                case Types.LONGVARCHAR:
+                    if (!text) {
+                        throw new NotSupportYetException("Ambiguous conversion to a text YEAR primary key");
+                    }
+                    break;
+                default:
+                    throw new NotSupportYetException("Unsupported JDBC type for a YEAR primary key: " + targetSqlType);
+            }
+        }
+        String digits = String.valueOf(value);
+        if ((value instanceof String || value instanceof Number)
+                && YEAR_DIGITS.matcher(digits).matches()) {
+            int year = Integer.parseInt(digits);
+            // MySQL stores numeric 0 and '0000' as 0000, but '0' and '00' as 2000.
+            if (year == 0) {
+                return text && digits.length() != 4 ? 2000 : 0;
+            }
+            // MySQL expands the two-digit ranges 01..69 and 70..99 into different centuries.
+            if (year <= 99) {
+                return year < 70 ? 2000 + year : 1900 + year;
+            }
+            if (year >= 1901 && year <= 2155) {
+                return year;
+            }
+        }
+        throw new NotSupportYetException("Cannot determine the stored YEAR primary key");
+    }
+
+    @Override
+    protected void validateAfterImage(Object result, TableRecords afterImage) throws SQLException {
+        if (yearInsertKeys == null) {
+            return;
+        }
+        // A row already present before INSERT IGNORE must never become an undo target.
+        long inserted;
+        if (result instanceof int[]) {
+            inserted = 0;
+            for (int count : (int[]) result) {
+                if (count < 0) {
+                    throw new SQLException("Unknown INSERT count for a YEAR primary key");
+                }
+                inserted += count;
+            }
+        } else {
+            inserted = result instanceof Integer ? (Integer) result : statementProxy.getUpdateCount();
+        }
+        for (List<Object> values : yearInsertKeys.values()) {
+            if (values.size() != inserted || afterImage.size() != inserted) {
+                throw new SQLException("INSERT count and after-image do not match for a YEAR primary key");
+            }
+        }
     }
 
     @Override
@@ -182,7 +278,7 @@ public class MySQLInsertExecutor extends BaseInsertExecutor implements Defaultab
 
     @Override
     public Map<String, List<Object>> getPkValuesByColumn() throws SQLException {
-        Map<String, List<Object>> pkValuesMap = parsePkValuesFromStatement();
+        Map<String, List<Object>> pkValuesMap = yearInsertKeys == null ? parsePkValuesFromStatement() : yearInsertKeys;
         Set<String> keySet = new HashSet<>(pkValuesMap.keySet());
         // auto increment
         for (String pkKey : keySet) {
