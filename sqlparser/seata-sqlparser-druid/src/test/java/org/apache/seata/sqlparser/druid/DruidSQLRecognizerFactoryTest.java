@@ -261,6 +261,79 @@ public class DruidSQLRecognizerFactoryTest {
     }
 
     @Test
+    public void testInsertThatMayKeepExistingRowNotSupported() {
+        SQLRecognizerFactory recognizerFactory =
+                EnhancedServiceLoader.load(SQLRecognizerFactory.class, SqlParserType.SQL_PARSER_TYPE_DRUID);
+
+        // these may skip the insert and keep an existing row, which a rollback of a plain insert would delete
+        String insertIgnore = "insert ignore into t (id, name) values (?, ?)";
+        for (String dbType : new String[] {
+            JdbcConstants.MYSQL, JdbcConstants.MARIADB, JdbcConstants.POLARDBX, JdbcConstants.OCEANBASE
+        }) {
+            NotSupportYetException e = Assertions.assertThrows(
+                    NotSupportYetException.class, () -> recognizerFactory.create(insertIgnore, dbType), dbType);
+            assertTrue(e.getMessage().contains("INSERT IGNORE or ON CONFLICT"), dbType);
+        }
+
+        String[] onConflictSqls = {
+            "insert into t (id, name) values (?, ?) on conflict (id) do update set name = excluded.name",
+            "insert into t (id, name) values (?, ?) on conflict (id) do nothing",
+            "insert into t (id, name) values (?, ?) on conflict do nothing",
+            "insert into t (id, name) values (?, ?) on conflict on constraint t_pkey do nothing"
+        };
+        for (String sql : onConflictSqls) {
+            NotSupportYetException e = Assertions.assertThrows(
+                    NotSupportYetException.class, () -> recognizerFactory.create(sql, JdbcConstants.POSTGRESQL), sql);
+            assertTrue(e.getMessage().contains("INSERT IGNORE or ON CONFLICT"), sql);
+        }
+
+        // the insert inside a WITH clause is checked too
+        String cteSql = "with x as (insert into t (id, name) values (?, ?) on conflict (id) do update"
+                + " set name = excluded.name returning id) select * from x";
+        Assertions.assertThrows(
+                NotSupportYetException.class, () -> recognizerFactory.create(cteSql, JdbcConstants.POSTGRESQL));
+
+        // a data-modifying WITH clause can sit in front of any DML statement
+        String cteInsert = "insert into t2 (id, name) values (1, 'x')";
+        String cteUpdate = "update t2 set name = 'x' where id = 1";
+        String cteDelete = "delete from t2 where id = 1";
+        for (String outer : new String[] {cteInsert, cteUpdate, cteDelete}) {
+            String sql = "with x as (insert into t (id, name) values (?, ?) on conflict (id) do update"
+                    + " set name = excluded.name returning id) " + outer;
+            NotSupportYetException e = Assertions.assertThrows(
+                    NotSupportYetException.class, () -> recognizerFactory.create(sql, JdbcConstants.POSTGRESQL), sql);
+            assertTrue(e.getMessage().contains("INSERT IGNORE or ON CONFLICT"), sql);
+        }
+
+        // OceanBase records ON DUPLICATE KEY UPDATE as a plain insert, so the IGNORE form is rejected there
+        String ignoreOnDup = "insert ignore into t (id, name) values (?, ?) on duplicate key update name = ?";
+        Assertions.assertThrows(
+                NotSupportYetException.class, () -> recognizerFactory.create(ignoreOnDup, JdbcConstants.OCEANBASE));
+
+        // plain inserts and ON DUPLICATE KEY UPDATE are still supported
+        Assertions.assertEquals(
+                SQLType.INSERT,
+                recognizerFactory
+                        .create("insert into t (id, name) values (?, ?)", JdbcConstants.MYSQL)
+                        .get(0)
+                        .getSQLType());
+        Assertions.assertEquals(
+                SQLType.INSERT,
+                recognizerFactory
+                        .create("insert into t (id, name) values (?, ?)", JdbcConstants.POSTGRESQL)
+                        .get(0)
+                        .getSQLType());
+        Assertions.assertEquals(
+                SQLType.INSERT_ON_DUPLICATE_UPDATE,
+                recognizerFactory
+                        .create(
+                                "insert ignore into t (id, name) values (?, ?) on duplicate key update name = ?",
+                                JdbcConstants.MYSQL)
+                        .get(0)
+                        .getSQLType());
+    }
+
+    @Test
     void testGetMultiInsertRecognizerDelegation() {
         // 1.sql
         String sql = "INSERT ALL INTO a(id) VALUES(1) INTO a(id) VALUES(2) SELECT 1 FROM dual";
