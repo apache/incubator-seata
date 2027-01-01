@@ -108,7 +108,7 @@ public class MySQLUndoUpdateExecutorTest extends BaseExecutorTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"id, `price`, false", "`id`, price, false", "`id`, `price`, true"})
+    @CsvSource({"id, `price`, false", "`id`, price, false", "`id`, `price`, true", "`id`, `price`, false"})
     public void missingLiteralColumnCannotBeRemappedToItsUnquotedNamesake(
             String keyName, String valueName, boolean duplicate) {
         TableMeta meta = Mockito.spy(new TableMeta());

@@ -278,6 +278,51 @@ class MySQLQualifiedIdentifierRollbackTest {
         }
     }
 
+    @Test
+    void missingBacktickColumnsMustNotOverwriteMatchingDataInAReplacementTable() throws Exception {
+        try (Connection raw = DriverManager.getConnection("jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL");
+                Statement sql = raw.createStatement()) {
+            // Double quotes delimit the H2 identifiers. The backticks are part of their JDBC names.
+            sql.execute("CREATE SCHEMA shop");
+            sql.execute("CREATE TABLE shop.sku (\"`ID`\" INT PRIMARY KEY, \"`PRICE`\" INT)");
+            sql.executeUpdate("INSERT INTO shop.sku VALUES (1, 42)");
+            TableMeta original = metadata("`id`", "`price`");
+            original.getAllColumns().remove("PRICE");
+            SQLUndoLog log = new SQLUndoLog();
+            log.setSqlType(SQLType.UPDATE);
+            log.setTableName("shop.sku");
+            try (ResultSet rows = sql.executeQuery("SELECT * FROM shop.sku")) {
+                log.setBeforeImage(TableRecords.buildRecords(original, rows));
+            }
+            sql.executeUpdate("UPDATE shop.sku SET \"`PRICE`\" = 43 WHERE \"`ID`\" = 1");
+            try (ResultSet rows = sql.executeQuery("SELECT * FROM shop.sku")) {
+                log.setAfterImage(TableRecords.buildRecords(original, rows));
+            }
+            UndoLogParser parser = UndoLogParserFactory.getInstance();
+            byte[] bytes = encode(parser, Collections.singletonList(log));
+
+            // Both values match the after image, but neither physical column exists anymore.
+            sql.execute("DROP TABLE shop.sku");
+            sql.execute("CREATE TABLE shop.sku (id INT PRIMARY KEY, price INT)");
+            sql.executeUpdate("INSERT INTO shop.sku VALUES (1, 43)");
+            SQLUndoLog decoded = parser.decode(bytes).getSqlUndoLogs().get(0);
+            decoded.setTableMeta(metadata("id", "price"));
+            assertImage(decoded.getBeforeImage(), "`ID`", "`PRICE`", 42);
+            assertImage(decoded.getAfterImage(), "`ID`", "`PRICE`", 43);
+            ConnectionProxy proxy = mock(ConnectionProxy.class);
+            when(proxy.getTargetConnection()).thenReturn(raw);
+            when(proxy.getDbType()).thenReturn(JdbcConstants.MYSQL);
+            SQLException error = assertThrows(
+                    SQLException.class, () -> UndoExecutorFactory.getUndoExecutor(JdbcConstants.MYSQL, decoded)
+                            .executeOn(proxy));
+            assertTrue(error.getMessage().contains("Ambiguous"));
+            try (ResultSet rows = sql.executeQuery("SELECT price FROM shop.sku WHERE id = 1")) {
+                assertTrue(rows.next());
+                assertEquals(43, rows.getInt(1));
+            }
+        }
+    }
+
     @ParameterizedTest(name = "{0} via {1}")
     @CsvSource({
         "quantity, statement",
@@ -333,15 +378,10 @@ class MySQLQualifiedIdentifierRollbackTest {
             List<SQLUndoLog> logs = proxy.getContext().getUndoItems();
             assertEquals(1, logs.size());
             if ("quotedUndo".equals(mode)) {
-                SQLUndoLog undo = logs.get(0);
-                for (TableRecords image : Arrays.asList(undo.getBeforeImage(), undo.getAfterImage())) {
-                    image.getRows().forEach(row -> row.getFields().forEach(field -> {
-                        if (!"PRICE".equals(field.getName())) {
-                            String physical = ColumnUtils.resolveUndoColumnName(field.getName(), meta);
-                            field.setName("`" + physical.toLowerCase(Locale.ROOT) + "`");
-                        }
-                    }));
-                }
+                // A quoted key in the before image has an unambiguous physical counterpart in the after image.
+                logs.get(0).getBeforeImage().getRows().forEach(row -> row.primaryKeys()
+                        .forEach(key ->
+                                key.setName(ColumnUtils.escapePhysicalColumnName(key.getName(), JdbcConstants.MYSQL))));
             }
             UndoLogParser parser = UndoLogParserFactory.getInstance();
             byte[] bytes = encode(parser, logs);
@@ -350,13 +390,11 @@ class MySQLQualifiedIdentifierRollbackTest {
 
             SQLUndoLog log = parser.decode(bytes).getSqlUndoLogs().get(0);
             log.setTableMeta(meta);
-            if (!"quotedUndo".equals(mode)) {
-                // Inspect the serialized images before the new reader can normalize anything.
-                String beforeLeaf = "sku.price".equals(leaf) || " price".equals(leaf) ? "`" + leaf + "`" : leaf;
-                String beforeKey = "shadowedPk".equals(mode) ? "`sku.price`" : pk;
-                assertImage(log.getBeforeImage(), beforeKey, beforeLeaf, 42);
-                assertImage(log.getAfterImage(), pk, leaf, 43);
-            }
+            // Inspect the serialized images before the new reader can normalize anything.
+            String beforeLeaf = "sku.price".equals(leaf) || " price".equals(leaf) ? "`" + leaf + "`" : leaf;
+            String beforeKey = "shadowedPk".equals(mode) || "quotedUndo".equals(mode) ? "`" + pk + "`" : pk;
+            assertImage(log.getBeforeImage(), beforeKey, beforeLeaf, 42);
+            assertImage(log.getAfterImage(), pk, leaf, 43);
             if ("id".equals(pk) && !"quotedUndo".equals(mode) && !"intersect".equals(leaf)) {
                 assertPrePrProjection(raw, log);
             }
