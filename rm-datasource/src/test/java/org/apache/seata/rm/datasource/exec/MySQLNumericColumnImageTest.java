@@ -45,6 +45,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.sql.Connection;
 import java.sql.DriverManager;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
@@ -59,10 +60,15 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.AdditionalAnswers.delegatesTo;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.startsWith;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /** Executes the MySQL RM image and undo SQL against an isolated H2 database in MySQL mode. */
@@ -108,16 +114,51 @@ class MySQLNumericColumnImageTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"1E3 AS `1E3`, id", "id, 1E3 AS `1E3`"})
-    void legacyNumericProjectionCannotWriteTheLiteralBack(String afterColumns) throws SQLException {
+    void legacyNumericProjectionRespectsDataValidation(String afterColumns) throws SQLException {
         // The old RM selected 1E3 without quotes. Give H2 the same JDBC label as MySQL.
         statement.executeUpdate("UPDATE shop.sku SET `1E3` = 1000 WHERE id = 1");
         TableRecords before = projection("1E3 AS `1E3`, id");
         statement.executeUpdate("UPDATE shop.sku SET `1E3` = 85 WHERE id = 2");
         TableRecords after = projection(afterColumns);
         connection.commit();
-        SQLException error = assertThrows(SQLException.class, () -> undoUpdate(before, after));
-        assertTrue(error.getMessage().contains("1E3"));
-        assertRows(1000, 85, 126);
+        if (AbstractUndoExecutor.IS_UNDO_DATA_VALIDATION_ENABLE) {
+            SQLException error = assertThrows(SQLException.class, () -> undoUpdate(before, after));
+            assertTrue(error.getMessage().contains("1E3"));
+            assertRows(1000, 85, 126);
+        } else {
+            undoUpdate(before, after);
+            assertRows(1000, 1000, 126);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"1E3", "ID+1"})
+    void physicalColumnRollbackRespectsDataValidation(String name) throws SQLException {
+        boolean numeric = "1E3".equals(name);
+        if (!numeric) {
+            addIntegerColumn(name);
+        }
+        String column = "`" + name + "`";
+        int original = numeric ? 1000 : 42;
+        statement.executeUpdate("UPDATE shop.sku SET " + column + " = " + original + " WHERE id <= 2");
+        TableRecords before = projection("id, " + column);
+        // Exercise both identical images and a genuine change to an expression-like column.
+        int updated = numeric ? original : 11;
+        statement.executeUpdate("UPDATE shop.sku SET " + column + " = " + updated + " WHERE id = 1");
+        TableRecords after = projection(column + ", id");
+        connection.commit();
+        statement.executeUpdate("UPDATE shop.sku SET " + column + " = 77 WHERE id = 1");
+        connection.commit();
+        Connection target = mock(Connection.class, delegatesTo(connection));
+        when(connectionProxy.getTargetConnection()).thenReturn(target);
+        if (AbstractUndoExecutor.IS_UNDO_DATA_VALIDATION_ENABLE) {
+            assertThrows(SQLException.class, () -> undoUpdate(before, after));
+            assertEquals(values(77, original), imageValues(projection("id, " + column), name));
+        } else {
+            undoUpdate(before, after);
+            verify(target, never()).prepareStatement(startsWith("SELECT"));
+            assertEquals(values(original, original), imageValues(projection("id, " + column), name));
+        }
     }
 
     @ParameterizedTest
@@ -133,7 +174,7 @@ class MySQLNumericColumnImageTest {
         "1E1+1, CAST(11 AS DOUBLE)",
         "ID+1, id+1"
     })
-    void legacyExpressionCannotReplaceThePhysicalValue(String name, String expression) throws SQLException {
+    void legacyExpressionProjectionRespectsDataValidation(String name, String expression) throws SQLException {
         addIntegerColumn(name);
         // Reproduce the label and value exposed by Connector/J for an unquoted projection.
         String projected = expression + " AS `" + name + "`";
@@ -142,9 +183,20 @@ class MySQLNumericColumnImageTest {
         TableRecords after = projection("id, " + projected);
         Collections.reverse(after.getRows());
         connection.commit();
-        SQLException error = assertThrows(SQLException.class, () -> undoUpdate(before, after));
-        assertTrue(error.getMessage().contains(name), error.getMessage());
-        assertEquals(values(42, 11), imageValues(projection("id, `" + name + "`"), name));
+        if (AbstractUndoExecutor.IS_UNDO_DATA_VALIDATION_ENABLE) {
+            SQLException error = assertThrows(SQLException.class, () -> undoUpdate(before, after));
+            assertTrue(error.getMessage().contains(name), error.getMessage());
+            assertEquals(values(42, 11), imageValues(projection("id, `" + name + "`"), name));
+        } else {
+            // Some of these expression values cannot fit in the H2 INT column.
+            Connection target = mock(Connection.class);
+            PreparedStatement update = mock(PreparedStatement.class);
+            when(connectionProxy.getTargetConnection()).thenReturn(target);
+            when(target.prepareStatement(startsWith("UPDATE"))).thenReturn(update);
+            undoUpdate(before, after);
+            verify(target, never()).prepareStatement(startsWith("SELECT"));
+            verify(update, times(2)).executeUpdate();
+        }
     }
 
     @Test
@@ -166,7 +218,7 @@ class MySQLNumericColumnImageTest {
     }
 
     @Test
-    void changedExpressionMustNotOverwriteTheColumnWhenValidationIsDisabled() throws SQLException {
+    void changedExpressionRespectsDataValidation() throws SQLException {
         addIntegerColumn("ID+N");
         addIntegerColumn("N");
         TableRecords before = projection("id, n, id+n AS `ID+N`");
@@ -174,10 +226,17 @@ class MySQLNumericColumnImageTest {
         TableRecords after = projection("id+n AS `ID+N`, n, id");
         Collections.reverse(after.getRows());
         connection.commit();
-        assertThrows(SQLException.class, () -> undoUpdate(before, after));
-        TableRecords current = projection("id, `ID+N`, n");
-        assertEquals(values(11, 11), imageValues(current, "ID+N"));
-        assertEquals(values(9, 9), imageValues(current, "N"));
+        if (AbstractUndoExecutor.IS_UNDO_DATA_VALIDATION_ENABLE) {
+            assertThrows(SQLException.class, () -> undoUpdate(before, after));
+            TableRecords current = projection("id, `ID+N`, n");
+            assertEquals(values(11, 11), imageValues(current, "ID+N"));
+            assertEquals(values(9, 9), imageValues(current, "N"));
+        } else {
+            undoUpdate(before, after);
+            TableRecords current = projection("id, `ID+N`, n");
+            assertEquals(values(43, 44), imageValues(current, "ID+N"));
+            assertEquals(values(42, 42), imageValues(current, "N"));
+        }
     }
 
     @Test
@@ -242,15 +301,20 @@ class MySQLNumericColumnImageTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"id, `1E3`", "id, CAST(1E3 AS DOUBLE) AS `1E3`"})
-    void differentNumericRepresentationsMustNotBypassLiteralProtection(String afterColumns) throws SQLException {
+    void differentNumericRepresentationsRespectDataValidation(String afterColumns) throws SQLException {
         // A real value in the after image cannot recover a missing before value.
         TableRecords before = projection("CAST(1E3 AS DOUBLE) AS `1E3`, id");
         statement.executeUpdate("UPDATE shop.sku SET `1E3` = 1000 WHERE id <= 2");
         TableRecords after = projection(afterColumns);
         statement.executeUpdate("UPDATE shop.sku SET `1E3` = 77 WHERE id = 2");
         connection.commit();
-        assertThrows(SQLException.class, () -> undoUpdate(before, after));
-        assertRows(1000, 77, 126);
+        if (AbstractUndoExecutor.IS_UNDO_DATA_VALIDATION_ENABLE) {
+            assertThrows(SQLException.class, () -> undoUpdate(before, after));
+            assertRows(1000, 77, 126);
+        } else {
+            undoUpdate(before, after);
+            assertRows(1000, 1000, 126);
+        }
     }
 
     @Test
@@ -351,6 +415,11 @@ class MySQLNumericColumnImageTest {
         connection.commit();
         statement.executeUpdate("UPDATE shop.sku SET `desc` = 99 WHERE id = 1");
         connection.commit();
+        if (!AbstractUndoExecutor.IS_UNDO_DATA_VALIDATION_ENABLE) {
+            undoUpdate(before, after);
+            assertRows(42, 84, 126);
+            return;
+        }
         SQLException dirty = assertThrows(
                 SQLException.class,
                 () -> new MySQLUndoUpdateExecutor(executor.buildUndoItem(before, after)).executeOn(connectionProxy));

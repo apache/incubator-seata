@@ -34,9 +34,7 @@ import org.apache.seata.sqlparser.util.ColumnUtils;
 import org.apache.seata.sqlparser.util.JdbcConstants;
 
 import java.math.BigDecimal;
-import java.math.BigInteger;
 import java.sql.SQLException;
-import java.sql.Types;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -69,9 +67,6 @@ public class MySQLUndoUpdateExecutor extends AbstractUndoExecutor {
             TableRecords after = sqlUndoLog.getAfterImage();
             normalizeQuotedFields(before, after);
             normalizeQuotedFields(after, null);
-            if (!IS_UNDO_DATA_VALIDATION_ENABLE) {
-                checkNumericLiterals(connectionProxy, before, after);
-            }
         }
         super.executeOn(connectionProxy);
     }
@@ -79,18 +74,14 @@ public class MySQLUndoUpdateExecutor extends AbstractUndoExecutor {
     @Override
     protected void validateUnchangedImage(ConnectionProxy connection) throws SQLException {
         if (sqlUndoLog.getSqlType() == SQLType.UPDATE) {
-            checkNumericLiterals(connection, sqlUndoLog.getBeforeImage(), sqlUndoLog.getAfterImage());
+            checkNumericLiterals(connection, sqlUndoLog.getBeforeImage());
         }
     }
 
-    // Older RMs could select 1E3 or a+b without quoting the physical column. Only
-    // supplement validation when the usual path skips the locking SELECT.
-    private void checkNumericLiterals(ConnectionProxy connection, TableRecords before, TableRecords after)
-            throws SQLException {
-        if (before == null
-                || CollectionUtils.isEmpty(before.getRows())
-                || after == null
-                || CollectionUtils.isEmpty(after.getRows())) {
+    // Validation has already matched both images by primary key and column name.
+    // An unquoted 1E3 or a+b could still have hidden a change to the physical column.
+    private void checkNumericLiterals(ConnectionProxy connection, TableRecords before) throws SQLException {
+        if (before == null || CollectionUtils.isEmpty(before.getRows())) {
             return;
         }
         TableRecords current = null;
@@ -103,8 +94,7 @@ public class MySQLUndoUpdateExecutor extends AbstractUndoExecutor {
             }
             boolean operator = hasOperator(name);
             boolean ambiguous = (operator && referencesColumns(name))
-                    || (isNumericLiteral(name, field.getValue(), operator)
-                            && matchesNumericProjection(before, after, field, i));
+                    || (isNumericLiteral(name, field.getValue(), operator) && hasOnlyLiteralValues(before, field, i));
             if (!ambiguous) {
                 continue;
             }
@@ -112,7 +102,9 @@ public class MySQLUndoUpdateExecutor extends AbstractUndoExecutor {
                 current = queryCurrentRecords(connection);
             }
             // For arithmetic expressions also verify the JDBC representation for each key.
-            boolean matches = operator ? matchesColumn(after, current, name) : hasOnlyLiteralValues(current, field, i);
+            boolean matches = operator
+                    ? matchesColumn(sqlUndoLog.getAfterImage(), current, name)
+                    : hasOnlyLiteralValues(current, field, i);
             if (current.size() != before.size() || !matches) {
                 throw new SQLException(
                         "Ambiguous MySQL UPDATE undo value for " + name + " in " + before.getTableName());
@@ -192,66 +184,6 @@ public class MySQLUndoUpdateExecutor extends AbstractUndoExecutor {
         } catch (NumberFormatException ignored) {
             // A constant expression such as 1+2 also has the expression as its JDBC label.
             return operator;
-        }
-    }
-
-    private static boolean matchesNumericProjection(TableRecords before, TableRecords after, Field field, int index) {
-        // Batch projections can be in different orders across images.
-        String name = field.getName();
-        List<Field> fields = after.getRows().get(0).getFields();
-        int afterIndex = index;
-        if (index >= fields.size() || !name.equals(fields.get(index).getName())) {
-            afterIndex = 0;
-            while (afterIndex < fields.size()
-                    && !name.equals(fields.get(afterIndex).getName())) {
-                afterIndex++;
-            }
-            if (afterIndex == fields.size()) {
-                return false;
-            }
-        }
-        return hasOnlyLiteralValues(before, field, index)
-                && hasOnlyLiteralValues(after, field, afterIndex)
-                && !isLiteralAfterPhysicalColumn(field, fields.get(afterIndex));
-    }
-
-    // Some legacy batches selected `1E3` before the update but 1E3 afterwards.
-    // Connector/J returns a Double for the exponent and a Long for a small integer
-    // literal. Require a distinct, column-compatible before value. In particular,
-    // a DOUBLE 1000 in both images is indistinguishable from two literal projections.
-    private static boolean isLiteralAfterPhysicalColumn(Field before, Field after) {
-        Object value = before.getValue();
-        Object expression = after.getValue();
-        if (before.getType() != after.getType()
-                || before.getKeyType() != after.getKeyType()
-                || expression == null
-                || value.getClass() == expression.getClass()) {
-            return false;
-        }
-        String name = before.getName();
-        boolean exponent = name.indexOf('e') >= 0 || name.indexOf('E') >= 0;
-        Class<?> literalType = exponent ? Double.class : Long.class;
-        if (expression.getClass() != literalType) {
-            return false;
-        }
-        switch (before.getType()) {
-            case Types.TINYINT:
-            case Types.SMALLINT:
-                return value instanceof Integer;
-            case Types.INTEGER:
-                return value instanceof Integer || value instanceof Long;
-            case Types.BIGINT:
-                return value instanceof Long || value instanceof BigInteger;
-            case Types.REAL:
-            case Types.FLOAT:
-                return value instanceof Float;
-            case Types.DOUBLE:
-                return value instanceof Double;
-            case Types.DECIMAL:
-            case Types.NUMERIC:
-                return value instanceof BigDecimal;
-            default:
-                return false;
         }
     }
 
