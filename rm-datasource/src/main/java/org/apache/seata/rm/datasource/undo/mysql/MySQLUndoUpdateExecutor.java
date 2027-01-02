@@ -39,6 +39,8 @@ import java.sql.SQLException;
 import java.sql.Types;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.stream.Collectors;
 
 /**
@@ -52,44 +54,43 @@ public class MySQLUndoUpdateExecutor extends AbstractUndoExecutor {
      */
     private static final String UPDATE_SQL_TEMPLATE = "UPDATE %s SET %s WHERE %s ";
 
+    private static final boolean[] OPERATORS = new boolean[128];
+
+    static {
+        for (char operator : "+-*/%&|^~<>=!(".toCharArray()) {
+            OPERATORS[operator] = true;
+        }
+    }
+
     @Override
     public void executeOn(ConnectionProxy connectionProxy) throws SQLException {
         if (sqlUndoLog.getSqlType() == SQLType.UPDATE) {
             TableRecords before = sqlUndoLog.getBeforeImage();
             TableRecords after = sqlUndoLog.getAfterImage();
-            if (hasSpecialColumns(before) || hasSpecialColumns(after)) {
-                normalizeQuotedFields(before, after);
-                normalizeQuotedFields(after, null);
+            normalizeQuotedFields(before, after);
+            normalizeQuotedFields(after, null);
+            if (!IS_UNDO_DATA_VALIDATION_ENABLE) {
                 checkNumericLiterals(connectionProxy, before, after);
             }
         }
         super.executeOn(connectionProxy);
     }
 
-    // Inspect each ordinary projection once. A quoted name may occur in either image.
-    private static boolean hasSpecialColumns(TableRecords image) {
-        if (image == null || CollectionUtils.isEmpty(image.getRows())) {
-            return false;
+    @Override
+    protected void validateUnchangedImage(ConnectionProxy connection) throws SQLException {
+        if (sqlUndoLog.getSqlType() == SQLType.UPDATE) {
+            checkNumericLiterals(connection, sqlUndoLog.getBeforeImage(), sqlUndoLog.getAfterImage());
         }
-        List<Field> fields = image.getRows().get(0).getFields();
-        for (int i = 0; i < fields.size(); i++) {
-            String name = fields.get(i).getName();
-            if (!name.isEmpty()) {
-                char first = name.charAt(0);
-                if (first == '`' || (first >= '0' && first <= '9')) {
-                    return true;
-                }
-            }
-        }
-        return false;
     }
 
-    // Older RMs could select 1E3 rather than `1E3`. Both images then contain 1000
-    // for every row, even if the physical column changed. The original value is lost.
-    // Check only these ambiguous projections, including when dirty detection is off.
+    // Older RMs could select 1E3 or a+b without quoting the physical column. Only
+    // supplement validation when the usual path skips the locking SELECT.
     private void checkNumericLiterals(ConnectionProxy connection, TableRecords before, TableRecords after)
             throws SQLException {
-        if (before == null || CollectionUtils.isEmpty(before.getRows()) || after == null) {
+        if (before == null
+                || CollectionUtils.isEmpty(before.getRows())
+                || after == null
+                || CollectionUtils.isEmpty(after.getRows())) {
             return;
         }
         TableRecords current = null;
@@ -97,46 +98,104 @@ public class MySQLUndoUpdateExecutor extends AbstractUndoExecutor {
         for (int i = 0; i < fields.size(); i++) {
             Field field = fields.get(i);
             String name = field.getName();
-            if (name.isEmpty()
-                    || name.charAt(0) < '0'
-                    || name.charAt(0) > '9'
-                    || field.getKeyType() == KeyType.PRIMARY_KEY
-                    || !isNumericLiteral(name, field.getValue())
-                    || !matchesNumericProjection(before, after, field, i)) {
+            if (name.isEmpty() || field.getKeyType() == KeyType.PRIMARY_KEY) {
+                continue;
+            }
+            boolean operator = hasOperator(name);
+            boolean ambiguous = (operator && referencesColumns(name))
+                    || (isNumericLiteral(name, field.getValue(), operator)
+                            && matchesNumericProjection(before, after, field, i));
+            if (!ambiguous) {
                 continue;
             }
             if (current == null) {
-                // Normal validation already locks and compares changed images. It skips
-                // the query entirely when the two images look identical.
-                if (IS_UNDO_DATA_VALIDATION_ENABLE
-                        && !DataCompareUtils.isRecordsEquals(before, after).getResult()) {
-                    return;
-                }
                 current = queryCurrentRecords(connection);
             }
-            if (current.size() != before.size() || !hasOnlyLiteralValues(current, field, i)) {
+            // For arithmetic expressions also verify the JDBC representation for each key.
+            boolean matches = operator ? matchesColumn(after, current, name) : hasOnlyLiteralValues(current, field, i);
+            if (current.size() != before.size() || !matches) {
                 throw new SQLException(
                         "Ambiguous MySQL UPDATE undo value for " + name + " in " + before.getTableName());
             }
         }
     }
 
-    private static boolean isNumericLiteral(String name, Object value) {
-        if (!(value instanceof Number)) {
+    // An old projection such as a+b or ABS(a) can have a different value for each key.
+    // Never evaluate text from the log as SQL. Compare the quoted column by primary key.
+    private static boolean matchesColumn(TableRecords after, TableRecords current, String name) {
+        List<String> keys = after.getTableMeta().getPrimaryKeyOnlyName();
+        Map<String, Map<String, Field>> expected = DataCompareUtils.rowListToMap(after.getRows(), keys);
+        Map<String, Map<String, Field>> actual = DataCompareUtils.rowListToMap(current.getRows(), keys);
+        if (expected.size() != after.size() || actual.size() != expected.size()) {
+            return false;
+        }
+        String column = name.toUpperCase();
+        for (Map.Entry<String, Map<String, Field>> entry : expected.entrySet()) {
+            Map<String, Field> row = actual.get(entry.getKey());
+            Field recorded = entry.getValue().get(column);
+            if (row == null
+                    || recorded == null
+                    || !DataCompareUtils.isFieldEquals(recorded, row.get(column))
+                            .getResult()) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean hasOperator(String name) {
+        for (int i = 0; i < name.length(); i++) {
+            char c = name.charAt(i);
+            if (c < OPERATORS.length && OPERATORS[c]) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean referencesColumns(String name) {
+        for (int i = 0; i < name.length(); i++) {
+            char c = name.charAt(i);
+            // The exponent in 1e1+1 is part of a constant. In 1e1+a the a is a column.
+            if ((c == 'e' || c == 'E') && i > 0 && Character.isDigit(name.charAt(i - 1))) {
+                continue;
+            }
+            if (c == '_' || c == '$' || Character.isLetter(c) || c > 127) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isExponent(String name) {
+        return name.charAt(0) <= '9' && (name.indexOf('e') >= 0 || name.indexOf('E') >= 0);
+    }
+
+    private static boolean isNumericLiteral(String name, Object value, boolean operator) {
+        if (value instanceof byte[]) {
+            return name.startsWith("0x")
+                    || name.startsWith("0b")
+                    || name.startsWith("X'")
+                    || name.startsWith("x'")
+                    || name.startsWith("B'")
+                    || name.startsWith("b'");
+        }
+        if (!(value instanceof Number) || (!operator && name.charAt(0) > '9')) {
             return false;
         }
         try {
+            // MySQL evaluates exponents as DOUBLE, including underflow and rounding.
+            if (value instanceof Double && isExponent(name)) {
+                return Double.parseDouble(name) == (Double) value;
+            }
             return new BigDecimal(name).compareTo(new BigDecimal(value.toString())) == 0;
         } catch (NumberFormatException ignored) {
-            // A digit-leading identifier such as 1st is not a numeric literal.
-            return false;
+            // A constant expression such as 1+2 also has the expression as its JDBC label.
+            return operator;
         }
     }
 
     private static boolean matchesNumericProjection(TableRecords before, TableRecords after, Field field, int index) {
-        if (CollectionUtils.isEmpty(after.getRows())) {
-            return false;
-        }
         // Batch projections can be in different orders across images.
         String name = field.getName();
         List<Field> fields = after.getRows().get(0).getFields();
@@ -200,8 +259,11 @@ public class MySQLUndoUpdateExecutor extends AbstractUndoExecutor {
         Object expected = reference.getValue();
         for (Row row : image.getRows()) {
             Object value = row.getFields().get(index).getValue();
-            if (!expected.equals(value)) {
-                if (!isNumericLiteral(reference.getName(), value)) {
+            if (!Objects.deepEquals(expected, value)) {
+                // Compare to the actual logged value, not the possibly rounded column name.
+                if (!(expected instanceof Number)
+                        || !(value instanceof Number)
+                        || new BigDecimal(expected.toString()).compareTo(new BigDecimal(value.toString())) != 0) {
                     return false;
                 }
                 expected = value;

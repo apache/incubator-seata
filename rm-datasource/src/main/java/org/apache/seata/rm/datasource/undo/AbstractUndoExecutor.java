@@ -242,6 +242,7 @@ public abstract class AbstractUndoExecutor {
         // No need undo if the before data snapshot is equivalent to the after data snapshot.
         Result<Boolean> beforeEqualsAfterResult = DataCompareUtils.isRecordsEquals(beforeRecords, afterRecords);
         if (beforeEqualsAfterResult.getResult()) {
+            validateUnchangedImage(conn);
             if (LOGGER.isInfoEnabled()) {
                 LOGGER.info("Stop rollback because there is no data change "
                         + "between the before data snapshot and the after data snapshot.");
@@ -283,6 +284,9 @@ public abstract class AbstractUndoExecutor {
         }
         return true;
     }
+
+    /** Allow a dialect to check ambiguous legacy images before skipping the current-row query. */
+    protected void validateUnchangedImage(ConnectionProxy conn) throws SQLException {}
 
     /**
      * Query current records.

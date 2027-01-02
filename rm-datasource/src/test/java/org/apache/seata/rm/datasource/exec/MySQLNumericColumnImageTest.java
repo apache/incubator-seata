@@ -40,6 +40,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.sql.Connection;
@@ -117,6 +118,102 @@ class MySQLNumericColumnImageTest {
         SQLException error = assertThrows(SQLException.class, () -> undoUpdate(before, after));
         assertTrue(error.getMessage().contains("1E3"));
         assertRows(1000, 85, 126);
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "1E-325, CAST(0 AS DOUBLE)",
+        "9007199254740993E0, CAST(9007199254740992 AS DOUBLE)",
+        "0x12, X'12'",
+        "0b101, X'05'",
+        "-1, -1",
+        ".1, 0.1",
+        "1+2, 1+2",
+        "~1, 18446744073709551614",
+        "1E1+1, CAST(11 AS DOUBLE)",
+        "ID+1, id+1"
+    })
+    void legacyExpressionCannotReplaceThePhysicalValue(String name, String expression) throws SQLException {
+        addIntegerColumn(name);
+        // Reproduce the label and value exposed by Connector/J for an unquoted projection.
+        String projected = expression + " AS `" + name + "`";
+        TableRecords before = projection(projected + ", id");
+        statement.executeUpdate("UPDATE shop.sku SET `" + name + "` = 11 WHERE id = 2");
+        TableRecords after = projection("id, " + projected);
+        Collections.reverse(after.getRows());
+        connection.commit();
+        SQLException error = assertThrows(SQLException.class, () -> undoUpdate(before, after));
+        assertTrue(error.getMessage().contains(name), error.getMessage());
+        assertEquals(values(42, 11), imageValues(projection("id, `" + name + "`"), name));
+    }
+
+    @Test
+    void batchWithPhysicalValuesAndAnArithmeticAfterImage() throws SQLException {
+        addIntegerColumn("1E1+1");
+        statement.executeUpdate("UPDATE shop.sku SET `1E1+1` = 99 WHERE id = 2");
+        TableRecords before = projection("`1E1+1`, id");
+        statement.executeUpdate("UPDATE shop.sku SET `1E1+1` = 11 WHERE id = 1");
+        statement.executeUpdate("UPDATE shop.sku SET `1E1+1` = 12 WHERE id = 2");
+        TableRecords after = projection("id, CAST(11 AS DOUBLE) AS `1E1+1`");
+        connection.commit();
+        if (AbstractUndoExecutor.IS_UNDO_DATA_VALIDATION_ENABLE) {
+            assertThrows(SQLException.class, () -> undoUpdate(before, after));
+            assertEquals(values(11, 12), imageValues(projection("id, `1E1+1`"), "1E1+1"));
+        } else {
+            undoUpdate(before, after);
+            assertEquals(values(42, 99), imageValues(projection("id, `1E1+1`"), "1E1+1"));
+        }
+    }
+
+    @Test
+    void changedExpressionMustNotOverwriteTheColumnWhenValidationIsDisabled() throws SQLException {
+        addIntegerColumn("ID+N");
+        addIntegerColumn("N");
+        TableRecords before = projection("id, n, id+n AS `ID+N`");
+        statement.executeUpdate("UPDATE shop.sku SET n = 9, `ID+N` = 11 WHERE id <= 2");
+        TableRecords after = projection("id+n AS `ID+N`, n, id");
+        Collections.reverse(after.getRows());
+        connection.commit();
+        assertThrows(SQLException.class, () -> undoUpdate(before, after));
+        TableRecords current = projection("id, `ID+N`, n");
+        assertEquals(values(11, 11), imageValues(current, "ID+N"));
+        assertEquals(values(9, 9), imageValues(current, "N"));
+    }
+
+    @Test
+    void unchangedExpressionLikeColumnUsesThePhysicalValueForEachKey() throws SQLException {
+        addIntegerColumn("ID+1");
+        statement.executeUpdate("UPDATE shop.sku SET `ID+1` = 84 WHERE id = 2");
+        TableRecords before = projection("id, `ID+1`, `desc`");
+        statement.executeUpdate("UPDATE shop.sku SET `desc` = 11 WHERE id = 1");
+        TableRecords after = projection("`ID+1`, `desc`, id");
+        Collections.reverse(after.getRows());
+        connection.commit();
+        undoUpdate(before, after);
+        assertRows(42, 84, 126);
+        assertEquals(values(42, 84), imageValues(projection("id, `ID+1`"), "ID+1"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"1E-325", "9007199254740993E0", "0x12", "0b101", "-1", ".1", "1+2", "ID+1", "1ST"})
+    void physicalExpressionLikeColumnCanBeRestored(String name) throws SQLException {
+        addIntegerColumn(name);
+        String column = "`" + name + "`";
+        TableRecords before = projection(column + ", id");
+        statement.executeUpdate("UPDATE shop.sku SET " + column + " = 11 WHERE id = 2");
+        TableRecords after = projection("id, " + column);
+        Collections.reverse(after.getRows());
+        connection.commit();
+        undoUpdate(before, after);
+        assertEquals(values(42, 42), imageValues(projection("id, " + column), name));
+    }
+
+    private void addIntegerColumn(String name) throws SQLException {
+        statement.execute("ALTER TABLE shop.sku ADD `" + name + "` INT DEFAULT 42");
+        ColumnMeta column = new ColumnMeta();
+        column.setColumnName(name);
+        column.setDataType(Types.INTEGER);
+        tableMeta.getAllColumns().put(name, column);
     }
 
     @ParameterizedTest
