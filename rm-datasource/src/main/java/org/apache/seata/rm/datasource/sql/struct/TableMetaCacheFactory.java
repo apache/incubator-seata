@@ -29,6 +29,7 @@ import org.slf4j.LoggerFactory;
 
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
@@ -186,7 +187,7 @@ public class TableMetaCacheFactory {
          * @return true if the exception indicates the data source is closed; false otherwise
          */
         private boolean isDataSourceClosedException(SQLException ex) {
-            String message = ex.getMessage().toLowerCase();
+            String message = ex.getMessage().toLowerCase(Locale.ROOT);
             String sqlState = ex.getSQLState();
             // Most jdbc drivers use '08006' as the datasource close code.
             if ("08006".equals(sqlState)) {

@@ -23,6 +23,7 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -218,7 +219,7 @@ public class ConfigurationCache implements ConfigurationChangeListener {
 
             static {
                 for (ConfigType configType : ConfigType.values()) {
-                    CODE_TO_VALUE.put(configType.code.toUpperCase(), configType);
+                    CODE_TO_VALUE.put(configType.code.toUpperCase(Locale.ROOT), configType);
                 }
             }
 
@@ -233,7 +234,7 @@ public class ConfigurationCache implements ConfigurationChangeListener {
             }
 
             public static ConfigType fromCode(String code) {
-                ConfigType configType = CODE_TO_VALUE.get(code.toUpperCase());
+                ConfigType configType = CODE_TO_VALUE.get(code.toUpperCase(Locale.ROOT));
                 return configType == null ? ConfigType.STRING : configType;
             }
 

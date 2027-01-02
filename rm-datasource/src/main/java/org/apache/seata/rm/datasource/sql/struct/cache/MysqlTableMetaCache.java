@@ -34,6 +34,7 @@ import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.Locale;
 
 /**
  * The type Table meta cache.
@@ -65,7 +66,7 @@ public class MysqlTableMetaCache extends AbstractTableMetaCache {
             if (databaseMetaData.supportsMixedCaseIdentifiers()) {
                 cacheKey.append(defaultTableName);
             } else {
-                cacheKey.append(defaultTableName.toLowerCase());
+                cacheKey.append(defaultTableName.toLowerCase(Locale.ROOT));
             }
         } catch (SQLException e) {
             logger.error(
