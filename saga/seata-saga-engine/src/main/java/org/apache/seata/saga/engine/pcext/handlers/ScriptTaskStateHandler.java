@@ -40,6 +40,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -163,7 +164,7 @@ public class ScriptTaskStateHandler implements StateHandler, InterceptableStateH
     }
 
     static void validateScriptSecurity(String scriptType, String scriptContent) {
-        if (scriptType != null && !ALLOWED_SCRIPT_TYPES.contains(scriptType.toLowerCase())) {
+        if (scriptType != null && !ALLOWED_SCRIPT_TYPES.contains(scriptType.toLowerCase(Locale.ROOT))) {
             throw new EngineExecutionException(
                     "Disallowed script type: " + scriptType, FrameworkErrorCode.ParameterRequired);
         }
