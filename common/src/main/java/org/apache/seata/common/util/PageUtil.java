@@ -17,11 +17,14 @@
 package org.apache.seata.common.util;
 
 import org.apache.seata.common.exception.NotSupportYetException;
+import org.apache.seata.common.loader.EnhancedServiceLoader;
+import org.apache.seata.common.loader.EnhancedServiceNotFoundException;
 
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.util.Date;
 import java.util.List;
+import java.util.Optional;
 
 /**
  * db page util
@@ -82,6 +85,27 @@ public class PageUtil {
             "select * from (select temp.*, ROW_NUMBER() OVER(ORDER BY gmt_create desc) AS rowId from ("
                     + SOURCE_SQL_PLACE_HOLD + ") temp ) t where t.rowId between " + START_PLACE_HOLD + " and "
                     + END_PLACE_HOLD;
+
+    private static Optional<PageSqlDialect> findDialect(String dbType) {
+        if (dbType.isEmpty()) {
+            return Optional.empty();
+        }
+        try {
+            return Optional.of(EnhancedServiceLoader.load(PageSqlDialect.class, dbType));
+        } catch (EnhancedServiceNotFoundException e) {
+            // Missing providers have no cause. Preserve failures loading a registered dialect.
+            if (e.getCause() != null) {
+                throw e;
+            }
+            return Optional.empty();
+        }
+    }
+
+    // Both console queries replace the first lowercase "and" with "where".
+    private static String timeCondition(String predicate) {
+        return " and " + predicate.trim() + " ";
+    }
+
     /**
      * check page parm
      *
@@ -130,7 +154,9 @@ public class PageUtil {
                         .replace(START_PLACE_HOLD, String.valueOf(pageSize * (pageNum - 1) + 1))
                         .replace(END_PLACE_HOLD, String.valueOf(pageSize * pageNum));
             default:
-                throw new NotSupportYetException("PageUtil not support this dbType:" + dbType);
+                return findDialect(dbType)
+                        .orElseThrow(() -> new NotSupportYetException("PageUtil not support this dbType:" + dbType))
+                        .pageSql(sourceSql, pageNum, pageSize);
         }
     }
 
@@ -161,7 +187,9 @@ public class PageUtil {
                 }
                 return sourceSql.replaceAll("(?i)(?<=select)(.*)(?=from)", " count(1) ");
             default:
-                throw new NotSupportYetException("PageUtil not support this dbType:" + dbType);
+                return findDialect(dbType)
+                        .orElseThrow(() -> new NotSupportYetException("PageUtil not support this dbType:" + dbType))
+                        .countSql(sourceSql);
         }
     }
 
@@ -197,7 +225,10 @@ public class PageUtil {
             case "oscar":
                 return " and FLOOR(" + timeColumnName + "/1000) >= ? ";
             default:
-                throw new IllegalArgumentException("The DB type :" + dbType + " is not supported yet");
+                return timeCondition(findDialect(dbType)
+                        .orElseThrow(
+                                () -> new IllegalArgumentException("The DB type :" + dbType + " is not supported yet"))
+                        .getTimeStartPredicate(timeColumnName));
         }
     }
 
@@ -217,7 +248,10 @@ public class PageUtil {
             case "oscar":
                 return " and FLOOR(" + timeColumnName + "/1000) <= ? ";
             default:
-                throw new IllegalArgumentException("The DB type :" + dbType + " is not supported yet");
+                return timeCondition(findDialect(dbType)
+                        .orElseThrow(
+                                () -> new IllegalArgumentException("The DB type :" + dbType + " is not supported yet"))
+                        .getTimeEndPredicate(timeColumnName));
         }
     }
 
@@ -244,7 +278,9 @@ public class PageUtil {
                 return " and " + timeColumnName
                         + " >= TO_TIMESTAMP('1970-01-01 00:00:00', 'YYYY-MM-DD HH24:MI:SS') + NUMTODSINTERVAL(?, 'SECOND') ";
             default:
-                throw new IllegalArgumentException("Unsupported DB type: " + dbType);
+                return timeCondition(findDialect(dbType)
+                        .orElseThrow(() -> new IllegalArgumentException("Unsupported DB type: " + dbType))
+                        .getDateTimeStartPredicate(timeColumnName));
         }
     }
 
@@ -271,7 +307,9 @@ public class PageUtil {
                 return " and " + timeColumnName
                         + " <= TO_TIMESTAMP('1970-01-01 00:00:00', 'YYYY-MM-DD HH24:MI:SS') + NUMTODSINTERVAL(?, 'SECOND') ";
             default:
-                throw new IllegalArgumentException("Unsupported DB type: " + dbType);
+                return timeCondition(findDialect(dbType)
+                        .orElseThrow(() -> new IllegalArgumentException("Unsupported DB type: " + dbType))
+                        .getDateTimeEndPredicate(timeColumnName));
         }
     }
 }
