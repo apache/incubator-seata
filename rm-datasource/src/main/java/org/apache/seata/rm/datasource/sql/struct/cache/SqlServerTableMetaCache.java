@@ -34,6 +34,7 @@ import java.sql.Connection;
 import java.sql.DatabaseMetaData;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.util.Locale;
 
 /**
  * The type SqlServer Table meta cache.
@@ -61,7 +62,7 @@ public class SqlServerTableMetaCache extends AbstractTableMetaCache {
             if (databaseMetaData.supportsMixedCaseIdentifiers()) {
                 cacheKey.append(tableName);
             } else {
-                cacheKey.append(tableName.toUpperCase());
+                cacheKey.append(tableName.toUpperCase(Locale.ROOT));
             }
         } catch (SQLException e) {
             LOGGER.error(

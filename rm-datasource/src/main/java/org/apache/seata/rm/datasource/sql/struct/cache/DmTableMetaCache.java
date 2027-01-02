@@ -29,6 +29,7 @@ import java.sql.DatabaseMetaData;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.LinkedHashSet;
+import java.util.Locale;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -88,11 +89,11 @@ public class DmTableMetaCache extends OracleTableMetaCache {
 
         String schema = schemaTable.length > 1 ? schemaTable[0] : schemaFromConnection;
         if (schema != null) {
-            schema = schema.contains("\"") ? schema.replace("\"", "") : schema.toUpperCase();
+            schema = schema.contains("\"") ? schema.replace("\"", "") : schema.toUpperCase(Locale.ROOT);
         }
 
         tableName = schemaTable.length > 1 ? schemaTable[1] : tableName;
-        tableName = tableName.contains("\"") ? tableName.replace("\"", "") : tableName.toUpperCase();
+        tableName = tableName.contains("\"") ? tableName.replace("\"", "") : tableName.toUpperCase(Locale.ROOT);
 
         return new TableNameMeta(schema, tableName);
     }

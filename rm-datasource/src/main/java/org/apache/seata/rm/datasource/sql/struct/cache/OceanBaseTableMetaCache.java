@@ -30,6 +30,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -47,7 +48,7 @@ public class OceanBaseTableMetaCache extends AbstractTableMetaCache {
         if (tableName.contains("\"")) {
             cacheKey.append(tableName.replace("\"", ""));
         } else {
-            cacheKey.append(tableName.toUpperCase());
+            cacheKey.append(tableName.toUpperCase(Locale.ROOT));
         }
         return cacheKey.toString();
     }
@@ -76,14 +77,14 @@ public class OceanBaseTableMetaCache extends AbstractTableMetaCache {
         if (schemaName.contains("\"")) {
             schemaName = schemaName.replace("\"", "");
         } else {
-            schemaName = schemaName.toUpperCase();
+            schemaName = schemaName.toUpperCase(Locale.ROOT);
         }
 
         if (tableName.contains("\"")) {
             tableName = tableName.replace("\"", "");
 
         } else {
-            tableName = tableName.toUpperCase();
+            tableName = tableName.toUpperCase(Locale.ROOT);
         }
         // Ensure consistent metadata information for the same table with mixed upper and lower case letters.
         tm.setTableName(tableName);
