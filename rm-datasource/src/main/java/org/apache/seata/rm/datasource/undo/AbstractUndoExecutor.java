@@ -31,6 +31,7 @@ import org.apache.seata.rm.datasource.sql.struct.KeyType;
 import org.apache.seata.rm.datasource.sql.struct.Row;
 import org.apache.seata.rm.datasource.sql.struct.TableRecords;
 import org.apache.seata.rm.datasource.util.JdbcUtils;
+import org.apache.seata.sqlparser.SQLType;
 import org.apache.seata.sqlparser.struct.TableMeta;
 import org.apache.seata.sqlparser.util.ColumnUtils;
 import org.slf4j.Logger;
@@ -241,6 +242,7 @@ public abstract class AbstractUndoExecutor {
         // No need undo if the before data snapshot is equivalent to the after data snapshot.
         Result<Boolean> beforeEqualsAfterResult = DataCompareUtils.isRecordsEquals(beforeRecords, afterRecords);
         if (beforeEqualsAfterResult.getResult()) {
+            validateUnchangedImage(conn);
             if (LOGGER.isInfoEnabled()) {
                 LOGGER.info("Stop rollback because there is no data change "
                         + "between the before data snapshot and the after data snapshot.");
@@ -283,6 +285,9 @@ public abstract class AbstractUndoExecutor {
         return true;
     }
 
+    /** Allow a dialect to check ambiguous legacy images before skipping the current-row query. */
+    protected void validateUnchangedImage(ConnectionProxy conn) throws SQLException {}
+
     /**
      * Query current records.
      *
@@ -305,11 +310,20 @@ public abstract class AbstractUndoExecutor {
         // build check sql
         String firstKey = pkRowValues.keySet().stream().findFirst().get();
         int pkRowSize = pkRowValues.get(firstKey).size();
+        String dbType = connectionProxy.getDbType();
+        boolean update = SQLType.UPDATE == sqlUndoLog.getSqlType() && ColumnUtils.isMySQLFamily(dbType);
+        List<String> predicateColumns = update
+                ? pkNameList.stream()
+                        .map(name -> ColumnUtils.escapePhysicalColumnName(name, dbType))
+                        .collect(Collectors.toList())
+                : pkNameList;
         List<SqlGenerateUtils.WhereSql> sqlConditions =
-                SqlGenerateUtils.buildWhereConditionListByPKs(pkNameList, pkRowSize, connectionProxy.getDbType());
+                SqlGenerateUtils.buildWhereConditionListByPKs(predicateColumns, pkRowSize, dbType);
 
         String selectColumns = undoRecords.getRows().get(0).getFields().stream()
-                .map(field -> ColumnUtils.addEscape(field.getName(), connectionProxy.getDbType()))
+                .map(field -> update
+                        ? ColumnUtils.escapeUndoColumnName(field.getName(), dbType, tableMeta)
+                        : ColumnUtils.addEscape(field.getName(), dbType))
                 .collect(Collectors.joining(", "));
 
         TableRecords currentRecords = new TableRecords(tableMeta);
@@ -367,17 +381,27 @@ public abstract class AbstractUndoExecutor {
     }
 
     protected List<Field> getOrderedPkList(TableRecords image, Row row, String dbType) {
-        List<Field> pkFields = new ArrayList<>();
         // To ensure the order of the pk, the order should based on getPrimaryKeyOnlyName.
         List<String> pkColumnNameListByOrder = image.getTableMeta().getPrimaryKeyOnlyName();
-        List<String> pkColumnNameListNoOrder = row.primaryKeys().stream()
-                .map(e -> ColumnUtils.delEscape(e.getName(), dbType))
+        List<Field> primaryKeys = row.primaryKeys();
+        boolean mysql = ColumnUtils.isMySQLFamily(dbType);
+        if (mysql
+                && primaryKeys.size() == 1
+                && pkColumnNameListByOrder.size() == 1
+                && pkColumnNameListByOrder.get(0).equals(primaryKeys.get(0).getName())) {
+            return primaryKeys;
+        }
+        List<Field> pkFields = new ArrayList<>();
+        List<String> pkColumnNameListNoOrder = primaryKeys.stream()
+                .map(Field::getName)
+                .map(name ->
+                        mysql && pkColumnNameListByOrder.contains(name) ? name : ColumnUtils.delEscape(name, dbType))
                 .collect(Collectors.toList());
         pkColumnNameListByOrder.forEach(pkName -> {
             int pkIndex = pkColumnNameListNoOrder.indexOf(pkName);
             if (pkIndex != -1) {
                 // add PK to the last of the list.
-                pkFields.add(row.primaryKeys().get(pkIndex));
+                pkFields.add(primaryKeys.get(pkIndex));
             }
         });
         return pkFields;

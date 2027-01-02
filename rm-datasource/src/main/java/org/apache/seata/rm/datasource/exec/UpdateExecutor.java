@@ -16,12 +16,8 @@
  */
 package org.apache.seata.rm.datasource.exec;
 
-import org.apache.seata.common.DefaultValues;
 import org.apache.seata.common.util.IOUtil;
 import org.apache.seata.common.util.StringUtils;
-import org.apache.seata.config.Configuration;
-import org.apache.seata.config.ConfigurationFactory;
-import org.apache.seata.core.constants.ConfigurationKeys;
 import org.apache.seata.rm.datasource.SqlGenerateUtils;
 import org.apache.seata.rm.datasource.StatementProxy;
 import org.apache.seata.rm.datasource.sql.struct.TableRecords;
@@ -34,6 +30,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.StringJoiner;
 
@@ -44,12 +41,6 @@ import java.util.StringJoiner;
  * @param <S> the type parameter
  */
 public class UpdateExecutor<T, S extends Statement> extends AbstractDMLBaseExecutor<T, S> {
-
-    private static final Configuration CONFIG = ConfigurationFactory.getInstance();
-
-    private static final boolean ONLY_CARE_UPDATE_COLUMNS = CONFIG.getBoolean(
-            ConfigurationKeys.TRANSACTION_UNDO_ONLY_CARE_UPDATE_COLUMNS,
-            DefaultValues.DEFAULT_ONLY_CARE_UPDATE_COLUMNS);
 
     /**
      * Instantiates a new Update executor.
@@ -68,7 +59,7 @@ public class UpdateExecutor<T, S extends Statement> extends AbstractDMLBaseExecu
         ArrayList<List<Object>> paramAppenderList = new ArrayList<>();
         TableMeta tmeta = getTableMeta();
         String selectSQL = buildBeforeImageSQL(tmeta, paramAppenderList);
-        return buildTableRecords(tmeta, selectSQL, paramAppenderList);
+        return updateImage(buildTableRecords(tmeta, selectSQL, paramAppenderList));
     }
 
     protected String buildBeforeImageSQL(TableMeta tableMeta, ArrayList<List<Object>> paramAppenderList) {
@@ -89,8 +80,7 @@ public class UpdateExecutor<T, S extends Statement> extends AbstractDMLBaseExecu
         }
         suffix.append(" FOR UPDATE");
         StringJoiner selectSQLJoin = new StringJoiner(", ", prefix.toString(), suffix.toString());
-        List<String> needUpdateColumns = getNeedColumns(
-                tableMeta.getTableName(), sqlRecognizer.getTableAlias(), recognizer.getUpdateColumnsUnEscape());
+        List<String> needUpdateColumns = getUpdateImageColumns(tableMeta, Collections.singletonList(sqlRecognizer));
         needUpdateColumns.forEach(selectSQLJoin::add);
         return selectSQLJoin.toString();
     }
@@ -108,7 +98,7 @@ public class UpdateExecutor<T, S extends Statement> extends AbstractDMLBaseExecu
             pst = statementProxy.getConnection().prepareStatement(selectSQL);
             SqlGenerateUtils.setParamForPk(beforeImage.pkRows(), getTableMeta().getPrimaryKeyOnlyName(), pst);
             rs = pst.executeQuery();
-            return TableRecords.buildRecords(tmeta, rs);
+            return updateImage(TableRecords.buildRecords(tmeta, rs));
         } finally {
             IOUtil.close(rs, pst);
         }
@@ -116,15 +106,9 @@ public class UpdateExecutor<T, S extends Statement> extends AbstractDMLBaseExecu
 
     private String buildAfterImageSQL(TableMeta tableMeta, TableRecords beforeImage) throws SQLException {
         StringJoiner selectSQLJoiner = new StringJoiner(", ", "SELECT ", " FROM " + getFromTableInSQL() + " WHERE ");
-        SQLUpdateRecognizer recognizer = (SQLUpdateRecognizer) sqlRecognizer;
-        List<String> needUpdateColumns = getNeedColumns(
-                tableMeta.getTableName(), sqlRecognizer.getTableAlias(), recognizer.getUpdateColumnsUnEscape());
+        List<String> needUpdateColumns = getUpdateImageColumns(tableMeta, Collections.singletonList(sqlRecognizer));
         needUpdateColumns.forEach(selectSQLJoiner::add);
         return SqlGenerateUtils.buildSQLByPKs(
-                selectSQLJoiner.toString(),
-                "",
-                tableMeta.getPrimaryKeyOnlyName(),
-                beforeImage.pkRows().size(),
-                getDbType());
+                selectSQLJoiner.toString(), "", getUpdateImagePkColumns(tableMeta), beforeImage.size(), getDbType());
     }
 }

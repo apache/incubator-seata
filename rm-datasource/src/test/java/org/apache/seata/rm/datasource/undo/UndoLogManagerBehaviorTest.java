@@ -24,6 +24,8 @@ import org.apache.seata.core.rpc.processor.Pair;
 import org.apache.seata.rm.datasource.ConnectionProxy;
 import org.apache.seata.rm.datasource.DataSourceProxy;
 import org.apache.seata.rm.datasource.sql.struct.TableMetaCacheFactory;
+import org.apache.seata.rm.datasource.sql.struct.TableRecords;
+import org.apache.seata.sqlparser.SQLType;
 import org.apache.seata.sqlparser.struct.TableMeta;
 import org.apache.seata.sqlparser.struct.TableMetaCache;
 import org.junit.jupiter.api.BeforeEach;
@@ -252,6 +254,38 @@ class UndoLogManagerBehaviorTest {
         verify(statement).close();
         when(statement.executeQuery()).thenThrow(new SQLException("missing table"));
         assertFalse(manager.hasUndoLogTable(connection));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void contextOnlyCertifiesBranchesWithTwoPhysicalImagesPerUpdate(boolean bothPhysical) throws Exception {
+        SQLUndoLog first = new SQLUndoLog();
+        first.setSqlType(SQLType.UPDATE);
+        first.setBeforeImage(new TableRecords());
+        first.setAfterImage(new TableRecords());
+        first.markPhysicalUpdateColumns();
+        SQLUndoLog second = new SQLUndoLog();
+        second.setSqlType(SQLType.UPDATE);
+        second.setBeforeImage(new TableRecords());
+        second.setAfterImage(new TableRecords());
+        second.getBeforeImage().markPhysicalColumns();
+        if (bothPhysical) {
+            second.getAfterImage().markPhysicalColumns();
+        }
+        org.apache.seata.rm.datasource.ConnectionContext context =
+                mock(org.apache.seata.rm.datasource.ConnectionContext.class);
+        when(proxy.getContext()).thenReturn(context);
+        when(proxy.getDbType()).thenReturn("mysql");
+        when(context.hasUndoLog()).thenReturn(true);
+        when(context.getXid()).thenReturn("xid");
+        when(context.getBranchId()).thenReturn(42L);
+        when(context.getUndoItems()).thenReturn(Arrays.asList(first, second));
+        manager.flushUndoLogs(proxy);
+        org.mockito.ArgumentCaptor<String> metadata = org.mockito.ArgumentCaptor.forClass(String.class);
+        verify(manager).insertUndoLogWithNormal(eq("xid"), eq(42L), metadata.capture(), any(), same(connection));
+        assertEquals(
+                bothPhysical ? "1" : null,
+                manager.parseContext(metadata.getValue()).get(UndoLogConstants.MYSQL_PHYSICAL_COLUMNS));
     }
 
     @ParameterizedTest

@@ -16,29 +16,22 @@
  */
 package org.apache.seata.rm.datasource.exec;
 
-import org.apache.seata.common.DefaultValues;
 import org.apache.seata.common.exception.NotSupportYetException;
 import org.apache.seata.common.util.IOUtil;
 import org.apache.seata.common.util.StringUtils;
-import org.apache.seata.config.Configuration;
-import org.apache.seata.config.ConfigurationFactory;
-import org.apache.seata.core.constants.ConfigurationKeys;
 import org.apache.seata.rm.datasource.SqlGenerateUtils;
 import org.apache.seata.rm.datasource.StatementProxy;
 import org.apache.seata.rm.datasource.sql.struct.TableRecords;
 import org.apache.seata.sqlparser.SQLRecognizer;
 import org.apache.seata.sqlparser.SQLUpdateRecognizer;
 import org.apache.seata.sqlparser.struct.TableMeta;
-import org.apache.seata.sqlparser.util.ColumnUtils;
 
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Set;
 import java.util.StringJoiner;
 
 /**
@@ -48,12 +41,6 @@ import java.util.StringJoiner;
  * @param <S> the type parameter
  */
 public class MultiUpdateExecutor<T, S extends Statement> extends AbstractDMLBaseExecutor<T, S> {
-
-    private static final Configuration CONFIG = ConfigurationFactory.getInstance();
-
-    private static final boolean ONLY_CARE_UPDATE_COLUMNS = CONFIG.getBoolean(
-            ConfigurationKeys.TRANSACTION_UNDO_ONLY_CARE_UPDATE_COLUMNS,
-            DefaultValues.DEFAULT_ONLY_CARE_UPDATE_COLUMNS);
 
     /**
      * Instantiates a new Multi update executor.
@@ -78,7 +65,6 @@ public class MultiUpdateExecutor<T, S extends Statement> extends AbstractDMLBase
         final TableMeta tmeta = getTableMeta(sqlRecognizers.get(0).getTableName());
 
         final ArrayList<List<Object>> paramAppenderList = new ArrayList<>();
-        Set<String> updateColumnsSet = new HashSet<>();
         StringBuilder whereCondition = new StringBuilder();
         boolean noWhereCondition = false;
         for (SQLRecognizer recognizer : sqlRecognizers) {
@@ -92,8 +78,6 @@ public class MultiUpdateExecutor<T, S extends Statement> extends AbstractDMLBase
                 throw new NotSupportYetException("Multi update SQL with orderBy condition is not support yet !");
             }
 
-            List<String> updateColumns = sqlUpdateRecognizer.getUpdateColumnsUnEscape();
-            updateColumnsSet.addAll(updateColumns);
             if (noWhereCondition) {
                 continue;
             }
@@ -115,10 +99,9 @@ public class MultiUpdateExecutor<T, S extends Statement> extends AbstractDMLBase
         }
         final StringJoiner selectSQLAppender =
                 new StringJoiner(", ", prefix, buildSuffixSql(whereCondition.toString()));
-        List<String> needColumns =
-                getNeedColumns(tmeta.getTableName(), sqlRecognizer.getTableAlias(), new ArrayList<>(updateColumnsSet));
+        List<String> needColumns = getUpdateImageColumns(tmeta, sqlRecognizers);
         needColumns.forEach(selectSQLAppender::add);
-        return buildTableRecords(tmeta, selectSQLAppender.toString(), paramAppenderList);
+        return updateImage(buildTableRecords(tmeta, selectSQLAppender.toString(), paramAppenderList));
     }
 
     @Override
@@ -138,7 +121,7 @@ public class MultiUpdateExecutor<T, S extends Statement> extends AbstractDMLBase
             pst = statementProxy.getConnection().prepareStatement(selectSQL);
             SqlGenerateUtils.setParamForPk(beforeImage.pkRows(), getTableMeta().getPrimaryKeyOnlyName(), pst);
             rs = pst.executeQuery();
-            return TableRecords.buildRecords(tmeta, rs);
+            return updateImage(TableRecords.buildRecords(tmeta, rs));
         } finally {
             IOUtil.close(rs, pst);
         }
@@ -146,31 +129,13 @@ public class MultiUpdateExecutor<T, S extends Statement> extends AbstractDMLBase
 
     private String buildAfterImageSQL(TableMeta tableMeta, TableRecords beforeImage) throws SQLException {
 
-        Set<String> updateColumnsSet = new HashSet<>();
-        for (SQLRecognizer recognizer : sqlRecognizers) {
-            sqlRecognizer = recognizer;
-            SQLUpdateRecognizer sqlUpdateRecognizer = (SQLUpdateRecognizer) sqlRecognizer;
-            updateColumnsSet.addAll(sqlUpdateRecognizer.getUpdateColumnsUnEscape());
-        }
+        sqlRecognizer = sqlRecognizers.get(sqlRecognizers.size() - 1);
         StringJoiner selectSQLJoiner = new StringJoiner(", ", "SELECT ", " FROM " + getFromTableInSQL() + " WHERE ");
-        if (ONLY_CARE_UPDATE_COLUMNS) {
-            if (!containsPK(new ArrayList<>(updateColumnsSet))) {
-                selectSQLJoiner.add(getColumnNamesInSQL(tableMeta.getEscapePkNameList(getDbType())));
-            }
-            for (String updateCol : updateColumnsSet) {
-                selectSQLJoiner.add(updateCol);
-            }
-        } else {
-            for (String columnName : tableMeta.getAllColumns().keySet()) {
-                selectSQLJoiner.add(ColumnUtils.addEscape(columnName, getDbType()));
-            }
-        }
+        // Use the same escaped projection (including automatic update columns) as the before image.
+        List<String> needColumns = getUpdateImageColumns(tableMeta, sqlRecognizers);
+        needColumns.forEach(selectSQLJoiner::add);
         return SqlGenerateUtils.buildSQLByPKs(
-                selectSQLJoiner.toString(),
-                "",
-                tableMeta.getPrimaryKeyOnlyName(),
-                beforeImage.pkRows().size(),
-                getDbType());
+                selectSQLJoiner.toString(), "", getUpdateImagePkColumns(tableMeta), beforeImage.size(), getDbType());
     }
 
     protected String buildSuffixSql(String whereCondition) {

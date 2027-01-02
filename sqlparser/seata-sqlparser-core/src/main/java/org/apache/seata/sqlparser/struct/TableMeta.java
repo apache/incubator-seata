@@ -30,7 +30,6 @@ import java.util.Map.Entry;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
-import java.util.stream.Collectors;
 
 /**
  * The type Table meta.
@@ -213,10 +212,13 @@ public class TableMeta {
      * @return all the on update columns only name
      */
     public List<String> getOnUpdateColumnsOnlyName() {
-        return allColumns.values().stream()
-                .filter(ColumnMeta::isOnUpdate)
-                .map(ColumnMeta::getColumnName)
-                .collect(Collectors.toList());
+        List<String> names = new ArrayList<>();
+        for (ColumnMeta column : allColumns.values()) {
+            if (column.isOnUpdate()) {
+                names.add(column.getColumnName());
+            }
+        }
+        return names;
     }
 
     /**

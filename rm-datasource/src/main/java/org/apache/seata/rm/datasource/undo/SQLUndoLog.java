@@ -36,6 +36,18 @@ public class SQLUndoLog implements java.io.Serializable {
 
     private TableRecords afterImage;
 
+    public void markPhysicalUpdateColumns() {
+        beforeImage.markPhysicalColumns();
+        afterImage.markPhysicalColumns();
+    }
+
+    public boolean hasPhysicalUpdateColumns() {
+        return beforeImage != null
+                && afterImage != null
+                && beforeImage.hasPhysicalColumns()
+                && afterImage.hasPhysicalColumns();
+    }
+
     /**
      * Sets table meta.
      *

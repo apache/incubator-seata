@@ -17,6 +17,7 @@
 package org.apache.seata.rm.datasource.exec;
 
 import org.apache.seata.common.DefaultValues;
+import org.apache.seata.common.exception.NotSupportYetException;
 import org.apache.seata.common.exception.ShouldNeverHappenException;
 import org.apache.seata.common.util.ArrayUtils;
 import org.apache.seata.common.util.CollectionUtils;
@@ -29,15 +30,21 @@ import org.apache.seata.rm.datasource.ConnectionProxy;
 import org.apache.seata.rm.datasource.SqlGenerateUtils;
 import org.apache.seata.rm.datasource.StatementProxy;
 import org.apache.seata.rm.datasource.sql.struct.Field;
+import org.apache.seata.rm.datasource.sql.struct.KeyType;
+import org.apache.seata.rm.datasource.sql.struct.Row;
 import org.apache.seata.rm.datasource.sql.struct.TableMetaCacheFactory;
 import org.apache.seata.rm.datasource.sql.struct.TableRecords;
 import org.apache.seata.rm.datasource.undo.SQLUndoLog;
+import org.apache.seata.rm.datasource.undo.UndoLogConstants;
+import org.apache.seata.rm.datasource.undo.parser.FastjsonUndoLogParser;
 import org.apache.seata.rm.datasource.util.JdbcUtils;
 import org.apache.seata.sqlparser.ParametersHolder;
 import org.apache.seata.sqlparser.SQLInsertRecognizer;
 import org.apache.seata.sqlparser.SQLRecognizer;
 import org.apache.seata.sqlparser.SQLType;
+import org.apache.seata.sqlparser.SQLUpdateRecognizer;
 import org.apache.seata.sqlparser.WhereRecognizer;
+import org.apache.seata.sqlparser.struct.ColumnMeta;
 import org.apache.seata.sqlparser.struct.TableMeta;
 import org.apache.seata.sqlparser.util.ColumnUtils;
 
@@ -45,7 +52,9 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.sql.Types;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -90,6 +99,8 @@ public abstract class BaseTransactionalExecutor<T, S extends Statement> implemen
     protected List<SQLRecognizer> sqlRecognizers;
 
     private TableMeta tableMeta;
+
+    private boolean physicalUpdateColumns;
 
     /**
      * Instantiates a new Base transactional executor.
@@ -419,9 +430,63 @@ public abstract class BaseTransactionalExecutor<T, S extends Statement> implemen
         if (null != lockKeys) {
             connectionProxy.appendLockKey(lockKeys);
 
+            if (sqlRecognizer.getSQLType() == SQLType.UPDATE
+                    && ColumnUtils.isMySQLFamily(connectionProxy.getDbType())) {
+                prepareMySQLUndoColumns(beforeImage, afterImage);
+            }
             SQLUndoLog sqlUndoLog = buildUndoItem(beforeImage, afterImage);
             connectionProxy.appendUndoLog(sqlUndoLog);
         }
+    }
+
+    // Older RMs render SET (and the validation SELECT since 2.7) from the before image,
+    // but compare the after image with JDBC names. Quote only the SQL side of that pair.
+    private void prepareMySQLUndoColumns(TableRecords beforeImage, TableRecords afterImage) {
+        List<Field> before = beforeImage.getRows().get(0).getFields();
+        List<Field> after = afterImage.getRows().get(0).getFields();
+        if (before.size() != after.size()) {
+            return;
+        }
+        TableMeta meta = beforeImage.getTableMeta();
+        for (int i = 0; i < before.size(); i++) {
+            Field field = before.get(i);
+            String name = field.getName();
+            int dot = name.lastIndexOf('.');
+            if (field.getKeyType() == KeyType.PRIMARY_KEY) {
+                // Old PK lookup requires raw names. Only a qualified reference to another
+                // column can silently select a different row when validation is disabled.
+                if (dot < 0 || !meta.getAllColumns().containsKey(name.substring(dot + 1))) {
+                    continue;
+                }
+            } else if (dot < 0
+                    && name.indexOf('`') < 0
+                    && !name.startsWith(" ")
+                    && !isFastjsonAutoDateTime(field, meta)) {
+                continue;
+            }
+            if (!name.equals(after.get(i).getName())) {
+                continue;
+            }
+            String quoted = ColumnUtils.escapePhysicalColumnName(name, getDbType());
+            for (Row row : beforeImage.getRows()) {
+                row.getFields().get(i).setName(quoted);
+            }
+        }
+    }
+
+    // Multi-UPDATE used to omit implicit ON UPDATE columns from the after image.
+    // 2.6/2.7 cannot compare two Fastjson ISO strings, but can compare the after
+    // value with JDBC LocalDateTime. Keep that validation, including dirty writes.
+    private boolean isFastjsonAutoDateTime(Field field, TableMeta meta) {
+        if (field.getType() != Types.TIMESTAMP
+                || !ONLY_CARE_UPDATE_COLUMNS
+                || sqlRecognizers == null
+                || sqlRecognizers.size() < 2
+                || !FastjsonUndoLogParser.NAME.equalsIgnoreCase(UndoLogConstants.DEFAULT_SERIALIZER)) {
+            return false;
+        }
+        ColumnMeta column = meta.getColumnMeta(field.getName());
+        return column != null && column.isOnUpdate() && "DATETIME".equalsIgnoreCase(column.getDataTypeName());
     }
 
     /**
@@ -566,6 +631,103 @@ public abstract class BaseTransactionalExecutor<T, S extends Statement> implemen
         } finally {
             IOUtil.close(rs, ps);
         }
+    }
+
+    /**
+     * Keep physical names separate from legacy SQL expressions, even in a mixed batch.
+     * Passing a physical name containing a dot through getNeedColumns can select a different column.
+     */
+    protected List<String> getUpdateImageColumns(TableMeta tableMeta, List<SQLRecognizer> recognizers) {
+        physicalUpdateColumns = false;
+        if (recognizers.size() != 1) {
+            return getBatchImageColumns(tableMeta, recognizers);
+        }
+        return getSingleImageColumns(tableMeta, (SQLUpdateRecognizer) recognizers.get(0));
+    }
+
+    // MultiExecutor captures each image and builds the undo item on separate executors.
+    protected TableRecords updateImage(TableRecords records) {
+        if (physicalUpdateColumns) {
+            records.markPhysicalColumns();
+        }
+        return records;
+    }
+
+    private List<String> getSingleImageColumns(TableMeta tableMeta, SQLUpdateRecognizer update) {
+        List<String> physical = update.getUpdateColumnNamesForImage();
+        if (physical == null) {
+            return getNeedColumns(tableMeta.getTableName(), update.getTableAlias(), update.getUpdateColumnsUnEscape());
+        }
+        Set<String> names = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+        names.addAll(physical);
+        return renderUpdateImageColumns(tableMeta, names, null);
+    }
+
+    private List<String> getBatchImageColumns(TableMeta tableMeta, List<SQLRecognizer> recognizers) {
+        Set<String> names = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+        Set<String> legacy = null;
+        for (SQLRecognizer recognizer : recognizers) {
+            SQLUpdateRecognizer update = (SQLUpdateRecognizer) recognizer;
+            List<String> physical = update.getUpdateColumnNamesForImage();
+            if (physical != null) {
+                names.addAll(physical);
+            } else {
+                if (legacy == null) {
+                    legacy = new HashSet<>();
+                }
+                legacy.addAll(update.getUpdateColumnsUnEscape());
+            }
+        }
+        if (legacy != null && names.isEmpty()) {
+            return getNeedColumns(tableMeta.getTableName(), sqlRecognizer.getTableAlias(), new ArrayList<>(legacy));
+        }
+        return renderUpdateImageColumns(tableMeta, names, legacy);
+    }
+
+    private List<String> renderUpdateImageColumns(TableMeta tableMeta, Set<String> names, Set<String> legacy) {
+        if (ONLY_CARE_UPDATE_COLUMNS && !names.isEmpty()) {
+            names.addAll(tableMeta.getPrimaryKeyOnlyName());
+            names.addAll(tableMeta.getOnUpdateColumnsOnlyName());
+        } else {
+            names.clear();
+            names.addAll(tableMeta.getAllColumns().keySet());
+        }
+        String dbType = getDbType();
+        // A custom recognizer can still contribute legacy expressions to a mixed projection.
+        physicalUpdateColumns = legacy == null && ColumnUtils.isMySQLFamily(dbType);
+        List<String> columns = new ArrayList<>(names.size());
+        for (String name : names) {
+            columns.add(ColumnUtils.escapePhysicalColumnName(name, dbType));
+        }
+        if (ONLY_CARE_UPDATE_COLUMNS && legacy != null) {
+            for (String expression : legacy) {
+                // The legacy hook has already stripped the quoting. Never guess which
+                // of sku.price and the literal column `sku.price` the statement changed.
+                if (ColumnUtils.isMySQLFamily(dbType)
+                        && expression.indexOf('.') >= 0
+                        && tableMeta.getAllColumns().containsKey(expression)) {
+                    throw new NotSupportYetException(
+                            "Ambiguous UPDATE column from legacy SQL recognizer: " + expression);
+                }
+                if (expression.indexOf('.') >= 0 || !names.contains(expression)) {
+                    columns.add(ColumnUtils.addEscape(expression, dbType, tableMeta));
+                }
+            }
+        }
+        return columns;
+    }
+
+    protected List<String> getUpdateImagePkColumns(TableMeta tableMeta) {
+        String dbType = getDbType();
+        List<String> names = tableMeta.getPrimaryKeyOnlyName();
+        if (!ColumnUtils.isMySQLFamily(dbType)) {
+            return names;
+        }
+        List<String> columns = new ArrayList<>(names.size());
+        for (String name : names) {
+            columns.add(ColumnUtils.escapePhysicalColumnName(name, dbType));
+        }
+        return columns;
     }
 
     protected List<String> getNeedColumns(String table, String tableAlias, List<String> unescapeColumns) {

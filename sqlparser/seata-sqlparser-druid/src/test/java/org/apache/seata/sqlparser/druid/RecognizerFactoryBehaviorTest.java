@@ -22,6 +22,7 @@ import org.apache.seata.sqlparser.EscapeHandlerFactory;
 import org.apache.seata.sqlparser.SQLInsertRecognizer;
 import org.apache.seata.sqlparser.SQLRecognizer;
 import org.apache.seata.sqlparser.SQLUpdateRecognizer;
+import org.apache.seata.sqlparser.util.JdbcConstants;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -40,6 +41,51 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class RecognizerFactoryBehaviorTest {
+    @Test
+    void readingASingleQuotedTargetFirstStillPreservesBatchConditions() {
+        String sql = "UPDATE sku SET \"sku.price\" = ? WHERE \"id\" = ?;"
+                + "UPDATE sku SET amount = ? WHERE \"code\" = ? ORDER BY \"id\" DESC LIMIT 1";
+        List<SQLRecognizer> batch = new DruidSQLRecognizerFactoryImpl().create(sql, "mysql");
+        SQLUpdateRecognizer first = (SQLUpdateRecognizer) batch.get(0);
+        SQLUpdateRecognizer second = (SQLUpdateRecognizer) batch.get(1);
+        List<String> columns = first.getUpdateColumnNamesForImage();
+        assertEquals(Collections.singletonList("sku.price"), columns);
+        assertThrows(UnsupportedOperationException.class, () -> columns.set(0, "price"));
+        assertEquals("ORDER BY \"id\" DESC", second.getOrderByCondition());
+        assertEquals("\"id\" = ?", first.getWhereCondition());
+        assertEquals("\"code\" = ?", second.getWhereCondition());
+        assertEquals("", first.getOrderByCondition());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {JdbcConstants.MYSQL, JdbcConstants.MARIADB, JdbcConstants.POLARDBX})
+    void updateImagesKeepDoubleQuotedPredicatesInTheirOwnStatement(String dialect) {
+        DruidSQLRecognizerFactoryImpl factory = new DruidSQLRecognizerFactoryImpl();
+        String sql = "UPDATE sku SET price = \"sale\" WHERE \"id\" = 1 -- trailing comment\n;"
+                + "UPDATE sku SET price = 2 WHERE code LIKE \"pattern\" AND id IN (2, 3);"
+                + "UPDATE sku SET price = 3 WHERE \"a\"\"b\" = 'LIMIT; ORDER BY' /* trailing */;"
+                + "UPDATE sku s SET s.price = 4 WHERE \"id\" = 4 AND s.order = 1";
+        List<SQLRecognizer> updates = factory.create(sql, dialect);
+        SQLUpdateRecognizer first = (SQLUpdateRecognizer) updates.get(0);
+        assertEquals(Collections.singletonList("sale"), first.getUpdateValues());
+        assertEquals("\"id\" = 1", first.getWhereCondition());
+        assertEquals(
+                "code LIKE \"pattern\" AND id IN (2, 3)", ((SQLUpdateRecognizer) updates.get(1)).getWhereCondition());
+        assertEquals("\"a\"\"b\" = 'LIMIT; ORDER BY'", ((SQLUpdateRecognizer) updates.get(2)).getWhereCondition());
+        assertEquals("\"id\" = 4 AND s.order = 1", ((SQLUpdateRecognizer) updates.get(3)).getWhereCondition());
+    }
+
+    @Test
+    void doubleQuotedUpdateConditionsPreserveEscapesAndClauseBoundaries() {
+        String sql = "UPDATE sku SET price = 1 WHERE \"a\\b\" = 'sale' AND note = \"x\\\\y\" "
+                + "ORDER BY IF(\"id\" = 1, 0, 1) LIMIT 1";
+        SQLUpdateRecognizer update = (SQLUpdateRecognizer)
+                new DruidSQLRecognizerFactoryImpl().create(sql, "mysql").get(0);
+        assertEquals("\"a\\b\" = 'sale' AND note = \"x\\\\y\"", update.getWhereCondition());
+        assertEquals("ORDER BY IF(\"id\" = 1, 0, 1)", update.getOrderByCondition());
+        assertEquals("LIMIT 1", update.getLimitCondition());
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"mysql", "postgresql", "oracle", "dm", "kingbase", "oscar", "oceanbase", "sqlserver"})
     void updateColumnUnescapingUsesDialectHandler(String dialect) throws Exception {

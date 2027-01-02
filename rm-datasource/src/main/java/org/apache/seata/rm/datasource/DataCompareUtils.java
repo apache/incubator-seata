@@ -296,7 +296,8 @@ public class DataCompareUtils {
                     rowKey.append(rowKeyValue(field));
                     firstUnderline = true;
                 }
-                colsMap.put(field.getName().trim().toUpperCase(), field);
+                // Leading whitespace is part of a quoted physical column name.
+                colsMap.put(field.getName().toUpperCase(), field);
             }
             rowMap.put(rowKey.toString(), colsMap);
         }

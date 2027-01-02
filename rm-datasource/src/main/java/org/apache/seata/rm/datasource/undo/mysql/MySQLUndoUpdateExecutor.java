@@ -18,16 +18,28 @@ package org.apache.seata.rm.datasource.undo.mysql;
 
 import org.apache.seata.common.exception.ShouldNeverHappenException;
 import org.apache.seata.common.util.CollectionUtils;
+import org.apache.seata.rm.datasource.ConnectionProxy;
+import org.apache.seata.rm.datasource.DataCompareUtils;
 import org.apache.seata.rm.datasource.SqlGenerateUtils;
 import org.apache.seata.rm.datasource.sql.struct.Field;
+import org.apache.seata.rm.datasource.sql.struct.KeyType;
 import org.apache.seata.rm.datasource.sql.struct.Row;
 import org.apache.seata.rm.datasource.sql.struct.TableRecords;
 import org.apache.seata.rm.datasource.undo.AbstractUndoExecutor;
+import org.apache.seata.rm.datasource.undo.SQLUndoDirtyException;
 import org.apache.seata.rm.datasource.undo.SQLUndoLog;
+import org.apache.seata.sqlparser.SQLType;
+import org.apache.seata.sqlparser.struct.ColumnMeta;
+import org.apache.seata.sqlparser.struct.TableMeta;
 import org.apache.seata.sqlparser.util.ColumnUtils;
 import org.apache.seata.sqlparser.util.JdbcConstants;
 
+import java.math.BigDecimal;
+import java.sql.SQLException;
+import java.util.Collections;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.stream.Collectors;
 
 /**
@@ -40,6 +52,249 @@ public class MySQLUndoUpdateExecutor extends AbstractUndoExecutor {
      * UPDATE a SET x = ?, y = ?, z = ? WHERE pk1 = ? and pk2 = ?
      */
     private static final String UPDATE_SQL_TEMPLATE = "UPDATE %s SET %s WHERE %s ";
+
+    private static final boolean[] OPERATORS = new boolean[128];
+
+    static {
+        // Legacy projections could also evaluate a DIV b or a user variable such as @x.
+        for (int c = 0; c < OPERATORS.length; c++) {
+            OPERATORS[c] = Character.isWhitespace(c) || "+-*/%&|^~<>=!(@".indexOf(c) >= 0;
+        }
+    }
+
+    @Override
+    public void executeOn(ConnectionProxy connectionProxy) throws SQLException {
+        if (sqlUndoLog.getSqlType() == SQLType.UPDATE) {
+            TableRecords before = sqlUndoLog.getBeforeImage();
+            TableRecords after = sqlUndoLog.getAfterImage();
+            normalizeQuotedFields(before, after);
+            normalizeQuotedFields(after, null);
+        }
+        super.executeOn(connectionProxy);
+    }
+
+    @Override
+    protected void validateUnchangedImage(ConnectionProxy connection) throws SQLException {
+        if (!sqlUndoLog.hasPhysicalUpdateColumns() && sqlUndoLog.getSqlType() == SQLType.UPDATE) {
+            checkNumericLiterals(connection, sqlUndoLog.getBeforeImage());
+        }
+    }
+
+    // Validation has already matched both images by primary key and column name.
+    // An unquoted 1E3 or a+b could still have hidden a change to the physical column.
+    private void checkNumericLiterals(ConnectionProxy connection, TableRecords before) throws SQLException {
+        if (before == null || CollectionUtils.isEmpty(before.getRows())) {
+            return;
+        }
+        TableRecords current = null;
+        List<Field> fields = before.getRows().get(0).getFields();
+        for (int i = 0; i < fields.size(); i++) {
+            Field field = fields.get(i);
+            String name = field.getName();
+            if (name.isEmpty() || field.getKeyType() == KeyType.PRIMARY_KEY) {
+                continue;
+            }
+            boolean operator = hasOperator(name);
+            boolean ambiguous = (operator && referencesColumns(name))
+                    || (isNumericLiteral(name, field.getValue(), operator) && hasOnlyLiteralValues(before, field, i));
+            if (!ambiguous) {
+                continue;
+            }
+            if (current == null) {
+                current = queryCurrentRecords(connection);
+            }
+            // For arithmetic expressions also verify the JDBC representation for each key.
+            boolean matches = operator
+                    ? matchesColumn(sqlUndoLog.getAfterImage(), current, name)
+                    : hasOnlyLiteralValues(current, field, i);
+            if (current.size() != before.size() || !matches) {
+                throw new SQLUndoDirtyException(
+                        "Ambiguous MySQL UPDATE undo value for " + name + " in " + before.getTableName());
+            }
+        }
+    }
+
+    // An old projection such as a+b or ABS(a) can have a different value for each key.
+    // Never evaluate text from the log as SQL. Compare the quoted column by primary key.
+    private static boolean matchesColumn(TableRecords after, TableRecords current, String name) {
+        List<String> keys = after.getTableMeta().getPrimaryKeyOnlyName();
+        Map<String, Map<String, Field>> expected = DataCompareUtils.rowListToMap(after.getRows(), keys);
+        Map<String, Map<String, Field>> actual = DataCompareUtils.rowListToMap(current.getRows(), keys);
+        if (expected.size() != after.size() || actual.size() != expected.size()) {
+            return false;
+        }
+        String column = name.toUpperCase();
+        for (Map.Entry<String, Map<String, Field>> entry : expected.entrySet()) {
+            Map<String, Field> row = actual.get(entry.getKey());
+            Field recorded = entry.getValue().get(column);
+            if (row == null
+                    || recorded == null
+                    || !DataCompareUtils.isFieldEquals(recorded, row.get(column))
+                            .getResult()) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean hasOperator(String name) {
+        for (int i = 0; i < name.length(); i++) {
+            char c = name.charAt(i);
+            if (c < OPERATORS.length && OPERATORS[c]) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean referencesColumns(String name) {
+        for (int i = 0; i < name.length(); i++) {
+            char c = name.charAt(i);
+            // The exponent in 1e1+1 is part of a constant. In 1e1+a the a is a column.
+            if ((c == 'e' || c == 'E') && i > 0 && Character.isDigit(name.charAt(i - 1))) {
+                continue;
+            }
+            if (c == '@' || c == '_' || c == '$' || Character.isLetter(c) || c > 127) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isExponent(String name) {
+        return name.charAt(0) <= '9' && (name.indexOf('e') >= 0 || name.indexOf('E') >= 0);
+    }
+
+    private static boolean isNumericLiteral(String name, Object value, boolean operator) {
+        if (value instanceof byte[]) {
+            return name.startsWith("0x")
+                    || name.startsWith("0b")
+                    || name.startsWith("X'")
+                    || name.startsWith("x'")
+                    || name.startsWith("B'")
+                    || name.startsWith("b'");
+        }
+        if (!(value instanceof Number) || (!operator && name.charAt(0) > '9')) {
+            return false;
+        }
+        try {
+            // MySQL evaluates exponents as DOUBLE, including underflow and rounding.
+            if (value instanceof Double && isExponent(name)) {
+                return Double.parseDouble(name) == (Double) value;
+            }
+            return new BigDecimal(name).compareTo(new BigDecimal(value.toString())) == 0;
+        } catch (NumberFormatException ignored) {
+            // A constant expression such as 1+2 also has the expression as its JDBC label.
+            return operator;
+        }
+    }
+
+    private static boolean hasOnlyLiteralValues(TableRecords image, Field reference, int index) {
+        Object expected = reference.getValue();
+        for (Row row : image.getRows()) {
+            Object value = row.getFields().get(index).getValue();
+            if (!Objects.deepEquals(expected, value)) {
+                // Compare to the actual logged value, not the possibly rounded column name.
+                if (!(expected instanceof Number)
+                        || !(value instanceof Number)
+                        || new BigDecimal(expected.toString()).compareTo(new BigDecimal(value.toString())) != 0) {
+                    return false;
+                }
+                expected = value;
+            }
+        }
+        return true;
+    }
+
+    // PK binding and dirty-data validation compare physical names before SQL is rendered.
+    // Rows in an image share one projection. Only visit other rows for a paired before field.
+    private void normalizeQuotedFields(TableRecords image, TableRecords afterImage) throws SQLException {
+        if (image == null || CollectionUtils.isEmpty(image.getRows())) {
+            return;
+        }
+        List<Field> fields = image.getRows().get(0).getFields();
+        for (int i = 0; i < fields.size(); i++) {
+            String name = fields.get(i).getName();
+            if (!name.isEmpty() && name.charAt(0) == '`') {
+                TableMeta meta = image.getTableMeta();
+                if (meta != null && !meta.getAllColumns().isEmpty()) {
+                    normalizeProjection(image, fields, matchingAfterFields(afterImage, fields), i);
+                }
+                return;
+            }
+        }
+    }
+
+    private static void normalizeProjection(TableRecords image, List<Field> fields, List<Field> pairedFields, int first)
+            throws SQLException {
+        for (int i = first; i < fields.size(); i++) {
+            String name = fields.get(i).getName();
+            if (!name.startsWith("`")) {
+                continue;
+            }
+            if (pairedFields.isEmpty() || name.equals(pairedFields.get(i).getName())) {
+                // Even a fully quoted projection can consist of literal JDBC names.
+                // Never strip backticks just because the unquoted names exist after a schema change.
+                if (!image.getTableMeta().getAllColumns().containsKey(name)) {
+                    throw new SQLUndoDirtyException(
+                            "Ambiguous MySQL UPDATE undo column " + name + " in " + image.getTableName());
+                }
+                continue;
+            }
+            restorePhysicalName(image, i, name, pairedFields.get(i).getName());
+        }
+    }
+
+    private static void restorePhysicalName(TableRecords image, int index, String name, String paired)
+            throws SQLException {
+        ColumnMeta column = image.getTableMeta().getColumnMeta(paired);
+        if (column == null) {
+            throw new SQLUndoDirtyException(
+                    "Missing MySQL UPDATE undo column " + paired + " in " + image.getTableName());
+        }
+        for (Row row : image.getRows()) {
+            Field field = row.getFields().get(index);
+            if (name.equals(field.getName())) {
+                field.setName(column.getColumnName());
+            }
+        }
+    }
+
+    // Legacy batch UPDATEs can reorder columns between images. A literal `a` can
+    // then line up with a different column a of the same type. Check the entire
+    // projection before interpreting any before-image name as SQL quoting.
+    private static List<Field> matchingAfterFields(TableRecords afterImage, List<Field> before) {
+        if (afterImage == null || CollectionUtils.isEmpty(afterImage.getRows())) {
+            return Collections.emptyList();
+        }
+        List<Field> after = afterImage.getRows().get(0).getFields();
+        if (after.size() != before.size()) {
+            return Collections.emptyList();
+        }
+        for (int i = 0; i < before.size(); i++) {
+            Field original = before.get(i);
+            Field field = after.get(i);
+            if (original.getKeyType() != field.getKeyType() || original.getType() != field.getType()) {
+                return Collections.emptyList();
+            }
+            String name = original.getName();
+            String physical = field.getName();
+            if (!name.equals(physical) && !isQuotedName(name, physical)) {
+                return Collections.emptyList();
+            }
+        }
+        return after;
+    }
+
+    private static boolean isQuotedName(String name, String physical) {
+        if (physical.indexOf('`') >= 0) {
+            return name.equals(ColumnUtils.escapePhysicalColumnName(physical, JdbcConstants.MYSQL));
+        }
+        return name.length() == physical.length() + 2
+                && name.charAt(0) == '`'
+                && name.charAt(name.length() - 1) == '`'
+                && name.startsWith(physical, 1);
+    }
 
     /**
      * Undo Update.
@@ -60,13 +315,15 @@ public class MySQLUndoUpdateExecutor extends AbstractUndoExecutor {
         // see BaseTransactionalExecutor#buildTableRecords
         String updateColumns = nonPkFields.stream()
                 .map(field -> {
-                    String addEscape = ColumnUtils.addEscape(field.getName(), JdbcConstants.MYSQL);
+                    String addEscape = ColumnUtils.escapeUndoColumnName(
+                            field.getName(), JdbcConstants.MYSQL, beforeImage.getTableMeta());
                     return addEscape + " = " + MySQLJsonHelper.convertIfJson(field, beforeImage.getTableMeta());
                 })
                 .collect(Collectors.joining(", "));
 
         List<String> pkNameList = getOrderedPkList(beforeImage, row, JdbcConstants.MYSQL).stream()
-                .map(e -> e.getName())
+                .map(e ->
+                        ColumnUtils.escapeUndoColumnName(e.getName(), JdbcConstants.MYSQL, beforeImage.getTableMeta()))
                 .collect(Collectors.toList());
         String whereSql = SqlGenerateUtils.buildWhereConditionByPKs(pkNameList, JdbcConstants.MYSQL);
 
