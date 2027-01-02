@@ -33,6 +33,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Matcher;
@@ -133,7 +134,7 @@ public class XSSHttpRequestFilter implements HttpRequestFilter {
             return false;
         }
 
-        String normalized = value.toLowerCase().replaceAll("\\s+", "");
+        String normalized = value.toLowerCase(Locale.ROOT).replaceAll("\\s+", "");
 
         for (String keyword : xssKeywords) {
             if (normalized.contains(keyword)) {
