@@ -123,6 +123,20 @@ public class EnhancedServiceLoaderTest {
     }
 
     @Test
+    public void loadPrototypePreservesExistingSingleton() {
+        Hello singleton = EnhancedServiceLoader.load(Hello.class, "ChineseHello");
+        Assertions.assertThrows(
+                EnhancedServiceNotFoundException.class,
+                () -> EnhancedServiceLoader.loadPrototype(Hello.class, "ChineseHello", null, null));
+        Assertions.assertSame(singleton, EnhancedServiceLoader.load(Hello.class, "ChineseHello"));
+        Hello first = EnhancedServiceLoader.loadPrototype(Hello.class, "LatinHello", null, null);
+        Assertions.assertNotSame(first, EnhancedServiceLoader.loadPrototype(Hello.class, "LatinHello", null, null));
+        Assertions.assertThrows(
+                EnhancedServiceNotFoundException.class,
+                () -> EnhancedServiceLoader.loadPrototype(Hello.class, "missing", null, null));
+    }
+
+    @Test
     public void getSingletonExtensionInstance() {
         Hello hello1 = EnhancedServiceLoader.load(Hello.class, "ChineseHello");
         Hello hello2 = EnhancedServiceLoader.load(Hello.class, "ChineseHello");
