@@ -209,6 +209,10 @@ public class MySQLInsertOnDuplicateUpdateExecutor extends MySQLInsertExecutor im
         sqlUndoLog.setTableName(tableName);
         sqlUndoLog.setBeforeImage(beforeImage);
         sqlUndoLog.setAfterImage(afterImage);
+        // Both images use SELECT * for the duplicate-key UPDATE.
+        if (sqlType == SQLType.UPDATE) {
+            sqlUndoLog.markPhysicalUpdateColumns();
+        }
         return sqlUndoLog;
     }
 

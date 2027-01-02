@@ -430,6 +430,7 @@ class MySQLQualifiedIdentifierRollbackTest {
             update(proxy, pk, leaf, mode);
             List<SQLUndoLog> logs = proxy.getContext().getUndoItems();
             assertEquals(1, logs.size());
+            assertTrue(logs.get(0).hasPhysicalUpdateColumns());
             if ("quotedUndo".equals(mode)) {
                 // A quoted key in the before image has an unambiguous physical counterpart in the after image.
                 logs.get(0).getBeforeImage().getRows().forEach(row -> row.primaryKeys()
@@ -443,6 +444,8 @@ class MySQLQualifiedIdentifierRollbackTest {
 
             SQLUndoLog log = parser.decode(bytes).getSqlUndoLogs().get(0);
             log.setTableMeta(meta);
+            // The marker belongs in undo_log.context, never in the serialized images.
+            assertFalse(log.hasPhysicalUpdateColumns());
             // Inspect the serialized images before the new reader can normalize anything.
             String beforeLeaf = "sku.price".equals(leaf) || " price".equals(leaf) ? "`" + leaf + "`" : leaf;
             String beforeKey = "shadowedPk".equals(mode) || "quotedUndo".equals(mode) ? "`" + pk + "`" : pk;

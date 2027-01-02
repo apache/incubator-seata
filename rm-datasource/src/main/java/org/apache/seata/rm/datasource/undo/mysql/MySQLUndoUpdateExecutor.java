@@ -26,6 +26,7 @@ import org.apache.seata.rm.datasource.sql.struct.KeyType;
 import org.apache.seata.rm.datasource.sql.struct.Row;
 import org.apache.seata.rm.datasource.sql.struct.TableRecords;
 import org.apache.seata.rm.datasource.undo.AbstractUndoExecutor;
+import org.apache.seata.rm.datasource.undo.SQLUndoDirtyException;
 import org.apache.seata.rm.datasource.undo.SQLUndoLog;
 import org.apache.seata.sqlparser.SQLType;
 import org.apache.seata.sqlparser.struct.ColumnMeta;
@@ -55,8 +56,9 @@ public class MySQLUndoUpdateExecutor extends AbstractUndoExecutor {
     private static final boolean[] OPERATORS = new boolean[128];
 
     static {
-        for (char operator : "+-*/%&|^~<>=!(".toCharArray()) {
-            OPERATORS[operator] = true;
+        // Legacy projections could also evaluate a DIV b or a user variable such as @x.
+        for (int c = 0; c < OPERATORS.length; c++) {
+            OPERATORS[c] = Character.isWhitespace(c) || "+-*/%&|^~<>=!(@".indexOf(c) >= 0;
         }
     }
 
@@ -73,7 +75,7 @@ public class MySQLUndoUpdateExecutor extends AbstractUndoExecutor {
 
     @Override
     protected void validateUnchangedImage(ConnectionProxy connection) throws SQLException {
-        if (sqlUndoLog.getSqlType() == SQLType.UPDATE) {
+        if (!sqlUndoLog.hasPhysicalUpdateColumns() && sqlUndoLog.getSqlType() == SQLType.UPDATE) {
             checkNumericLiterals(connection, sqlUndoLog.getBeforeImage());
         }
     }
@@ -106,7 +108,7 @@ public class MySQLUndoUpdateExecutor extends AbstractUndoExecutor {
                     ? matchesColumn(sqlUndoLog.getAfterImage(), current, name)
                     : hasOnlyLiteralValues(current, field, i);
             if (current.size() != before.size() || !matches) {
-                throw new SQLException(
+                throw new SQLUndoDirtyException(
                         "Ambiguous MySQL UPDATE undo value for " + name + " in " + before.getTableName());
             }
         }
@@ -152,7 +154,7 @@ public class MySQLUndoUpdateExecutor extends AbstractUndoExecutor {
             if ((c == 'e' || c == 'E') && i > 0 && Character.isDigit(name.charAt(i - 1))) {
                 continue;
             }
-            if (c == '_' || c == '$' || Character.isLetter(c) || c > 127) {
+            if (c == '@' || c == '_' || c == '$' || Character.isLetter(c) || c > 127) {
                 return true;
             }
         }
@@ -234,7 +236,7 @@ public class MySQLUndoUpdateExecutor extends AbstractUndoExecutor {
                 // Even a fully quoted projection can consist of literal JDBC names.
                 // Never strip backticks just because the unquoted names exist after a schema change.
                 if (!image.getTableMeta().getAllColumns().containsKey(name)) {
-                    throw new SQLException(
+                    throw new SQLUndoDirtyException(
                             "Ambiguous MySQL UPDATE undo column " + name + " in " + image.getTableName());
                 }
                 continue;
@@ -247,7 +249,8 @@ public class MySQLUndoUpdateExecutor extends AbstractUndoExecutor {
             throws SQLException {
         ColumnMeta column = image.getTableMeta().getColumnMeta(paired);
         if (column == null) {
-            throw new SQLException("Missing MySQL UPDATE undo column " + paired + " in " + image.getTableName());
+            throw new SQLUndoDirtyException(
+                    "Missing MySQL UPDATE undo column " + paired + " in " + image.getTableName());
         }
         for (Row row : image.getRows()) {
             Field field = row.getFields().get(index);

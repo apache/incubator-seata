@@ -38,4 +38,6 @@ public interface UndoLogConstants {
     String SUB_SPLIT_KEY = ",";
 
     String MAX_ALLOWED_PACKET = "map";
+
+    String MYSQL_PHYSICAL_COLUMNS = "mysqlCols";
 }

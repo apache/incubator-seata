@@ -100,6 +100,8 @@ public abstract class BaseTransactionalExecutor<T, S extends Statement> implemen
 
     private TableMeta tableMeta;
 
+    private boolean physicalUpdateColumns;
+
     /**
      * Instantiates a new Base transactional executor.
      *
@@ -636,10 +638,19 @@ public abstract class BaseTransactionalExecutor<T, S extends Statement> implemen
      * Passing a physical name containing a dot through getNeedColumns can select a different column.
      */
     protected List<String> getUpdateImageColumns(TableMeta tableMeta, List<SQLRecognizer> recognizers) {
+        physicalUpdateColumns = false;
         if (recognizers.size() != 1) {
             return getBatchImageColumns(tableMeta, recognizers);
         }
         return getSingleImageColumns(tableMeta, (SQLUpdateRecognizer) recognizers.get(0));
+    }
+
+    // MultiExecutor captures each image and builds the undo item on separate executors.
+    protected TableRecords updateImage(TableRecords records) {
+        if (physicalUpdateColumns) {
+            records.markPhysicalColumns();
+        }
+        return records;
     }
 
     private List<String> getSingleImageColumns(TableMeta tableMeta, SQLUpdateRecognizer update) {
@@ -682,6 +693,8 @@ public abstract class BaseTransactionalExecutor<T, S extends Statement> implemen
             names.addAll(tableMeta.getAllColumns().keySet());
         }
         String dbType = getDbType();
+        // A custom recognizer can still contribute legacy expressions to a mixed projection.
+        physicalUpdateColumns = legacy == null && ColumnUtils.isMySQLFamily(dbType);
         List<String> columns = new ArrayList<>(names.size());
         for (String name : names) {
             columns.add(ColumnUtils.escapePhysicalColumnName(name, dbType));

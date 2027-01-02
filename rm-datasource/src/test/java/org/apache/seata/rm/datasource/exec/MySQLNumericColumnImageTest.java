@@ -19,15 +19,22 @@ package org.apache.seata.rm.datasource.exec;
 import org.apache.seata.common.ConfigurationKeys;
 import org.apache.seata.common.DefaultValues;
 import org.apache.seata.config.ConfigurationFactory;
+import org.apache.seata.core.exception.BranchTransactionException;
+import org.apache.seata.core.exception.TransactionExceptionCode;
+import org.apache.seata.rm.datasource.ConnectionContext;
 import org.apache.seata.rm.datasource.ConnectionProxy;
+import org.apache.seata.rm.datasource.DataSourceProxy;
 import org.apache.seata.rm.datasource.StatementProxy;
 import org.apache.seata.rm.datasource.sql.SQLVisitorFactory;
 import org.apache.seata.rm.datasource.sql.struct.Field;
+import org.apache.seata.rm.datasource.sql.struct.TableMetaCacheFactory;
 import org.apache.seata.rm.datasource.sql.struct.TableRecords;
 import org.apache.seata.rm.datasource.undo.AbstractUndoExecutor;
+import org.apache.seata.rm.datasource.undo.SQLUndoDirtyException;
 import org.apache.seata.rm.datasource.undo.SQLUndoLog;
 import org.apache.seata.rm.datasource.undo.UndoLogConstants;
 import org.apache.seata.rm.datasource.undo.mysql.MySQLUndoDeleteExecutor;
+import org.apache.seata.rm.datasource.undo.mysql.MySQLUndoLogManager;
 import org.apache.seata.rm.datasource.undo.mysql.MySQLUndoUpdateExecutor;
 import org.apache.seata.sqlparser.SQLRecognizer;
 import org.apache.seata.sqlparser.SQLType;
@@ -35,6 +42,7 @@ import org.apache.seata.sqlparser.struct.ColumnMeta;
 import org.apache.seata.sqlparser.struct.IndexMeta;
 import org.apache.seata.sqlparser.struct.IndexType;
 import org.apache.seata.sqlparser.struct.TableMeta;
+import org.apache.seata.sqlparser.struct.TableMetaCache;
 import org.apache.seata.sqlparser.util.JdbcConstants;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -42,6 +50,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.MockedStatic;
 
 import java.sql.Connection;
 import java.sql.DriverManager;
@@ -65,6 +74,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.startsWith;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
@@ -162,7 +172,75 @@ class MySQLNumericColumnImageTest {
     }
 
     @ParameterizedTest
+    @CsvSource({"E-MAIL, true", "DISCOUNT%, true", "PRICE(USD), true", "A DIV B, true", "@X, true", "E-MAIL, false"})
+    void persistedNoOpPreservesLaterWritesOnlyForKnownPhysicalImages(String name, boolean keepContext)
+            throws Exception {
+        addIntegerColumn(name);
+        String update = "UPDATE shop.sku SET `" + name + "` = 42 WHERE id = 1";
+        UpdateExecutor<Integer, Statement> executor = spy(new UpdateExecutor<>(
+                statementProxy,
+                null,
+                SQLVisitorFactory.get(update, JdbcConstants.MYSQL).get(0)));
+        doReturn(tableMeta).when(executor).getTableMeta(anyString());
+        TableRecords before = executor.beforeImage();
+        statement.executeUpdate(update);
+        SQLUndoLog log = executor.buildUndoItem(before, executor.afterImage(before));
+
+        statement.execute("CREATE TABLE undo_log (branch_id BIGINT, xid VARCHAR, context VARCHAR(128),"
+                + " rollback_info BLOB, log_status INT, log_created TIMESTAMP, log_modified TIMESTAMP)");
+        DataSourceProxy source = mock(DataSourceProxy.class);
+        when(source.getDbType()).thenReturn(JdbcConstants.MYSQL);
+        when(source.getResourceId()).thenReturn("shop");
+        when(source.getConnection()).thenReturn(connectionProxy);
+        when(connectionProxy.getDataSourceProxy()).thenReturn(source);
+        ConnectionContext context = mock(ConnectionContext.class);
+        when(connectionProxy.getContext()).thenReturn(context);
+        when(context.hasUndoLog()).thenReturn(true);
+        when(context.getXid()).thenReturn("xid");
+        when(context.getBranchId()).thenReturn(1L);
+        when(context.getUndoItems()).thenReturn(Collections.singletonList(log));
+        MySQLUndoLogManager manager = new MySQLUndoLogManager();
+        manager.flushUndoLogs(connectionProxy);
+        if (!keepContext) {
+            // The same payload can come from an unquoted legacy expression.
+            statement.executeUpdate(
+                    "UPDATE undo_log SET context = 'serializer=" + UndoLogConstants.DEFAULT_SERIALIZER + "'");
+        }
+        connection.commit();
+        statement.executeUpdate("UPDATE shop.sku SET `" + name + "` = 77 WHERE id = 1");
+        connection.commit();
+
+        boolean validate = AbstractUndoExecutor.IS_UNDO_DATA_VALIDATION_ENABLE;
+        boolean ambiguous = validate && !keepContext;
+        Connection target = mock(Connection.class, delegatesTo(connection));
+        when(connectionProxy.getTargetConnection()).thenReturn(target);
+        try (MockedStatic<TableMetaCacheFactory> factory = mockStatic(TableMetaCacheFactory.class)) {
+            TableMetaCache cache = mock(TableMetaCache.class);
+            factory.when(() -> TableMetaCacheFactory.getTableMetaCache(JdbcConstants.MYSQL))
+                    .thenReturn(cache);
+            when(cache.getTableMeta(target, log.getTableName(), "shop")).thenReturn(tableMeta);
+            if (ambiguous) {
+                BranchTransactionException failure =
+                        assertThrows(BranchTransactionException.class, () -> manager.undo(source, "xid", 1));
+                assertEquals(TransactionExceptionCode.BranchRollbackFailed_Unretriable, failure.getCode());
+            } else {
+                manager.undo(source, "xid", 1);
+                verify(target, never()).prepareStatement(startsWith("SELECT `"));
+            }
+        }
+        assertEquals(values(validate ? 77 : 42, 42), imageValues(projection("id, `" + name + "`"), name));
+        try (ResultSet logRows = statement.executeQuery("SELECT log_status FROM undo_log")) {
+            assertEquals(ambiguous, logRows.next());
+        }
+    }
+
+    @ParameterizedTest
     @CsvSource({
+        "A DIV B, 4",
+        "A MOD B, 1",
+        "@X, 123",
+        "@1, 123",
+        "@UNSET, CAST(NULL AS INTEGER)",
         "1E-325, CAST(0 AS DOUBLE)",
         "9007199254740993E0, CAST(9007199254740992 AS DOUBLE)",
         "0x12, X'12'",
@@ -184,7 +262,7 @@ class MySQLNumericColumnImageTest {
         Collections.reverse(after.getRows());
         connection.commit();
         if (AbstractUndoExecutor.IS_UNDO_DATA_VALIDATION_ENABLE) {
-            SQLException error = assertThrows(SQLException.class, () -> undoUpdate(before, after));
+            SQLUndoDirtyException error = assertThrows(SQLUndoDirtyException.class, () -> undoUpdate(before, after));
             assertTrue(error.getMessage().contains(name), error.getMessage());
             assertEquals(values(42, 11), imageValues(projection("id, `" + name + "`"), name));
         } else {

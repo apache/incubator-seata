@@ -58,9 +58,20 @@ public class TableRecords implements java.io.Serializable {
 
     private transient TableMeta tableMeta;
 
+    // The writer records this in the branch context. Keep it out of rollback_info.
+    private transient boolean physicalColumns;
+
     private String tableName;
 
     private List<Row> rows = new ArrayList<Row>();
+
+    public void markPhysicalColumns() {
+        physicalColumns = true;
+    }
+
+    public boolean hasPhysicalColumns() {
+        return physicalColumns;
+    }
 
     /**
      * Gets table name.

@@ -162,6 +162,10 @@ public class MySQLUndoLogManager extends AbstractUndoLogManager {
                 }
             }
             decodeMap.put(UndoLogConstants.SUB_ID_KEY, subIdBuilder.toString());
+            if (decodeMap.containsKey(UndoLogConstants.MYSQL_PHYSICAL_COLUMNS)) {
+                // Only the writer needs the packet limit. Leave room for sub-IDs in context VARCHAR(128).
+                decodeMap.remove(UndoLogConstants.MAX_ALLOWED_PACKET);
+            }
             String finalRollbackCtx = CollectionUtils.encodeMap(decodeMap);
             insertUndoLog(xid, branchId, finalRollbackCtx, first, State.Normal, conn);
         } else {

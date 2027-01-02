@@ -21,6 +21,7 @@ import org.apache.seata.rm.datasource.sql.struct.KeyType;
 import org.apache.seata.rm.datasource.sql.struct.Row;
 import org.apache.seata.rm.datasource.sql.struct.TableRecords;
 import org.apache.seata.rm.datasource.undo.BaseExecutorTest;
+import org.apache.seata.rm.datasource.undo.SQLUndoDirtyException;
 import org.apache.seata.rm.datasource.undo.SQLUndoLog;
 import org.apache.seata.sqlparser.SQLType;
 import org.apache.seata.sqlparser.struct.ColumnMeta;
@@ -134,8 +135,8 @@ public class MySQLUndoUpdateExecutorTest extends BaseExecutorTest {
         log.setSqlType(SQLType.UPDATE);
         log.setBeforeImage(before);
         ConnectionProxy connection = Mockito.mock(ConnectionProxy.class);
-        SQLException error = Assertions.assertThrows(
-                SQLException.class, () -> new MySQLUndoUpdateExecutor(log).executeOn(connection));
+        SQLUndoDirtyException error = Assertions.assertThrows(
+                SQLUndoDirtyException.class, () -> new MySQLUndoUpdateExecutor(log).executeOn(connection));
         Mockito.verifyNoInteractions(connection);
         Assertions.assertTrue(error.getMessage().contains("Ambiguous"));
         Assertions.assertEquals(keyName, row.getFields().get(0).getName());

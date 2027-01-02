@@ -32,7 +32,9 @@ import org.apache.seata.rm.datasource.ConnectionContext;
 import org.apache.seata.rm.datasource.ConnectionProxy;
 import org.apache.seata.rm.datasource.DataSourceProxy;
 import org.apache.seata.rm.datasource.sql.struct.TableMetaCacheFactory;
+import org.apache.seata.sqlparser.SQLType;
 import org.apache.seata.sqlparser.struct.TableMeta;
+import org.apache.seata.sqlparser.util.ColumnUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -297,9 +299,31 @@ public abstract class AbstractUndoLogManager implements UndoLogManager {
                     cp.getDataSourceProxy().getResourceId(),
                     maxAllowedPacket);
         }
-        String rollbackCtx =
-                buildContext(parser.getName(), compressorType, UndoLogConstants.MAX_ALLOWED_PACKET, maxAllowedPacket);
+        boolean physicalUpdateColumns =
+                ColumnUtils.isMySQLFamily(cp.getDbType()) && hasPhysicalUpdateColumns(branchUndoLog.getSqlUndoLogs());
+        String rollbackCtx = buildContext(
+                parser.getName(),
+                compressorType,
+                UndoLogConstants.MAX_ALLOWED_PACKET,
+                maxAllowedPacket,
+                physicalUpdateColumns ? UndoLogConstants.MYSQL_PHYSICAL_COLUMNS : null,
+                "1");
         insertUndoLogWithNormal(xid, branchId, rollbackCtx, undoLogContent, cp.getTargetConnection());
+    }
+
+    // The context is shared by all statements. One unknown UPDATE must keep legacy validation.
+    private static boolean hasPhysicalUpdateColumns(List<SQLUndoLog> logs) {
+        boolean found = false;
+        for (int i = 0; i < logs.size(); i++) {
+            SQLUndoLog log = logs.get(i);
+            if (log.getSqlType() == SQLType.UPDATE) {
+                if (!log.hasPhysicalUpdateColumns()) {
+                    return false;
+                }
+                found = true;
+            }
+        }
+        return found;
     }
 
     /**
@@ -364,11 +388,16 @@ public abstract class AbstractUndoLogManager implements UndoLogManager {
                     try {
                         // put serializer name to local
                         setCurrentSerializer(parser.getName());
+                        boolean physicalUpdateColumns =
+                                context != null && "1".equals(context.get(UndoLogConstants.MYSQL_PHYSICAL_COLUMNS));
                         List<SQLUndoLog> sqlUndoLogs = branchUndoLog.getSqlUndoLogs();
                         if (sqlUndoLogs.size() > 1) {
                             Collections.reverse(sqlUndoLogs);
                         }
                         for (SQLUndoLog sqlUndoLog : sqlUndoLogs) {
+                            if (physicalUpdateColumns && sqlUndoLog.getSqlType() == SQLType.UPDATE) {
+                                sqlUndoLog.markPhysicalUpdateColumns();
+                            }
                             TableMeta tableMeta = TableMetaCacheFactory.getTableMetaCache(dataSourceProxy.getDbType())
                                     .getTableMeta(conn, sqlUndoLog.getTableName(), dataSourceProxy.getResourceId());
                             sqlUndoLog.setTableMeta(tableMeta);

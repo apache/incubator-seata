@@ -40,6 +40,27 @@ import static org.mockito.Mockito.*;
 
 class MySQLUndoLogManagerBehaviorTest {
     @Test
+    void physicalColumnMarkerFitsAlongsideThreeFragmentIds() throws SQLException {
+        MySQLUndoLogManager manager = new MySQLUndoLogManager();
+        Connection connection = mock(Connection.class);
+        PreparedStatement part = mock(PreparedStatement.class);
+        PreparedStatement main = mock(PreparedStatement.class);
+        when(connection.prepareStatement(anyString())).thenReturn(part, part, part, main);
+        try (MockedStatic<UUIDGenerator> ids = mockStatic(UUIDGenerator.class)) {
+            ids.when(UUIDGenerator::generateUUID).thenReturn(Long.MAX_VALUE, Long.MAX_VALUE - 1, Long.MAX_VALUE - 2);
+            String ctx = "serializer=protostuff&compressorType=NONE&map=1024&" + UndoLogConstants.MYSQL_PHYSICAL_COLUMNS
+                    + "=1";
+            manager.insertUndoLogWithNormal("xid", 42, ctx, new byte[3 * 1024], connection);
+        }
+        org.mockito.ArgumentCaptor<String> context = org.mockito.ArgumentCaptor.forClass(String.class);
+        verify(main).setString(eq(3), context.capture());
+        assertTrue(context.getValue().length() <= 128, context.getValue());
+        Map<String, String> decoded = CollectionUtils.decodeMap(context.getValue());
+        assertEquals("1", decoded.get(UndoLogConstants.MYSQL_PHYSICAL_COLUMNS));
+        assertEquals(3, decoded.get(UndoLogConstants.SUB_ID_KEY).split(",").length);
+    }
+
+    @Test
     void oversizedLogIsSplitAndMainRecordReferencesAllFragments() throws Exception {
         MySQLUndoLogManager manager = new MySQLUndoLogManager();
         Connection connection = mock(Connection.class);

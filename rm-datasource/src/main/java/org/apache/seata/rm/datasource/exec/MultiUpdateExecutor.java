@@ -101,7 +101,7 @@ public class MultiUpdateExecutor<T, S extends Statement> extends AbstractDMLBase
                 new StringJoiner(", ", prefix, buildSuffixSql(whereCondition.toString()));
         List<String> needColumns = getUpdateImageColumns(tmeta, sqlRecognizers);
         needColumns.forEach(selectSQLAppender::add);
-        return buildTableRecords(tmeta, selectSQLAppender.toString(), paramAppenderList);
+        return updateImage(buildTableRecords(tmeta, selectSQLAppender.toString(), paramAppenderList));
     }
 
     @Override
@@ -121,7 +121,7 @@ public class MultiUpdateExecutor<T, S extends Statement> extends AbstractDMLBase
             pst = statementProxy.getConnection().prepareStatement(selectSQL);
             SqlGenerateUtils.setParamForPk(beforeImage.pkRows(), getTableMeta().getPrimaryKeyOnlyName(), pst);
             rs = pst.executeQuery();
-            return TableRecords.buildRecords(tmeta, rs);
+            return updateImage(TableRecords.buildRecords(tmeta, rs));
         } finally {
             IOUtil.close(rs, pst);
         }

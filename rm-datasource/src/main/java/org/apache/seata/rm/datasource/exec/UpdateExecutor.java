@@ -59,7 +59,7 @@ public class UpdateExecutor<T, S extends Statement> extends AbstractDMLBaseExecu
         ArrayList<List<Object>> paramAppenderList = new ArrayList<>();
         TableMeta tmeta = getTableMeta();
         String selectSQL = buildBeforeImageSQL(tmeta, paramAppenderList);
-        return buildTableRecords(tmeta, selectSQL, paramAppenderList);
+        return updateImage(buildTableRecords(tmeta, selectSQL, paramAppenderList));
     }
 
     protected String buildBeforeImageSQL(TableMeta tableMeta, ArrayList<List<Object>> paramAppenderList) {
@@ -98,7 +98,7 @@ public class UpdateExecutor<T, S extends Statement> extends AbstractDMLBaseExecu
             pst = statementProxy.getConnection().prepareStatement(selectSQL);
             SqlGenerateUtils.setParamForPk(beforeImage.pkRows(), getTableMeta().getPrimaryKeyOnlyName(), pst);
             rs = pst.executeQuery();
-            return TableRecords.buildRecords(tmeta, rs);
+            return updateImage(TableRecords.buildRecords(tmeta, rs));
         } finally {
             IOUtil.close(rs, pst);
         }
